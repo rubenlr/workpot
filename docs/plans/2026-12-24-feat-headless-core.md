@@ -176,6 +176,8 @@ Chosen during planning; the user can still change them before the step starts:
 
 ### S1: Release 0.0.9 as the last tray version
 
+status: done
+
 #### Deliverable
 
 A release pull request for 0.0.9. It ships what is already on `master` since `v0.0.8`: the macOS 27 click fix, the rebuild of catalogs that cannot be migrated, and dependency updates. This plan file is part of the same pull request.
