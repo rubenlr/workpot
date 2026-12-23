@@ -1,0 +1,1132 @@
+---
+title: Workpot as a headless local service (roadmap phases 1 to 4)
+type: feat
+date: 2026-12-24
+origin: Workpot core roadmap (private doc, 2026-12-23), phases 1 to 4
+---
+
+## Goal
+
+Turn Workpot from a macOS tray app into a headless local service that knows your projects, worktrees, merge requests and tickets, and keeps them current in the background. The API comes first; the CLI and MCP are clients of it. In this plan MR means both GitLab merge requests and GitHub pull requests.
+
+| Phase                  | Steps      | Release |
+| ---------------------- | ---------- | ------- |
+| 1. Service and CLI     | S1 to S14  | 0.1.0   |
+| 2. MRs                 | S15 to S20 | 0.2.0   |
+| 3. Group by ticket     | S21 to S24 | 0.3.0   |
+| Checkpoint (see below) | none       | none    |
+| 4. MCP and settings    | S25 to S29 | 0.4.0   |
+
+| Req | Requirement                                                                                    | Steps              |
+| --- | ---------------------------------------------------------------------------------------------- | ------------------ |
+| R1  | Final tray release with the fixes already on master                                            | S1                 |
+| R2  | Core and CLI tests run on Linux in CI as well as macOS                                         | S2, S13            |
+| R3  | Branch listing, ahead/behind and sorting live in `workpot-core`                                | S3                 |
+| R4  | `workpot serve`: versioned API on a Unix socket that only the user can open                    | S4, S5             |
+| R5  | CLI is a client and starts the service when needed; the service is the only database writer    | S5, S6, S13        |
+| R6  | One sync at a time inside the service, whoever asked for it                                    | S5                 |
+| R7  | CLI gains pin, alias, notes, hide branch, switch branch, pull and push                         | S7                 |
+| R8  | `--json` on `list` and `search`, and a new `status` command                                    | S8                 |
+| R9  | Live events when a project, branch or worktree changes                                         | S9                 |
+| R10 | Watch active projects closely, refresh the rest rarely                                         | S10                |
+| R11 | Reload `config.toml` on change and keep the last valid version                                 | S11                |
+| R12 | Homebrew formula with a service block replaces the cask                                        | S12, S14           |
+| R13 | Remove Tauri, Svelte and the JavaScript tooling                                                | S13                |
+| R14 | Read MRs with draft, approval, pipeline and merge status from GitLab and GitHub                | S15, S16           |
+| R15 | `merge_requests` table keyed by host, project and number, with last-fetched time               | S17                |
+| R16 | Match MRs to worktrees by project and source branch, forks included                            | S17                |
+| R17 | One status per MR: needs you, waiting, ready, failing or draft                                 | S17                |
+| R18 | Poll open MRs, slow down when a host is unreachable, show last status and age                  | S18                |
+| R19 | `workpot mrs`, and an event when an MR changes                                                 | S18                |
+| R20 | Desktop notifications: approved, pipeline failed, review requested, on macOS and Linux         | S19                |
+| R21 | Ticket key from branch name, then MR title, by configurable pattern; manual link               | S21                |
+| R22 | `workpot tickets` and `workpot ticket KEY`                                                     | S21                |
+| R23 | `workpot start KEY --repo a --repo b`                                                          | S22                |
+| R24 | `workpot finish KEY` removes only merged, clean, pushed worktrees                              | S23                |
+| R25 | `workpot mcp` over stdio with the official Rust SDK, read tools, one write tool                | S25, S26           |
+| R26 | Settings tools (explain, propose, apply) and `workpot settings approve` for dangerous settings | S27                |
+| R27 | Display settings move out of the service into the CLI                                          | S28                |
+| R28 | Each phase ends in a release the user can live with                                            | S14, S20, S24, S29 |
+
+## How to run this plan
+
+- `origin` is GitHub. Plan runners that ship only through GitLab merge requests stop on every step here. Use the step workflow below instead.
+- Work strictly in order, S1 to S29. One branch and one pull request per step, cut from an up-to-date `master` after the previous step has merged. `master` accepts squash merges only and requires review threads to be resolved and CodeQL to pass.
+- Commit this file with the S1 pull request.
+- At the start of the run, ask the user once whether you may squash-merge your own green pull requests. Without a clear yes, stop at each green pull request and wait.
+- **S1, S14, S20, S24 and S29 publish.** Merging a `version` bump to `master` creates a tag, a GitHub release and a Homebrew tap commit. Ask the user before merging each of them, even with a general yes.
+- Do not bump `version` outside those steps: between S6 and S13 `master` holds both a service and an old tray, and must not be released.
+- After S24, stop at the checkpoint below.
+
+## Step workflow
+
+Every step goes through the same eight phases, driven by the skills of the user's `rrraw` plugin.
+
+**Setup, once per run**
+
+- `<rrraw>` is the plugin root: `jq -r '.plugins["rrraw@ai-plugins"][0].installPath' ~/.claude/plugins/installed_plugins.json`.
+- Most of these skills cannot be started with the Skill tool. Read `<rrraw>/skills/<name>/SKILL.md` and follow it with the arguments given below. Paths inside a skill are relative to `<rrraw>`; run its scripts from this repo.
+- `s-refactor`, `s-tester` and `s-review` need `code-review-graph`. If `command -v code-review-graph` finds nothing, ask the user before installing it with `uv tool install 'code-review-graph>=2.4,<3'`. Do not start S1 without it.
+- Work in this checkout, not in a separate worktree, because `s-refactor` supports only the main working tree. No other session may write here during the run.
+
+**Who does what**
+
+- The main session picks the next step, starts one general-purpose agent for it, waits, and records the result in `.ai/implement-plan/2026-12-24-feat-headless-core/ledger.md` (branch, commits, pull request, result of each phase, open decisions). It never starts two steps at once.
+- The step agent gets the step's section, Conventions, Verify and this section, and runs the phases in order. Where a skill says `generalPurpose`, use the `general-purpose` agent type. If the step agent cannot start agents itself, the main session runs that phase.
+- The step agent cannot ask the user. Where a skill wants to ask, it returns the question and the phase name; the main session asks, then resumes from that phase on the same branch.
+
+| #   | Phase     | Skill        | What to do                                                                                  | Done when                                 |
+| --- | --------- | ------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 1   | branch    | `s-git`      | Update `master` from `origin`, then create `<type>/s<n>-<slug>`                             | The branch starts at `origin/master`      |
+| 2   | implement | `s-coder`    | Build only this step, with `refs/rust.md` for Rust. Run Verify, then commit through `s-git` | Verify is green and the work is committed |
+| 3   | refactor  | `s-refactor` | `--scope MR --base master --max-epochs 10`, then commit                                     | Status is `complete`                      |
+| 4   | tests     | `s-tester`   | `--complete-missing-tests --scope paths:<csv> --max-epochs 10`, then commit                 | `final_status` is `ok`                    |
+| 5   | review    | `s-review`   | `--code --security --fix --scope MR --base master`, then run Verify and commit              | Decision is `pass`                        |
+| 6   | ship      | `s-gh`       | Set `status: done` under the step's heading and commit it, then follow Default PR ship      | A draft pull request exists               |
+| 7   | fix       | `s-gh`       | Wait for every check, then fix failing checks (`s-ci --fix --pr`) and review threads        | Checks are green and no thread is open    |
+| 8   | merge     | `s-gh`       | `--smerge-pull`, only with the user's yes as described above                                | Merged, `master` is green and pulled      |
+
+**Rules that differ from the skills**
+
+- **Tests scope:** `--scope diff` sees only uncommitted files, and the work is already committed. Build `<csv>` from `python3 <rrraw>/skills/s-git/scripts/change_context.py files --target mr --base master`.
+- **No source code in the diff** (a release or docs step): skip phases 3 and 4 and note it in the ledger. Phase 5 still runs.
+- **Security findings:** `s-review` reports them but does not fix them. Fix each one inside this step's scope with `s-coder`, then run phase 5 once more. If one is still there, stop.
+- **Refactor `partial` with `confirmation_pending`:** run phase 3 once more. Any other `partial` is a stop.
+- **Pull request text:** the title follows Conventional Commits and the body follows `.github/pull_request_template.md`. These win over the skill's own template.
+- **Review threads:** after a fix, reply with the commit and resolve the thread with the GraphQL mutation `resolveReviewThread`. For a false positive, reply with the evidence and leave it open; the main session asks the user, because an open thread blocks the merge.
+- **Waiting for checks:** wait on the runs of the current commit with `s-gh`'s `scripts/wait-run.py`, in the background. Judge the result with `rr-ci pre-merge-status <number>`, not with GitHub's `mergeable` field.
+
+**Stops**
+
+- Resume without asking, at most three times per step: network or GitHub unreachable, or checks still running when the agent returned.
+- Everything else goes to the user with three choices: continue after they step in, abort, or skip the step. Later steps build on earlier ones, so say what skipping would break.
+
+## Checkpoint after S24
+
+The user works with phases 1 to 3 for about two weeks. Continue with S25 only when the user says so. If they still start their day from GitLab or the editor instead of from a ticket, the plan ends there with a good MR tracker.
+
+## Phase checks
+
+These are run by the user, or with the user, on the real machine after each release. The numbers are proposed targets, not measurements.
+
+- **Phase 1:** a commit made in any terminal shows in `workpot list` within 5 seconds without a sync. After `kill -9` on the service, it is back without help. Over a normal day it stays under 1% average CPU (`ps -o time,etime`) and 100 MB resident memory (`ps -o rss`).
+- **Phase 2:** for one working week, Workpot reports approvals and failures before the user opens GitLab. With the VPN off, it shows the last status and its age, not an error.
+- **Phase 3:** a real ticket that touches two repos is started, worked on and finished with these commands only.
+- **Phase 4:** a new Claude, Codex or Cursor session opened in a ticket folder names its ticket, MRs and sibling repos without being told.
+
+## Prerequisite
+
+- `test ! -f package.json || (pnpm install --frozen-lockfile && pnpm run build)`
+
+## Conventions
+
+- **Baseline:** on 2026-12-24 every command under Verify passed on `master` at `f7f2e24`. A failure is therefore caused by the step, or by the environment.
+- **This plan overrides `AGENTS.md`** where they disagree (macOS only, Tauri tray, tray UI rules) until S13 rewrites that file.
+- **Public repo.** No company names, hosts, group paths or real ticket keys in code, tests, docs, commits or pull requests. Use `git.example.com`, `acme/platform` and `ABC-123`.
+- **Logic lives in `workpot-core`.** The service exposes it; the CLI and MCP display results and send commands. Never compute the same status in two places.
+- **Service crate:** `crates/workpot-service` holds protocol types, server, client, watcher and poller. There is one binary, `workpot`.
+- **Runtime:** the service uses std threads and blocking I/O. Tokio is allowed only inside `workpot mcp`, because the MCP SDK needs it.
+- **Protocol:** one JSON object per line. Request `{"protocol":1,"id":1,"method":"repos.list","params":{}}`; response `{"id":1,"result":…}` or `{"id":1,"error":{"code":"…","message":"…"}}`. A different `protocol` gets error code `unsupported_protocol` with the service version and what to do. New optional fields do not change the number; anything breaking does.
+- **Clients never open SQLite** once S6 lands. Only `workpot serve` calls `AppState::open`.
+- **Never hold a `Config` guard while running a process or the network.** `AppState::config()` returns a lock guard, and a waiting writer blocks new readers. Clone the `Config` first.
+- **Errors:** library crates forbid `unwrap` and `expect` (clippy). Log every failure at `warn` or `error`; never drop a `Result` with `let _ =`.
+- **Offline is normal:** a host that cannot be reached yields the last known data and its age, never a failed command.
+- **Untrusted text:** MR titles, descriptions and branch names are written by other people. Never put them into a shell string, a script body or MCP instructions.
+- **A new config key** is changed in five places together: `crates/workpot-core/src/domain/config.rs` (field, default, validation), `crates/workpot-core/src/infra/config_doc.rs`, `crates/workpot-core/src/infra/settings.template.toml`, `SETTINGS.md`, and a test in `crates/workpot-core/tests/config_doc_test.rs`.
+- **A schema change** is a new `crates/workpot-core/src/infra/migrations/NNN_*.sql` plus a bump of `LATEST_SCHEMA_VERSION` in `migrations.rs`. Never edit an applied migration. There are no other users yet, so no migration notices are needed.
+- **Tests:** Rust integration tests in `crates/<crate>/tests/*_test.rs` with real temporary git repos and the helpers in `crates/workpot-core/tests/common/`. No network and no real `gh` or `glab`: use the `RemoteApi` and `CommandRunner` fakes, or `WORKPOT_CLI_DIR` stubs. Wait on conditions with a deadline, not on fixed sleeps.
+- **Commits and pull request titles** follow Conventional Commits. Fill in `.github/pull_request_template.md`. Feature pull requests do not touch `version` or `CHANGELOG.md`.
+- **Docs:** a step that changes behaviour updates the matching page (`README.md`, `INSTALL.md`, `SETTINGS.md`, `docs/FEATURES.md`, `docs/sync.md`) in the same pull request.
+
+## Verify
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace --all-targets`
+- `bash scripts/sync-version.sh --check`
+- `test ! -f package.json || (pnpm exec prettier --check . && pnpm run check && pnpm test)`
+
+## Decisions made while planning
+
+The user decided:
+
+- The CLI starts the service by itself when it is not running.
+- 0.0.9 is the last tray release.
+- Phases 1 to 4 are in scope. Recipes and the VS Code extension are not.
+- No issue tracker integration. A ticket is only a key found in branch names and MR titles.
+
+Chosen during planning; the user can still change them before the step starts:
+
+- Two-crate split (`workpot-core`, `workpot-service`) with newline-delimited JSON and threads (S4).
+- `workpot open` starts the editor from the CLI process, not from the service, so it keeps the user's shell environment (S6).
+- Watching covers git metadata; edits that never touch git are caught by a 60 second poll of active projects (S10).
+- The rules that turn MR facts into one of five statuses (S17).
+- Hosts to poll are the distinct hosts of the configured `[[remotes]]` (S18).
+- The branch name for `workpot start` defaults to the ticket key (S22).
+
+## Deferred to implementation
+
+- **Where ticket folders live** is still open and must be settled with the user before S22. The plan makes it a setting, `tickets.root`, with no default. The existing `migration.worktree_template` places worktrees per project, not per ticket, so it is not reused.
+- **GitLab query on real data.** The schema of the user's GitLab was checked on 2026-12-24 (schema only, no MR was read): one GraphQL query can return every field S15 needs. Running that query on the user's own MRs is still to be done in S15. If the server rejects it, for example for complexity, combine REST calls.
+- **Homebrew cask to formula.** The Homebrew docs do not describe moving a cask to a formula of the same name inside one tap. S12 documents a manual switch; check whether `brew upgrade` can do it.
+- **Homebrew services on Linux.** How `keep_alive` maps to systemd was not confirmed.
+- **CodeQL and SonarCloud settings.** Once JavaScript is gone (S13), the CodeQL setup or the SonarCloud project may need a change that only the repo admin can make.
+- **Hooks and SSH from a background service.** A `git push` run by the service uses the service's `PATH` and SSH agent. Repos whose hooks need tools outside that `PATH` may fail; decide in S7 whether documentation is enough.
+- **Linux arm64 binaries** are not built in S12. Add them if the user needs them.
+
+### S1: Release 0.0.9 as the last tray version
+
+#### Deliverable
+
+A release pull request for 0.0.9. It ships what is already on `master` since `v0.0.8`: the macOS 27 click fix, the rebuild of catalogs that cannot be migrated, and dependency updates. This plan file is part of the same pull request.
+
+#### Files
+
+- `version`
+- `CHANGELOG.md`
+- `crates/workpot-core/Cargo.toml`
+- `crates/workpot-cli/Cargo.toml`
+- `src-tauri/Cargo.toml`
+- `src-tauri/tauri.conf.json`
+- `package.json`
+- `Cargo.lock`
+- `docs/plans/2026-12-24-feat-headless-core.md`
+
+#### Done when
+
+- `version` is `0.0.9`, and all manifests match it after `just version` (checked by `sync-version.sh --check`).
+- `CHANGELOG.md` has a `## [0.0.9]` section with at least one bullet, which says that this is the last release with the tray app.
+
+#### Out of scope
+
+- Merging without the user's OK. The merge publishes the release.
+- Merging open Dependabot pull requests.
+
+### S2: Run the core and CLI tests on Linux in CI
+
+#### Deliverable
+
+A CI job on `ubuntu-latest` that runs `cargo test -p workpot-core -p workpot-cli --all-targets`. It comes early so that the service and watcher are tested on Linux while they are built. Today Linux runs only rustfmt and clippy for these crates; tests run only on macOS. Product or test code that assumes macOS is fixed, not skipped, unless the behaviour is macOS-only by design.
+
+#### Files
+
+- `.github/workflows/ci.yml`
+- `CONTRIBUTING.md`
+- `crates/workpot-core/tests/`
+- `crates/workpot-cli/tests/`
+
+#### Done when
+
+- `ci.yml` has a Linux test job for both crates, with the same pinned actions, toolchain and Rust cache as the other jobs.
+- That job is green on the pull request.
+- Any new `#[cfg(target_os = "macos")]` in tests has a reason in a comment.
+
+### S3: Move branch listing into the core
+
+#### Deliverable
+
+`workpot-core` lists branches with tracking kind, ahead/behind, checked-out and hidden flags, already sorted. The code moves out of `src-tauri/src/commands.rs`, from `remote_branch_short_name` to `list_branches_sync`, including `list_branches_prefer_catalog`, `list_branches_from_catalog` and `compare_branch_items`. The new entry point is `AppState::list_branches(path)`, which also applies the hidden flags that the tray command adds today. The tray command becomes a thin call that maps the result to its DTO, with the same JSON as before.
+
+Behaviour to keep: prefer the persisted `branches` rows and fall back to git2 when there are none; order by local only, then local with remote, then remote only; newest tip first inside each group, then name.
+
+#### Files
+
+- `crates/workpot-core/src/services/branches.rs`
+- `crates/workpot-core/src/services/mod.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/tests/branches_test.rs`
+- `src-tauri/src/commands.rs`
+
+#### Done when
+
+- `src-tauri/src/commands.rs` contains no `git2` call for branch listing outside its tests.
+- The branch tests that lived in `commands.rs` run against the core instead and pass.
+- The frontend tests pass unchanged.
+
+#### Out of scope
+
+- Changing the sort order or the tray UI.
+
+### S4: Add `workpot serve` with a versioned API on a Unix socket
+
+risk: high
+
+#### Deliverable
+
+A new library crate, `crates/workpot-service`, and the command `workpot serve`. The crate has protocol types, a server, and a blocking client. This step offers three methods: `service.hello` (service version, protocol, pid, start time), `service.shutdown` and `repos.list`. The CLI commands still use the database directly until S6.
+
+Rules:
+
+- The protocol is one JSON object per line. Request `{"protocol":1,"id":1,"method":"…","params":{}}`; response `{"id":1,"result":…}` or `{"id":1,"error":{"code":"…","message":"…"}}`. An unknown `protocol` returns `unsupported_protocol` with the service version; an unknown method returns `unknown_method`. Malformed input closes only that connection. Limit a request line to 1 MiB.
+- The socket is `workpot.sock` in the directory of the database, overridable with `WORKPOT_SOCKET`. The directory is `0700` and the socket `0600`.
+- Unix socket paths are limited to about 104 bytes on macOS and 108 on Linux. Report a path that is too long with a clear message. Tests must use a short socket path under `/tmp`, because macOS temp directories are too long.
+- One service per database: hold an exclusive lock on `workpot.lock` in the same directory (`std::fs::File::try_lock`). Only the lock holder may remove a stale socket. A plain `workpot serve` that finds the lock taken waits and takes over when it is released, so a supervised service does not restart in a loop. `workpot serve --autostart` exits with 0 instead.
+- `workpot serve --stop` calls `service.shutdown`. SIGTERM and SIGINT shut down cleanly and remove the socket.
+- `RepoRecord`, `GitState` and the other types that cross the API derive `Serialize` and `Deserialize`.
+
+#### Files
+
+- `Cargo.toml`
+- `Cargo.lock`
+- `crates/workpot-service/Cargo.toml`
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/server_test.rs`
+- `crates/workpot-core/src/domain/repo.rs`
+- `crates/workpot-core/src/domain/git_state.rs`
+- `crates/workpot-core/src/infra/paths.rs`
+- `crates/workpot-cli/Cargo.toml`
+- `crates/workpot-cli/src/main.rs`
+- `scripts/sync-version.sh`
+- `docs/releasing.md`
+- `justfile`
+- `.github/workflows/ci.yml`
+
+#### Done when
+
+- Tests cover: hello, `repos.list` from a seeded catalog, wrong protocol, unknown method, malformed line, socket mode `0600`, a stale socket after a crash, a second instance with and without `--autostart`, and clean shutdown.
+- `scripts/sync-version.sh` writes and checks the version of the new crate, including path dependencies.
+- CI and `justfile` commands that name `-p workpot-core -p workpot-cli` also name `-p workpot-service`.
+
+#### Out of scope
+
+- A TCP or loopback port, tokens, and Windows.
+
+### S5: Offer every existing CLI operation through the service
+
+risk: high
+
+#### Deliverable
+
+API methods for everything the CLI does today with `AppState`: repos (list, add, remove, convert, resolve), sync (full, local, remote), remotes (add, list, set, remove), clone, excludes, roots, tags, paths, and the list of remote repos that are not cloned. Also `repos.prepare_open`, which resolves an identifier, clones first when the source policy allows it and returns the folder and the `launch_cmd`; `repos.mark_opened`; and `db.reset`.
+
+Rules:
+
+- `resolve_repo_identifier` and its helpers move from `crates/workpot-cli/src/main.rs` to the core, with the same matching order (path, canonical path, alias, name, remote) and the same ambiguity message.
+- Core errors map to stable error codes, one per `WorkpotError` variant the CLI treats specially: pin cap, sync cap, conversion preflight and failure, not found, invalid input. The CLI must be able to keep its exit codes and messages.
+- One sync at a time: requests with the same scope join the running sync and receive its result; a different scope waits for its turn. The guard lives in the service, whoever asked.
+- Listing stays fast during a sync. `run_sync_full`, `run_remote_catalog_sync`, `run_local_catalog_sync`, `clone_remote` and `run_repo_sync` hold a `Config` read guard while they run processes today; make them clone the `Config` first.
+- `db.reset` waits for running requests, closes the database, deletes the files with `store::reset_database` and opens a fresh one.
+
+#### Files
+
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/methods_test.rs`
+- `crates/workpot-service/tests/sync_test.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/src/services/resolve.rs`
+- `crates/workpot-core/src/services/mod.rs`
+- `crates/workpot-core/src/services/repo_sync.rs`
+- `crates/workpot-core/src/services/launch.rs`
+
+#### Done when
+
+- Each method has a test through the client, including its main error code.
+- A test shows that two concurrent full syncs do one run and return the same summary (use `WORKPOT_TEST_LOCAL_CATALOG_SYNC_DELAY_MS`).
+- A test shows that `repos.list` and a config write both finish while a slow sync runs.
+
+#### Out of scope
+
+- Switching the CLI over (S6) and new features (S7).
+
+### S6: Turn the CLI into a client that starts the service
+
+risk: high
+
+#### Deliverable
+
+Every CLI command talks to the service. Only `workpot serve` opens the database. Commands, output, exit codes and error messages stay as they are.
+
+Rules:
+
+- If the socket is missing or refuses the connection, the CLI starts its own executable as `serve --autostart`, detached in its own process group, with output going to `service.log` in the data directory. It then waits up to 5 seconds for `service.hello`. On failure it prints the reason and the log path. Start the log fresh when it is larger than 5 MB.
+- Limit waiting only for connecting and for `service.hello`; a sync or clone may take minutes.
+- When the service speaks another protocol version, print its version and how to restart it (`brew services restart workpot`, or `workpot serve --stop`), then exit with 1.
+- `workpot open` calls `repos.prepare_open`, starts the editor from the CLI process, then calls `repos.mark_opened`. A launch failure still exits with 2.
+- `settings init` and `settings --add-comments` keep editing the file directly, and `--help` and `--version` never start a service.
+- `workpot db reset` uses `db.reset` when the service answers. When it does not, for example because the catalog is from a newer version, the command takes the lock and deletes the files itself.
+- Relative paths are made absolute in the CLI, because the service has another working directory.
+
+Test harness: the smoke tests run the real binary with a temporary `HOME`. Give each test its own short `WORKPOT_SOCKET` under `/tmp` and stop its service when the test ends, also on panic. A service inherits the environment of the command that started it, so a test that overrides `WORKPOT_CLI_DIR` must do so from its first command.
+
+#### Files
+
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/src/client.rs`
+- `crates/workpot-cli/src/list_display.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `crates/workpot-cli/tests/common/mod.rs`
+- `crates/workpot-service/src/`
+- `docs/sync.md`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- Outside `serve`, `crates/workpot-cli/src` does not use `AppContext`, `AppState` or `store::open_pool`.
+- The existing smoke tests pass with their original output assertions.
+- New tests cover autostart, a second command reusing the same service, recovery after the service is killed, and the protocol mismatch message.
+- No service process is left running after `cargo test`.
+
+#### Out of scope
+
+- Moving the tray to the API. It is removed in S13 and may keep opening the database until then.
+
+### S7: Give the CLI the actions that only the tray has
+
+#### Deliverable
+
+New commands, each backed by an API method that calls existing core code:
+
+- `workpot pin <repo>` and `workpot unpin <repo>`
+- `workpot alias <repo> [<name>]`, clearing the alias when the name is left out
+- `workpot note <repo> [<text>]`, clearing the note when the text is left out
+- `workpot branch list <repo> [--all]`, `branch hide <repo> <branch>`, `branch unhide <repo> <branch>` and `branch switch <repo> <branch>`
+- `workpot pull <repo> [--branch <b>]` and `workpot push <repo> [--branch <b>]`, using the current branch by default
+
+`<repo>` accepts the same identifiers as `workpot open`. Validation of aliases and notes that lives in `src-tauri/src/commands.rs` (64 and 500 characters, trimming) moves into the core. Two pushes or pulls on the same repo do not run at the same time.
+
+`branch switch` needs a safety check: `checkout_repo_branch` does a forced checkout, which can overwrite uncommitted changes. Refuse to switch when the worktree has uncommitted changes to tracked files, and say so.
+
+#### Files
+
+- `crates/workpot-core/src/services/org.rs`
+- `crates/workpot-core/src/services/branch_checkout.rs`
+- `crates/workpot-core/tests/org_test.rs`
+- `crates/workpot-core/tests/branch_checkout_test.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/methods_test.rs`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- Each command has a smoke test for success and for its main failure: pin limit reached, alias too long, unknown branch, rejected push.
+- A test shows that `branch switch` leaves uncommitted changes untouched and exits with an error.
+- `docs/FEATURES.md` lists the commands.
+
+### S8: Add `--json` output and `workpot status`
+
+#### Deliverable
+
+`--json` on `list` and `search`, and a new command, `workpot status`, with the same flag. The JSON is a documented contract: snake_case keys, a top-level object with `schema: 1`, Unix seconds for times, and `null` for unknown values.
+
+- `list` and `search` return local repos in display order, with their section (pinned, dirty, recent, rest), and the repos that are not cloned.
+- `status` shows whether the service runs, its version and uptime, the last and the running sync, counts of dirty, ahead and behind repos, repos with git errors, and problems the user should know about. `status` does not start a service; when none runs it says so and exits with 0.
+
+`distribution_contract.rs` forbids `serde_json` in the dependencies of `workpot-cli`. Keep that test: serialise in `workpot-service` and print the string.
+
+#### Files
+
+- `crates/workpot-service/src/`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/src/list_display.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `docs/json-output.md`
+- `README.md`
+
+#### Done when
+
+- Smoke tests parse the JSON of all three commands and check the keys that `docs/json-output.md` documents.
+- Text output of `list` and `search` is unchanged.
+- `workpot status` works with and without a running service.
+
+### S9: Publish live events
+
+#### Deliverable
+
+The API method `events.subscribe` turns a connection into a stream of events, one JSON object per line. Events: `repo.added`, `repo.removed`, `repo.changed`, `branch.changed`, `worktree.changed`, `sync.started` and `sync.finished`. Each has a sequence number, a time and the repo path, but no full record: clients read the current state afterwards.
+
+Rules:
+
+- Emit an event only when the stored data really changed; a refresh that finds the same state emits nothing. Compare before and after inside the core persist functions, so every caller gets this.
+- A slow subscriber must not block the service: give each a bounded queue. On overflow, drop the queue and send `events.lost`, which tells the client to read everything again.
+- Send a heartbeat every 30 seconds so that dead connections are noticed and cleaned up.
+
+#### Files
+
+- `crates/workpot-core/src/domain/change.rs`
+- `crates/workpot-core/src/domain/mod.rs`
+- `crates/workpot-core/src/services/git_state.rs`
+- `crates/workpot-core/src/services/local_catalog_sync.rs`
+- `crates/workpot-core/src/services/catalog.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/events_test.rs`
+- `docs/api.md`
+
+#### Done when
+
+- Tests cover: an event for a changed branch, no event for an unchanged refresh, two subscribers, a stalled subscriber that gets `events.lost`, and cleanup after a disconnect.
+- `docs/api.md` describes the protocol, the version rule, all methods and all events.
+
+### S10: Keep the catalog current in the background
+
+risk: high
+
+#### Deliverable
+
+The service notices git activity in active projects within seconds and refreshes everything else rarely.
+
+- **Active** means pinned, or opened within `service.active_days` (default 14).
+- For active projects, watch git metadata with `notify` and `notify-debouncer-full`: `HEAD`, `index`, `packed-refs`, `refs/` and `worktrees/` in the common git directory. Do not watch whole working trees: on Linux each directory costs a watch. Ignore `*.lock` and `objects/`.
+- After a 500 ms debounce, refresh only the affected location, without a fetch: git state, branches and worktrees. The refresh must not trigger itself; check that reading status does not rewrite the index.
+- Poll the git state of active projects every `service.active_refresh_seconds` (default 60) to catch edits that never touch git metadata.
+- Run a full sync, with fetch, every `service.full_sync_minutes` (default 30). It goes through the single-sync guard and respects `remote_sync_ttl_minutes`. Setting it to 0 turns it off.
+- If the system's watch limit is reached (`notify::ErrorKind::MaxFilesWatch`), log it once, fall back to polling for the remaining projects and show it in `workpot status`.
+- Update the watched set when a pin, an open or a sync changes which projects are active.
+- After the machine wakes up, run overdue work once, not once per missed interval.
+
+Current versions on crates.io are `notify` 9 and `notify-debouncer-full` 0.8; the versions in `AGENTS.md` are outdated.
+
+#### Files
+
+- `crates/workpot-service/Cargo.toml`
+- `crates/workpot-service/src/watch.rs`
+- `crates/workpot-service/src/scheduler.rs`
+- `crates/workpot-service/tests/watch_test.rs`
+- `crates/workpot-core/src/domain/config.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/infra/settings.template.toml`
+- `crates/workpot-core/src/services/git_state.rs`
+- `crates/workpot-core/src/services/local_catalog_sync.rs`
+- `crates/workpot-core/tests/config_doc_test.rs`
+- `SETTINGS.md`
+- `docs/sync.md`
+
+#### Done when
+
+- A test commits in an active repo and sees `repo.changed` and the new state from `repos.list` within 5 seconds, without a sync. Another does the same in a linked worktree.
+- A test shows that an idle active repo causes no refresh loop.
+- Tests cover the change of the watched set after a pin, and the polling fallback through an injected watcher error.
+- The three new keys are documented, validated and have defaults.
+
+#### Out of scope
+
+- Watching the watch roots for new clones. The full sync finds them.
+
+### S11: Reload the configuration when the file changes
+
+#### Deliverable
+
+The service watches the directory of `config.toml`, because editors and Workpot itself replace the file instead of writing into it. A valid change is applied at once, including the timers and the watched set from S10. A broken file keeps the last valid configuration, logs a warning, and shows the error in `workpot status` until the file is fixed. New events: `config.changed` and `config.invalid`.
+
+If the file is broken when the service starts, there is no last valid version: the service fails to start with the parse error, as `AppState::open` does today, and the CLI prints that error.
+
+Changes that the service writes itself (`roots add`, `excludes remove`, `remotes set`) must not lose an edit the user made at the same time: read the file again right before writing.
+
+#### Files
+
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/config_reload_test.rs`
+- `crates/workpot-core/src/services/roots.rs`
+- `crates/workpot-core/src/services/remotes.rs`
+- `crates/workpot-core/src/services/excludes.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/tests/roots_test.rs`
+- `SETTINGS.md`
+- `docs/api.md`
+
+#### Done when
+
+- Tests cover: a valid edit applied without a restart, a broken edit that keeps the old values and reports the error, recovery after the fix, and an edit made by replacing the file.
+- A test shows that a manual edit followed by `roots.add` keeps both changes.
+
+### S12: Release the CLI as tarballs and a Homebrew formula
+
+risk: high
+
+#### Deliverable
+
+`release.yml` builds the `workpot` binary for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` and publishes `workpot-<version>-<target>.tar.gz`, each with a `.sha256` file. It no longer builds the app bundle. The Homebrew tap gets a formula with a service block instead of the cask. Nothing is published by merging this step; the first real run is S14.
+
+- `docs/homebrew-tap-files/Formula/workpot.rb` is the template: `on_macos` and `on_linux` URLs and checksums, `bin.install`, a version test, and a `service do` block that runs `opt_bin/"workpot"` with `serve`, `keep_alive true`, `environment_variables PATH: std_service_path_env`, and log paths. `keep_alive true` is safe because a second `workpot serve` waits for the lock (S4).
+- The `tap-update` job writes the full formula from the template, removes `Casks/workpot.rb` and updates the tap's `README.md`, in one commit. It keeps using `HOMEBREW_TAP_TOKEN`.
+- The dry run on pull requests builds both targets and checks the artifact names and checksums, as it does today for one.
+- `INSTALL.md` explains the switch from the cask: `brew uninstall --cask workpot`, then `brew install rubenlr/workpot/workpot` and `brew services start workpot`. Warn against `--zap`, which deletes the catalog and the settings.
+- `docs/distribution-strategy.md` records the new decision and keeps the old ones as history.
+
+#### Files
+
+- `.github/workflows/release.yml`
+- `.github/workflows/release-publish.yml`
+- `docs/homebrew-tap-files/Formula/workpot.rb`
+- `docs/homebrew-tap-files/Casks/workpot.rb`
+- `docs/homebrew-tap-files/README.md`
+- `docs/distribution-strategy.md`
+- `docs/releasing.md`
+- `INSTALL.md`
+- `crates/workpot-cli/tests/distribution_contract.rs`
+
+#### Done when
+
+- The release dry run is green on the pull request and produces exactly two tarballs and two checksum files.
+- `distribution_contract.rs` checks the new artifact names, the formula's service block and the absence of the cask.
+- `docs/releasing.md` describes the new artifacts and contains no reference to `Workpot.app`.
+
+#### Out of scope
+
+- Signing, notarisation, arm64 Linux, and pushing to the tap by hand.
+
+### S13: Remove Tauri, Svelte and the JavaScript tooling
+
+risk: high
+
+#### Deliverable
+
+The repo contains only the Rust crates, their docs and scripts. `v0.0.9` stays as the last tray version. The catalog keeps its tags, pins and notes; there is no schema change.
+
+- Delete `src-tauri`, `src`, `.storybook` and all Node files. Remove the crate from the workspace and `Cargo.lock`.
+- `scripts/sync-version.sh` works without Node and without the deleted manifests. It uses `node` today, also to read `cargo metadata`.
+- CI: remove the Storybook, frontend and Tauri parts. Run the tests of all crates on macOS and Linux. Coverage and SonarCloud read only the Rust report.
+- `justfile`, `hk.pkl` and `.github/dependabot.yml`: remove the frontend parts, and keep recipes such as `just test`, `just pre` and `just version` working. `.claude/skills/recipe-github` and `scripts/recipe-github` lose their pnpm parts.
+- Remove core code that only the tray used, after checking with a search: for example `has_stale_dirty`, `flat_tray_ordered` if nothing uses it, and the persisted-pin-order API if no command needs it. Leave the display settings alone; S28 moves them.
+- Rewrite `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `docs/FEATURES.md`, `docs/sync.md` and `SETTINGS.md` for a headless service on macOS and Linux. Leave `.planning/` as history.
+
+#### Files
+
+- `src-tauri/`
+- `src/`
+- `.storybook/`
+- `package.json`
+- `pnpm-lock.yaml`
+- `pnpm-workspace.yaml`
+- `eslint.config.js`
+- `prettier.config.js`
+- `stylelint.config.js`
+- `svelte.config.js`
+- `tailwind.config.js`
+- `tsconfig.json`
+- `vite.config.ts`
+- `vite-esbuild-target.ts`
+- `vitest.config.ts`
+- `.prettierignore`
+- `.stylelintignore`
+- `.gitignore`
+- `Cargo.toml`
+- `Cargo.lock`
+- `.github/`
+- `.claude/skills/recipe-github/`
+- `scripts/`
+- `justfile`
+- `hk.pkl`
+- `crates/workpot-core/src/`
+- `crates/workpot-core/tests/`
+- `crates/workpot-cli/tests/distribution_contract.rs`
+- `AGENTS.md`
+- `README.md`
+- `CONTRIBUTING.md`
+- `SETTINGS.md`
+- `docs/`
+
+#### Done when
+
+- Outside `.planning/`, `CHANGELOG.md`, `docs/plans/` and `docs/distribution-strategy.md`, a search for `tauri`, `svelte`, `storybook`, `pnpm` and `src-tauri` finds nothing.
+- The CI jobs on macOS and Linux are green, including SonarCloud and CodeQL. If one of them needs an admin setting, stop and tell the user which one.
+- `AGENTS.md` describes the service, its crates and the rules in the Conventions section of this plan that outlive it.
+
+#### Out of scope
+
+- New features, and changes to the database schema.
+
+### S14: Release 0.1.0, the headless service
+
+#### Deliverable
+
+A release pull request for 0.1.0: the service, the CLI as its client, background updates, JSON output and the formula, without the tray app.
+
+#### Files
+
+- `version`
+- `CHANGELOG.md`
+- `crates/workpot-core/Cargo.toml`
+- `crates/workpot-service/Cargo.toml`
+- `crates/workpot-cli/Cargo.toml`
+- `Cargo.lock`
+
+#### Done when
+
+- `version` is `0.1.0` and all manifests match it.
+- `CHANGELOG.md` has a `## [0.1.0]` section that names the removed tray, the new install steps with the warning about `--zap`, and the new commands.
+
+#### Out of scope
+
+- Merging without the user's OK. After the release, run the phase 1 check with the user before starting S15.
+
+### S15: Read merge requests from GitLab
+
+#### Deliverable
+
+`RemoteApi` can return the open MRs that the logged-in user wrote or is asked to review on a host, and the final state of one MR that is no longer open. This step implements GitLab through `glab api graphql --hostname <host>`; GitHub returns "not supported yet".
+
+The new type `MergeRequestInfo` holds: provider, host, target project path and URL, number (`iid`), title, web URL, state, draft, source branch, source project URL (differs from the target for forks), head commit, role (author, reviewer or both), approval state, own review state, pipeline state, merge blockers, `updated_at` and `merged_at`. Unknown values stay unknown.
+
+What is already known: the schema of the user's GitLab has `currentUser.authoredMergeRequests` and `currentUser.reviewRequestedMergeRequests`, and on `MergeRequest` the fields `draft`, `approved`, `approvedBy`, `approvalsRequired`, `approvalsLeft`, `headPipeline`, `detailedMergeStatus`, `conflicts`, `sourceBranch`, `sourceProject`, `targetProject`, `reviewers`, `updatedAt`, `webUrl`, `iid`, `state` and `mergedAt`. The reviewer's own state is in `mergeRequestInteraction.reviewState`: `UNREVIEWED`, `REVIEWED`, `REQUESTED_CHANGES`, `APPROVED`, `UNAPPROVED`, `REVIEW_STARTED`. The approval fields may be missing on other GitLab editions or versions; treat a missing field as unknown.
+
+First run the query once by hand against the user's GitLab and check it with the user. If one query does not work, combine REST calls behind the same trait method. Record the outcome in the pull request without names, hosts or titles.
+
+#### Files
+
+- `crates/workpot-core/src/domain/merge_request.rs`
+- `crates/workpot-core/src/domain/mod.rs`
+- `crates/workpot-core/src/infra/remote_provider.rs`
+- `crates/workpot-core/src/infra/remote_provider/gitlab_mrs.rs`
+- `crates/workpot-core/tests/gitlab_mrs_test.rs`
+
+#### Done when
+
+- Tests with recorded, anonymised JSON cover: authored and review-requested MRs, one that is both, a fork, a draft, a failed pipeline, no pipeline, missing approval fields, two pages, a GraphQL error with HTTP 200, a missing `glab` and a missing login.
+- The final state of a merged and of a closed MR can be read by project and number.
+- All existing `RemoteApi` fakes compile.
+
+#### Out of scope
+
+- Storing MRs, and any write to GitLab.
+
+### S16: Read pull requests from GitHub
+
+#### Deliverable
+
+The same trait methods work for GitHub through `gh api graphql --hostname <host>`, and fill the same `MergeRequestInfo` type: host, project, number, title, URL, state, draft, source branch and repo, head commit, role, approval state, own review state, pipeline state, merge blockers and times. Search for open pull requests with `author:@me` and with `review-requested:@me`.
+
+Useful `PullRequest` fields are `isDraft`, `reviewDecision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `mergeable` (`MERGEABLE`, `CONFLICTING`, `UNKNOWN`), `mergeStateStatus`, `statusCheckRollup.state` (`ERROR`, `EXPECTED`, `FAILURE`, `PENDING`, `SUCCESS`), `headRefName`, `headRefOid`, `headRepository` and `isCrossRepository`. `headRepository` is null when a fork was deleted. A null `reviewDecision` means that the repo requires no review, which is not the same as "not approved".
+
+#### Files
+
+- `crates/workpot-core/src/infra/remote_provider.rs`
+- `crates/workpot-core/src/infra/remote_provider/github_mrs.rs`
+- `crates/workpot-core/tests/github_mrs_test.rs`
+
+#### Done when
+
+- Tests with anonymised JSON cover: authored and review-requested pull requests, a fork, a deleted fork, a draft, failing checks, no checks, a null `reviewDecision`, two pages, and a missing login.
+- GitHub and GitLab fixtures that describe the same situation give the same `MergeRequestInfo`, apart from identity fields.
+
+### S17: Store MRs, match them to worktrees and derive one status
+
+risk: high
+
+#### Deliverable
+
+Migration `003_merge_requests.sql` adds two tables: `merge_requests`, with primary key host, project path and number, all fields of `MergeRequestInfo` and `fetched_at`; and `mr_hosts`, with the last success, the last error and the next attempt per host. MRs belong to projects, not folders, so an MR in a repo that is not cloned is stored as well.
+
+**Status**, derived in the core, never stored. The first rule that matches wins:
+
+| Status      | If the user is the author                                                      | If the user is only a reviewer                                                                       |
+| ----------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `draft`     | The MR is a draft                                                              | The MR is a draft                                                                                    |
+| `failing`   | The pipeline failed, or the branch has conflicts                               | Not used                                                                                             |
+| `needs_you` | Changes were requested, or open discussions block the merge                    | The user's review is still missing (`UNREVIEWED`, `REVIEW_STARTED`, `UNAPPROVED`, or GitHub request) |
+| `ready`     | Approved, or no approval needed, and the host reports nothing blocking a merge | Not used                                                                                             |
+| `waiting`   | Everything else, unknown values included                                       | Everything else                                                                                      |
+
+**Matching** an MR to a worktree: the normalised source project URL is one of the project's remotes (`project_remotes`, forks included), and the source branch is checked out in the location or in one of its linked worktrees. When a fork is not among the remotes, match by the target project if the checked-out commit is the MR's head commit. Reuse the URL normalisation in `domain/project_identity.rs`.
+
+When an open MR is missing from a complete answer, read its final state once and keep the row as merged or closed. An incomplete answer or an error changes no row.
+
+#### Files
+
+- `crates/workpot-core/src/infra/migrations/003_merge_requests.sql`
+- `crates/workpot-core/src/infra/migrations.rs`
+- `crates/workpot-core/src/services/merge_requests.rs`
+- `crates/workpot-core/src/services/mr_status.rs`
+- `crates/workpot-core/src/services/mod.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/tests/merge_requests_test.rs`
+- `crates/workpot-core/tests/bootstrap_test.rs`
+- `docs/sync.md`
+
+#### Done when
+
+- A version 2 catalog migrates to version 3 with its repos, tags, pins and notes intact, and a fresh catalog has the same schema.
+- A table test covers every cell of the status table and the order of the rules.
+- Matching tests cover: a normal checkout, a linked worktree, a bare layout, SSH and HTTPS remotes, a fork with and without a remote, and two repos with the same branch name.
+- Tests cover merged, closed, incomplete and failed answers.
+
+### S18: Poll MRs and add `workpot mrs`
+
+#### Deliverable
+
+The service polls every distinct host of the configured `[[remotes]]` every `merge_requests.poll_seconds` (default 90, minimum 30; 0 turns polling off). `workpot mrs` lists the open MRs, those that need the user first, with status, reference, title, repo, matched worktree and age. `workpot mrs --json` follows the rules in `docs/json-output.md`, and `workpot mrs --refresh` polls at once.
+
+- After a failure, double the wait per host up to 15 minutes, and return to normal after a success. One host does not delay another. Log the first failure at `warn` and repeats at `debug`.
+- While a host is unreachable, show the stored MRs with their age and one line about the host, and exit with 0. The same goes for a missing CLI or login, with a hint on how to fix it.
+- Emit `mr.changed` when a stored fact that affects the status or the display changes, with the old and the new status. Do not emit it for a new `fetched_at`.
+- `workpot list` shows the MR reference and status next to a matched checkout, in text and JSON. `workpot status` shows each host's last success.
+- Without configured remotes, `workpot mrs` explains how to add one with `workpot remotes add`.
+- Strip control characters from titles before printing them.
+
+#### Files
+
+- `crates/workpot-service/src/mr_poller.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/mr_poller_test.rs`
+- `crates/workpot-core/src/domain/config.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/infra/settings.template.toml`
+- `crates/workpot-core/tests/config_doc_test.rs`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/src/mr_display.rs`
+- `crates/workpot-cli/src/list_display.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `SETTINGS.md`
+- `docs/api.md`
+- `docs/json-output.md`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- Tests with an injected clock and a fake provider cover: normal polling, growing waits, recovery, and two hosts of which one is down.
+- A smoke test with a failing `glab` stub shows stored MRs with their age and exit code 0.
+- A test shows that an unchanged poll emits no event and that a new approval emits one.
+
+### S19: Send desktop notifications
+
+#### Deliverable
+
+The service sends a notification when one of the user's own MRs is approved, when its pipeline fails, and when a review is requested from the user. macOS uses `osascript`, Linux uses `notify-send`; no new dependency.
+
+- MR titles are untrusted. On macOS pass the text as arguments to an `on run argv` script, never inside the script. On Linux pass it as arguments after `--`, and escape markup in the body.
+- Notify on a change only. The first successful poll of a host sets the baseline and sends nothing. A restart does not repeat notifications, and changes found after being offline are sent once.
+- More than three notifications from one poll become one summary.
+- `notifications.enabled` (default true) turns them off. A missing or failing notifier is logged once, shown in `workpot status`, and never stops polling.
+
+#### Files
+
+- `crates/workpot-service/src/notify_user.rs`
+- `crates/workpot-service/src/mr_poller.rs`
+- `crates/workpot-service/tests/notifications_test.rs`
+- `crates/workpot-core/src/domain/config.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/infra/settings.template.toml`
+- `crates/workpot-core/tests/config_doc_test.rs`
+- `SETTINGS.md`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- Tests with a fake notifier cover all three events, the baseline, a restart, the return from offline, the summary and the off switch.
+- A test shows that quotes, backslashes, newlines and markup in a title reach the notifier as plain arguments on both systems.
+
+### S20: Release 0.2.0 with MR tracking
+
+#### Deliverable
+
+A release pull request for 0.2.0 with MR status, `workpot mrs` and notifications.
+
+#### Files
+
+- `version`
+- `CHANGELOG.md`
+- `crates/workpot-core/Cargo.toml`
+- `crates/workpot-service/Cargo.toml`
+- `crates/workpot-cli/Cargo.toml`
+- `Cargo.lock`
+
+#### Done when
+
+- `version` is `0.2.0`, all manifests match it, and `CHANGELOG.md` has a `## [0.2.0]` section with the new commands and settings.
+
+#### Out of scope
+
+- Merging without the user's OK. The phase 2 check takes a working week; ask the user whether to continue with S21 meanwhile.
+
+### S21: Group MRs and worktrees by ticket
+
+risk: high
+
+#### Deliverable
+
+A ticket is a key found in the branch name, or else in the MR title. There is no connection to an issue tracker. `workpot tickets` lists the tickets with open MRs or existing worktrees, with counts and the most urgent status. `workpot ticket KEY` shows all MRs and worktrees of a ticket across repos, including MRs in repos that are not cloned and worktrees without an MR. Both have `--json`.
+
+- `tickets.pattern` is a regular expression with the default `[A-Z][A-Z0-9]+-[0-9]+`. Validate it when the config loads. The first match counts, and keys are compared without case. The key is worked out when reading, so a new pattern applies at once.
+- `workpot mrs link <mr> <KEY>` and `workpot mrs unlink <mr>` set a manual key for an MR without one. A manual link wins over the branch and the title. `<mr>` is the web URL or `project/path!12` (`project/path#12` for GitHub); an ambiguous reference is an error that lists the candidates.
+- Migration `004_ticket_links.sql` stores the manual links by host, project path and number.
+- A default branch such as `main` never belongs to a ticket.
+
+#### Files
+
+- `crates/workpot-core/Cargo.toml`
+- `crates/workpot-core/src/services/tickets.rs`
+- `crates/workpot-core/src/services/mod.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/src/infra/migrations/004_ticket_links.sql`
+- `crates/workpot-core/src/infra/migrations.rs`
+- `crates/workpot-core/src/domain/config.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/infra/settings.template.toml`
+- `crates/workpot-core/tests/tickets_test.rs`
+- `crates/workpot-core/tests/config_doc_test.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/src/ticket_display.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `SETTINGS.md`
+- `docs/api.md`
+- `docs/json-output.md`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- Tests cover: key from the branch, key from the title, branch before title, manual link before both, no key, a custom pattern, an invalid pattern, one ticket across two repos, an MR without a clone and a worktree without an MR.
+- An unknown key makes `workpot ticket` exit with 1 and a clear message.
+
+### S22: Add `workpot start`
+
+risk: high
+
+#### Deliverable
+
+`workpot start KEY --repo a --repo b [--branch NAME]` creates one worktree per repo, all on the same branch name, side by side in one ticket folder: `<tickets.root>/<KEY>/<repo name>`.
+
+**Before starting this step, ask the user where ticket folders should live.** `tickets.root` has no default; without it the command fails and says which setting to add.
+
+- The branch name defaults to the key. A `--branch` that does not contain the key according to `tickets.pattern` is refused, because the worktree would not be found under its ticket.
+- The key must match the whole pattern and must be a single safe folder name.
+- `<repo>` accepts the same identifiers as `workpot open`. A repo that is not cloned is cloned first when its policy allows it.
+- Per repo: fetch, then use the existing local branch, or else track the remote branch, or else create the branch from the remote's default branch. The user's current checkout is not touched.
+- Two repos with the same name get distinct folder names, with the parent path segment added.
+- Check all repos before creating anything: unknown repo, branch already checked out elsewhere, target folder in use. If a later step still fails, keep what was created, report each repo and exit with 1. Running the command again skips finished repos.
+- Afterwards refresh the affected locations, so `workpot ticket KEY` shows the new worktrees at once.
+
+#### Files
+
+- `crates/workpot-core/src/services/ticket_worktrees.rs`
+- `crates/workpot-core/src/services/mod.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/src/domain/config.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/infra/settings.template.toml`
+- `crates/workpot-core/tests/ticket_start_test.rs`
+- `crates/workpot-core/tests/config_doc_test.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `SETTINGS.md`
+- `docs/api.md`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- Tests with real temporary repos cover: two repos, a new branch from the default branch, an existing local branch, an existing remote branch, a bare layout, a second run, a branch that is checked out elsewhere, equal repo names, a missing `tickets.root`, and keys such as `../x`.
+- A test shows that the source checkout keeps its branch and its uncommitted changes.
+
+#### Out of scope
+
+- Pushing the branch, opening MRs and starting an editor.
+
+### S23: Add `workpot finish`
+
+risk: high
+
+#### Deliverable
+
+`workpot finish KEY [--dry-run]` removes the worktrees of a ticket whose MRs are merged. It deletes files, so every check must pass; anything uncertain keeps the worktree and prints the reason. The command refreshes the MR state first; if the host cannot be reached, it removes nothing.
+
+A worktree is removed only when all of these hold:
+
+- it is a linked worktree; a main checkout or a bare repo is never removed
+- its matched MR is merged
+- it has no uncommitted changes, no untracked files, no conflicts and no merge or rebase in progress
+- its `HEAD` is the MR's head commit or an ancestor of it, which shows that everything was pushed even when the remote branch is gone after the merge
+- it is not locked and has no submodules
+
+Reuse the checks in `services/remote_prune.rs` and `infra/git.rs` where they fit. Run `git worktree remove` without `--force`. Git deletes ignored files such as a local `.env` together with the worktree; name them in the `--dry-run` output. Keep the local branch. Remove the ticket folder only when it is empty. Exit with 0 when the run completed, even if worktrees were kept, and list both groups.
+
+#### Files
+
+- `crates/workpot-core/src/services/ticket_worktrees.rs`
+- `crates/workpot-core/src/services/remote_prune.rs`
+- `crates/workpot-core/src/infra/git.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/tests/ticket_finish_test.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `docs/api.md`
+- `docs/FEATURES.md`
+
+#### Done when
+
+- One test per condition shows that the worktree is kept with the right reason, and one shows a removal when all hold.
+- Tests cover: a commit made after the merge, a deleted remote branch, an unreachable host, two repos of which one is not merged, a ticket folder with another file in it, and `--dry-run` changing nothing.
+
+### S24: Release 0.3.0 with tickets
+
+#### Deliverable
+
+A release pull request for 0.3.0 with ticket grouping, `workpot start` and `workpot finish`.
+
+#### Files
+
+- `version`
+- `CHANGELOG.md`
+- `crates/workpot-core/Cargo.toml`
+- `crates/workpot-service/Cargo.toml`
+- `crates/workpot-cli/Cargo.toml`
+- `Cargo.lock`
+
+#### Done when
+
+- `version` is `0.3.0`, all manifests match it, and `CHANGELOG.md` has a `## [0.3.0]` section with the new commands and settings.
+
+#### Out of scope
+
+- Merging without the user's OK, and starting S25. The user first uses phases 1 to 3 for about two weeks and then decides whether to continue.
+
+### S25: Add `workpot mcp` with read tools
+
+#### Deliverable
+
+`workpot mcp` runs an MCP server over stdio with the official Rust SDK (`rmcp`, version 3 on crates.io). It is a thin client of the service and starts it like any other command. Read tools:
+
+- `where_am_i`: the project, branch, ticket, MR and sibling worktrees of a folder; the working directory by default. It also works in the ticket folder itself, which is not a repo.
+- `show_ticket`: the MRs and worktrees of a ticket
+- `list_my_mrs`: MRs with their status, optionally only those that need the user
+- `find_repo`: fuzzy search over the catalog, cloned or not
+
+The server's `instructions` contain the result of `where_am_i` for the working directory at start, so that a new session knows its ticket, MRs and sibling repos without being asked. They hold only keys, references, paths and statuses, never MR titles. Tool results mark titles as text written by other people. Logs go to stderr, because stdout belongs to the protocol.
+
+Tokio stays inside this command. `docs/mcp.md` shows how to register the server in Claude Code, Codex and Cursor. Check whether each of them starts the server in the session's folder; if one does not, use the MCP roots it sends or document the limit.
+
+#### Files
+
+- `crates/workpot-cli/Cargo.toml`
+- `Cargo.lock`
+- `crates/workpot-cli/src/mcp.rs`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/tests/mcp_test.rs`
+- `crates/workpot-service/src/`
+- `docs/mcp.md`
+- `README.md`
+
+#### Done when
+
+- Tests drive the real binary over stdio: initialise, list the tools and call each one.
+- Tests cover `where_am_i` in a worktree, in the ticket folder and outside any project, and show that `instructions` contain the ticket key but not the MR title.
+- `distribution_contract.rs` still passes.
+
+#### Out of scope
+
+- Tools that repeat what GitLab's or GitHub's own MCP servers offer.
+
+### S26: Let MCP start a ticket worktree
+
+#### Deliverable
+
+The MCP tool `start_ticket_worktree` with a ticket key, one repo and an optional branch name. It calls the same service method as `workpot start` and returns the folder. It is the only tool that changes anything apart from the settings tools of S27, and its MCP annotations say that it writes but does not destroy.
+
+It never clones: for a repo that is not cloned it returns an error that names `workpot clone`. Pushing, finishing a ticket, deleting clones and converting repos are not available through MCP.
+
+#### Files
+
+- `crates/workpot-cli/src/mcp.rs`
+- `crates/workpot-cli/tests/mcp_test.rs`
+- `crates/workpot-service/src/`
+- `docs/mcp.md`
+
+#### Done when
+
+- Tests cover: success, a second call for the same repo, a repo that is not cloned, a missing `tickets.root` and an invalid key.
+- A test checks the full list of tool names, so that adding another write tool needs a deliberate change.
+
+### S27: Change settings through MCP, with approval for dangerous ones
+
+risk: high
+
+#### Deliverable
+
+Three MCP tools backed by the service: `explain_settings` (documentation, current value and default), `propose_settings` (checks a change and returns the exact difference to `config.toml`, or the validation errors, without writing) and `apply_settings` (writes a proposal by its id). The file stays the source of truth, and its comments survive.
+
+A proposal that touches a guarded setting cannot be applied through MCP. `apply_settings` answers `approval_required`, and the user runs `workpot settings approve <id>`, which shows the difference and asks for confirmation on the terminal. It refuses to run without a terminal and has no flag to skip the question. `workpot settings proposals` lists what is waiting.
+
+Guarded settings:
+
+- command templates: `launch_cmd`, `fetch`, `push_cmd`, `pull_cmd`
+- automatic cloning: `clone_policy = "auto"` on a remote
+- anything that deletes: `prune_removed` on a remote, `migration.delete_original`
+
+Guard the setting whichever way it is written, also when a whole `[[remotes]]` entry is added. New settings must be classified: a test fails when a key is neither guarded nor listed as safe.
+
+Proposals live in the service's memory. They expire after 24 hours and whenever `config.toml` changes. Document the limit honestly in `docs/mcp.md`: this protects against an agent that uses only MCP. An agent with a shell can edit the file directly.
+
+#### Files
+
+- `crates/workpot-core/src/services/settings.rs`
+- `crates/workpot-core/src/services/mod.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/tests/settings_test.rs`
+- `crates/workpot-service/src/`
+- `crates/workpot-service/tests/settings_test.rs`
+- `crates/workpot-cli/src/mcp.rs`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/tests/mcp_test.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `SETTINGS.md`
+- `docs/api.md`
+- `docs/mcp.md`
+
+#### Done when
+
+- Tests cover: a safe change applied, an invalid change, every guarded setting refused through MCP, a mixed proposal treated as guarded, an expired proposal, a file edited after the proposal, and comments preserved.
+- A test shows that `settings approve` fails without a terminal.
+- The classification test covers every key of `Config`.
+
+### S28: Move display settings from the service to the CLI
+
+#### Deliverable
+
+`Config` no longer contains the five display settings. The CLI reads its own from `cli.toml` next to `config.toml`; a missing file means defaults.
+
+- `max_recent_days` (14) and `min_recent_count` (3) move to `cli.toml`. The CLI passes them to the ordering code in `repo_priority.rs` as a small struct instead of `Config`.
+- `max_pinned` (5) moves too. The CLI checks it before pinning, and the limit leaves `org::set_pin`.
+- `max_visible_rows` and `stale_dirty_days` belonged to the tray. Delete them, and `services/stale_dirty.rs` if S13 left it.
+- `service.active_days` stays in `config.toml`: it controls watching, not display.
+- Old keys that are still in `config.toml` are ignored, with one warning in the log and in `workpot status` that names them and their new place. `settings init` writes both files.
+
+#### Files
+
+- `crates/workpot-core/src/domain/config.rs`
+- `crates/workpot-core/src/infra/config_doc.rs`
+- `crates/workpot-core/src/infra/settings.template.toml`
+- `crates/workpot-core/src/services/repo_priority.rs`
+- `crates/workpot-core/src/services/org.rs`
+- `crates/workpot-core/src/services/stale_dirty.rs`
+- `crates/workpot-core/src/services/settings.rs`
+- `crates/workpot-core/src/lib.rs`
+- `crates/workpot-core/tests/`
+- `crates/workpot-service/src/`
+- `crates/workpot-cli/src/display_config.rs`
+- `crates/workpot-cli/src/list_display.rs`
+- `crates/workpot-cli/src/main.rs`
+- `crates/workpot-cli/tests/cli_smoke.rs`
+- `SETTINGS.md`
+
+#### Done when
+
+- `Config` has none of the five fields, and no API method returns them.
+- Tests cover: defaults without `cli.toml`, changed values, a broken `cli.toml` with a clear error, the pin limit in the CLI, and the warning for old keys.
+- The ordering tests pass with the same expected results.
+
+### S29: Release 0.4.0 with MCP
+
+#### Deliverable
+
+A release pull request for 0.4.0 with `workpot mcp`, the settings tools with approval, and the display settings in `cli.toml`.
+
+#### Files
+
+- `version`
+- `CHANGELOG.md`
+- `crates/workpot-core/Cargo.toml`
+- `crates/workpot-service/Cargo.toml`
+- `crates/workpot-cli/Cargo.toml`
+- `Cargo.lock`
+
+#### Done when
+
+- `version` is `0.4.0`, all manifests match it, and `CHANGELOG.md` has a `## [0.4.0]` section that names the moved settings and links to `docs/mcp.md`.
+
+#### Out of scope
+
+- Merging without the user's OK. Recipes and the VS Code extension need their own plan.
