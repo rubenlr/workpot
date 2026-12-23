@@ -5,15 +5,22 @@
 
 version: 2
 updates:
+  # Each ecosystem groups its version updates into a single PR.
   # Update JS deps (pnpm-lock.yaml via npm ecosystem) + Rust cargo
   - package-ecosystem: "npm"
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    groups:
+      npm-deps:
+        patterns: ["*"]
   - package-ecosystem: "cargo" # See documentation for possible values
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    groups:
+      cargo-deps:
+        patterns: ["*"]
 
   # Enable version updates for GitHub Actions
   - package-ecosystem: "github-actions"
@@ -22,3 +29,6 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
