@@ -160,12 +160,15 @@ mod tests {
     #[test]
     fn resolve_launch_program_finds_bundled_cursor_when_installed() {
         let system = PathBuf::from("/Applications/Cursor.app/Contents/Resources/app/bin/cursor");
-        let resolved = resolve_launch_program("cursor");
-        if system.is_file() {
-            assert_eq!(resolved, system.display().to_string());
-        } else {
-            assert_eq!(resolved, "cursor");
-        }
+        let user = std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home).join("Applications/Cursor.app/Contents/Resources/app/bin/cursor")
+        });
+        let expected = [Some(system), user]
+            .into_iter()
+            .flatten()
+            .find(|path| path.is_file())
+            .map_or_else(|| "cursor".to_string(), |path| path.display().to_string());
+        assert_eq!(resolve_launch_program("cursor"), expected);
     }
 
     #[test]
