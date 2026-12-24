@@ -129,11 +129,13 @@ fn paths(shared: &Shared) -> Outcome {
 }
 
 fn status(shared: &Shared) -> Outcome {
+    // First: a sync that ends in between shows twice then, and not nowhere.
+    let running = shared.turns.running_sync();
     let catalog = shared.state().catalog_status().or_fail()?;
     reply(&Status {
         problems: sync_problems(&catalog),
         sync: SyncStatus {
-            running: shared.turns.running_sync(),
+            running,
             last_local: catalog.last_local_sync,
             last_remote: catalog.last_remote_syncs,
         },

@@ -1,14 +1,14 @@
 //! `workpot status`: asks the service, and tells what is wrong when it gives no answer.
 
 use crate::errors::{older_build, other_protocol, other_version};
-use crate::{format_ago, unix_now_secs};
+use crate::status_display::format_status;
+use crate::unix_now_secs;
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::infra::paths;
-use workpot_core::services::catalog_status::{RepoCounts, SyncResult};
-use workpot_service::protocol::{Hello, Problem, Status, SyncStatus, error_code, problem_code};
+use workpot_service::protocol::{Hello, Problem, Status, error_code, problem_code};
 use workpot_service::report::{ServiceReport, ServiceState, StatusReport};
 use workpot_service::{Client, ClientError, ServiceLock};
 
@@ -30,7 +30,7 @@ pub fn run(json: bool) -> anyhow::Result<ExitCode> {
     if json {
         println!("{}", report.to_json()?);
     } else {
-        print!("{}", format_report(&report, unix_now_secs()));
+        print!("{}", format_status(&report, unix_now_secs()));
     }
     let is_known = report.catalog.is_some() || report.service.state == ServiceState::NotRunning;
     Ok(if is_known {
@@ -53,10 +53,10 @@ fn ask(socket: &Path, lock: &Path, deadline: Instant) -> StatusReport {
         if matches!(error, ClientError::NotRunning(_)) {
             match ServiceLock::is_held(lock) {
                 Ok(true) => {}
-                Ok(false) => return report(service(socket, ServiceState::NotRunning), None),
+                Ok(false) => return report(service(socket, ServiceState::NotRunning, None), None),
                 Err(e) => {
-                    let problem = Problem::new(problem_code::SERVICE_UNREACHABLE, in_full(e));
-                    return report(service(socket, ServiceState::Unreachable), Some(problem));
+                    let (state, problem) = unreachable(e);
+                    return report(service(socket, state, None), Some(problem));
                 }
             }
         }
@@ -88,7 +88,7 @@ fn told(socket: &Path, hello: &Hello, status: Status) -> StatusReport {
         );
     }
     StatusReport {
-        service: greeted(socket, ServiceState::Running, Some(hello)),
+        service: service(socket, ServiceState::Running, Some(hello)),
         sync: Some(status.sync),
         catalog: Some(status.catalog),
         problems,
@@ -96,60 +96,52 @@ fn told(socket: &Path, hello: &Hello, status: Status) -> StatusReport {
 }
 
 fn not_told(socket: &Path, lock: &Path, hello: Option<&Hello>, error: ClientError) -> StatusReport {
-    let (state, code, message) = match error {
-        ClientError::Service(e) if e.code == error_code::UNSUPPORTED_PROTOCOL => {
-            let message = other_protocol(&e);
-            let service = ServiceReport {
-                version: e.service_version,
-                protocol: e.protocol,
-                ..service(socket, ServiceState::Running)
-            };
-            let problem = Problem::new(problem_code::SERVICE_INCOMPATIBLE, message);
-            return report(service, Some(problem));
-        }
+    let refusal = match &error {
+        ClientError::Service(e) if e.code == error_code::UNSUPPORTED_PROTOCOL => Some(e.clone()),
+        _ => None,
+    };
+    let (state, problem) = diagnose(error, socket, lock);
+    let mut service = service(socket, state, hello);
+    if let Some(refused) = refusal {
+        service.version = refused.service_version;
+        service.protocol = refused.protocol;
+    }
+    report(service, Some(problem))
+}
+
+fn diagnose(error: ClientError, socket: &Path, lock: &Path) -> (ServiceState, Problem) {
+    match error {
+        ClientError::NotRunning(_) => not_listening(socket, lock),
         ClientError::Service(e) => match e.code.as_str() {
+            error_code::STOPPING => not_listening(socket, lock),
+            error_code::TOO_MANY_CONNECTIONS => unresponsive(&e.message),
+            error_code::UNSUPPORTED_PROTOCOL => (
+                ServiceState::Running,
+                Problem::new(problem_code::SERVICE_INCOMPATIBLE, other_protocol(&e)),
+            ),
             error_code::UNKNOWN_METHOD => (
                 ServiceState::Running,
-                problem_code::SERVICE_OUTDATED,
-                older_build(),
-            ),
-            error_code::STOPPING => not_listening(socket, lock),
-            error_code::TOO_MANY_CONNECTIONS => (
-                ServiceState::Unresponsive,
-                problem_code::SERVICE_UNRESPONSIVE,
-                e.message,
+                Problem::new(problem_code::SERVICE_OUTDATED, older_build()),
             ),
             _ => (
                 ServiceState::Running,
-                problem_code::STATUS_FAILED,
-                format!("the service could not tell its status: {}", e.message),
+                Problem::new(
+                    problem_code::STATUS_FAILED,
+                    format!("the service could not tell its status: {}", e.message),
+                ),
             ),
         },
-        ClientError::NotRunning(_) => not_listening(socket, lock),
-        ClientError::TimedOut | ClientError::Disconnected | ClientError::InvalidResponse(_) => (
-            ServiceState::Unresponsive,
-            problem_code::SERVICE_UNRESPONSIVE,
-            format!(
-                "{}; if this goes on, end the process of the service",
-                in_full(error)
-            ),
-        ),
+        ClientError::TimedOut | ClientError::Disconnected | ClientError::InvalidResponse(_) => {
+            unresponsive(&in_full(error))
+        }
         ClientError::SocketPathTooLong(_)
         | ClientError::Untrusted(_)
         | ClientError::NotPermitted(_)
-        | ClientError::Io(_) => (
-            ServiceState::Unreachable,
-            problem_code::SERVICE_UNREACHABLE,
-            in_full(error),
-        ),
-    };
-    report(
-        greeted(socket, state, hello),
-        Some(Problem::new(code, message)),
-    )
+        | ClientError::Io(_) => unreachable(error),
+    }
 }
 
-fn not_listening(socket: &Path, lock: &Path) -> (ServiceState, &'static str, String) {
+fn not_listening(socket: &Path, lock: &Path) -> (ServiceState, Problem) {
     let message = format!(
         "a service holds {} but does not listen on {}: it is starting or stopping, or was started \
          with another WORKPOT_SOCKET",
@@ -158,8 +150,22 @@ fn not_listening(socket: &Path, lock: &Path) -> (ServiceState, &'static str, Str
     );
     (
         ServiceState::NotListening,
-        problem_code::SERVICE_NOT_LISTENING,
-        message,
+        Problem::new(problem_code::SERVICE_NOT_LISTENING, message),
+    )
+}
+
+fn unresponsive(reason: &str) -> (ServiceState, Problem) {
+    let message = format!("{reason}; if this goes on, end the process of the service");
+    (
+        ServiceState::Unresponsive,
+        Problem::new(problem_code::SERVICE_UNRESPONSIVE, message),
+    )
+}
+
+fn unreachable(error: impl Into<anyhow::Error>) -> (ServiceState, Problem) {
+    (
+        ServiceState::Unreachable,
+        Problem::new(problem_code::SERVICE_UNREACHABLE, in_full(error)),
     )
 }
 
@@ -176,11 +182,7 @@ fn report(service: ServiceReport, problem: Option<Problem>) -> StatusReport {
     }
 }
 
-fn service(socket: &Path, state: ServiceState) -> ServiceReport {
-    greeted(socket, state, None)
-}
-
-fn greeted(socket: &Path, state: ServiceState, hello: Option<&Hello>) -> ServiceReport {
+fn service(socket: &Path, state: ServiceState, hello: Option<&Hello>) -> ServiceReport {
     ServiceReport {
         state,
         socket: socket.to_path_buf(),
@@ -190,208 +192,5 @@ fn greeted(socket: &Path, state: ServiceState, hello: Option<&Hello>) -> Service
         started_at: hello.map(|hello| hello.started_at),
         // Not negative when somebody has set the clock back.
         uptime_seconds: hello.map(|hello| (unix_now_secs() - hello.started_at).max(0)),
-    }
-}
-
-fn format_report(report: &StatusReport, now: i64) -> String {
-    let mut lines = vec![format_service(&report.service)];
-    if let Some(sync) = &report.sync {
-        lines.extend(format_sync(sync, now));
-    }
-    if let Some(catalog) = &report.catalog {
-        lines.extend(format_catalog(catalog));
-    }
-    if !report.problems.is_empty() {
-        lines.push("problems:".to_string());
-        let messages = report.problems.iter().map(|problem| &problem.message);
-        lines.extend(messages.map(|message| item(message)));
-    }
-    lines.join("\n") + "\n"
-}
-
-/// A line of a list. Further lines of `text` do not look like items of their own.
-fn item(text: &str) -> String {
-    format!("  {}", text.replace('\n', "\n    "))
-}
-
-fn format_service(service: &ServiceReport) -> String {
-    let state = match service.state {
-        ServiceState::Running => "running",
-        ServiceState::NotRunning => "not running (other commands start it when they need it)",
-        ServiceState::NotListening => "not listening",
-        ServiceState::Unresponsive => "not responding",
-        ServiceState::Unreachable => "not reachable",
-    };
-    let details: Vec<String> = [
-        service.version.as_ref().map(|v| format!("version {v}")),
-        service.pid.map(|pid| format!("pid {pid}")),
-        service
-            .uptime_seconds
-            .map(|secs| format!("up {}", format_ago(secs))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if details.is_empty() {
-        format!("service: {state}")
-    } else {
-        format!("service: {state} ({})", details.join(", "))
-    }
-}
-
-fn format_sync(sync: &SyncStatus, now: i64) -> Vec<String> {
-    let ago = |at: i64| format_ago((now - at).max(0));
-    let mut lines = vec![sync.running.as_ref().map_or_else(
-        || "running sync: none".to_string(),
-        |run| format!("running sync: {}, for {}", run.scope, ago(run.started_at)),
-    )];
-    let last = |what: &str, status: Option<SyncResult>, at: Option<i64>| match (status, at) {
-        (Some(status), Some(at)) => {
-            format!("last {what}: {} {} ago", format_result(status), ago(at))
-        }
-        _ => format!("last {what}: never"),
-    };
-    let local = sync.last_local.as_ref();
-    lines.push(last(
-        "local sync",
-        local.map(|run| run.status),
-        local.map(|run| run.finished_at),
-    ));
-    lines.extend(sync.last_remote.iter().map(|run| {
-        let what = format!("sync of remote {}", run.remote);
-        last(&what, run.status, run.finished_at)
-    }));
-    lines
-}
-
-fn format_result(result: SyncResult) -> &'static str {
-    match result {
-        SyncResult::Ok => "ok",
-        SyncResult::Error => "error",
-    }
-}
-
-fn format_catalog(catalog: &RepoCounts) -> Vec<String> {
-    let mut lines = vec![format!(
-        "repos: {} ({} dirty, {} ahead, {} behind, {} with git errors)",
-        catalog.repos,
-        catalog.dirty,
-        catalog.ahead,
-        catalog.behind,
-        catalog.git_errors.len()
-    )];
-    if !catalog.git_errors.is_empty() {
-        lines.push("git errors:".to_string());
-        lines.extend(
-            catalog
-                .git_errors
-                .iter()
-                .map(|error| item(&format!("{}: {}", error.path, error.message))),
-        );
-    }
-    lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use workpot_core::services::catalog_status::{LocalSyncRun, RemoteSyncRun, RepoGitError};
-    use workpot_service::protocol::RunningSync;
-
-    fn healthy() -> StatusReport {
-        let hello = Hello {
-            service_version: "1.2.3".to_string(),
-            protocol: 1,
-            pid: 42,
-            started_at: unix_now_secs(),
-        };
-        let mut service = greeted(Path::new("/s"), ServiceState::Running, Some(&hello));
-        service.uptime_seconds = Some(7200);
-        StatusReport {
-            service,
-            sync: Some(SyncStatus {
-                running: None,
-                last_local: None,
-                last_remote: Vec::new(),
-            }),
-            catalog: Some(RepoCounts {
-                repos: 0,
-                dirty: 0,
-                ahead: 0,
-                behind: 0,
-                git_errors: Vec::new(),
-            }),
-            problems: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn text_of_a_new_service_is_short() {
-        assert_eq!(
-            format_report(&healthy(), 1000),
-            "service: running (version 1.2.3, pid 42, up 2h)\n\
-             running sync: none\n\
-             last local sync: never\n\
-             repos: 0 (0 dirty, 0 ahead, 0 behind, 0 with git errors)\n"
-        );
-    }
-
-    #[test]
-    fn text_names_syncs_git_errors_and_problems() {
-        let mut report = healthy();
-        report.sync = Some(SyncStatus {
-            running: Some(RunningSync {
-                scope: "full".to_string(),
-                started_at: 990,
-            }),
-            last_local: Some(LocalSyncRun {
-                status: SyncResult::Ok,
-                started_at: 800,
-                finished_at: 880,
-                error: None,
-            }),
-            last_remote: vec![
-                RemoteSyncRun {
-                    remote: "platform".to_string(),
-                    status: Some(SyncResult::Error),
-                    // The clock was set back since.
-                    finished_at: Some(2000),
-                    error: Some("boom".to_string()),
-                },
-                RemoteSyncRun {
-                    remote: "tools".to_string(),
-                    status: None,
-                    finished_at: None,
-                    error: None,
-                },
-            ],
-        });
-        report.catalog = Some(RepoCounts {
-            repos: 9,
-            dirty: 3,
-            ahead: 2,
-            behind: 4,
-            git_errors: vec![RepoGitError {
-                path: "/code/a".to_string(),
-                name: "a".to_string(),
-                message: "one\ntwo".to_string(),
-            }],
-        });
-        report.problems = vec![Problem::new(problem_code::REMOTE_SYNC_FAILED, "boom")];
-
-        assert_eq!(
-            format_report(&report, 1000),
-            "service: running (version 1.2.3, pid 42, up 2h)\n\
-             running sync: full, for 10s\n\
-             last local sync: ok 2m ago\n\
-             last sync of remote platform: error 0s ago\n\
-             last sync of remote tools: never\n\
-             repos: 9 (3 dirty, 2 ahead, 4 behind, 1 with git errors)\n\
-             git errors:\n\
-             \x20 /code/a: one\n\
-             \x20   two\n\
-             problems:\n\
-             \x20 boom\n"
-        );
     }
 }

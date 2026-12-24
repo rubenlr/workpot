@@ -5,6 +5,7 @@ mod errors;
 mod git_display;
 mod list_display;
 mod status;
+mod status_display;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
