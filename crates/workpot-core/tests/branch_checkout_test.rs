@@ -255,9 +255,10 @@ fn changes_that_the_status_hides_survive_as_well() {
     for flag in ["--assume-unchanged", "--skip-worktree"] {
         let fixture = Fixture::new();
         fixture.git(&["update-index", flag, "a"]);
-        fixture.write("a", "mine");
+        // Of another length: git cannot tell a change of the same second and size.
+        fixture.write("a", "mine, longer");
         fixture.assert_refused("feature", "would be overwritten");
-        assert_eq!(fixture.read("a"), "mine");
+        assert_eq!(fixture.read("a"), "mine, longer");
     }
 }
 
@@ -371,6 +372,15 @@ fn work_in_a_submodule_survives() {
     assert_eq!(fixture.read("sub/work"), "mine");
     checkout_repo_branch(&fixture.repo, "with-submodule").expect("back");
     assert_eq!(fixture.read("sub/work"), "mine");
+
+    git_in(
+        &fixture.repo.join("sub"),
+        &["commit", "-q", "--allow-empty", "-m", "newer"],
+    );
+    fixture.git(&["switch", "-q", "-c", "same", "with-submodule"]);
+    checkout_repo_branch(&fixture.repo, "with-submodule").expect("not staged");
+    fixture.git(&["add", "sub"]);
+    fixture.assert_refused("same", "uncommitted changes");
 }
 
 #[test]

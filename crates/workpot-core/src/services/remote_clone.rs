@@ -6,7 +6,7 @@ use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git::prepare_git_command;
 use crate::infra::remote_provider::RemoteApi;
-use crate::infra::unattended::printable;
+use crate::infra::unattended;
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
 use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, git_state, local_catalog_sync};
@@ -269,26 +269,21 @@ fn is_empty_dir(path: &Path) -> bool {
 fn run_git_clone(url: &str, target: &Path) -> Result<()> {
     let mut cmd = Command::new("git");
     prepare_git_command(&mut cmd, "git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file");
+    unattended::forbid_questions(&mut cmd);
+    cmd.env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        // Never block the tray on an interactive ssh prompt.
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
-    let output = cmd
-        .args(["clone", "--quiet", "--"])
-        .arg(url)
-        .arg(target)
-        .output()
+    cmd.args(["clone", "--quiet", "--"]).arg(url).arg(target);
+    let finished = unattended::run(cmd)
         .map_err(|e| WorkpotError::CloneFailed(format!("failed to run git: {e}")))?;
-    if output.status.success() {
+    if finished.status.success() {
         return Ok(());
     }
-    let detail = printable(&String::from_utf8_lossy(&output.stderr));
-    Err(WorkpotError::CloneFailed(if detail.is_empty() {
-        format!("git clone exited with {}", output.status)
+    Err(WorkpotError::CloneFailed(if finished.printed.is_empty() {
+        format!("git clone exited with {}", finished.status)
     } else {
-        detail
+        finished.printed
     }))
 }
 

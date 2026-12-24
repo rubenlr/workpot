@@ -24,6 +24,21 @@ fn invalid_template_errs_without_running() {
     );
 }
 
+/// A sync would hang, and with it whoever waits for the repo.
+#[test]
+fn fetch_is_told_that_nobody_can_answer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bare = dir.path().join("sample.git");
+    bare_with_url_only_origin(&bare);
+    let script = "echo prompt=$GIT_TERMINAL_PROMPT askpass=$SSH_ASKPASS_REQUIRE; \
+                  read -r answer </dev/tty; exit 1";
+
+    let err = fetch_repo(&bare, &format!("sh -c '{script}' {{path}}")).expect_err("exit 1");
+
+    assert!(err.contains("prompt=0 askpass=never"), "{err}");
+    assert!(err.contains("/dev/tty"), "{err}");
+}
+
 #[test]
 fn password_in_a_url_is_not_part_of_the_error() {
     let dir = tempfile::tempdir().expect("tempdir");

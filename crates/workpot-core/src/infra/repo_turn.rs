@@ -16,9 +16,12 @@ const ASK_AGAIN: Duration = Duration::from_millis(100);
 
 /// The right to change one repo with all its worktrees. Ends when dropped.
 ///
-/// Whoever changes a single repo takes it, that is: pulls, pushes, switches branches or converts.
-/// A sync takes it for each repo that it fetches or deletes, so do not start one while holding it.
-/// Take it before a lock of the database or the configuration, and never two at a time.
+/// Whoever changes a single repo waits for it, that is: pulls, pushes, switches branches or
+/// converts. A sync has many repos to go through and passes over the busy ones instead, so that a
+/// slow push holds up its own repo only.
+///
+/// Take it before anything else that others wait for, such as a lock of the database or the
+/// configuration, and never two at a time.
 #[must_use = "the turn ends when this is dropped"]
 pub struct RepoTurn {
     keys: Vec<PathBuf>,
@@ -33,9 +36,29 @@ impl RepoTurn {
         }
     }
 
+    /// `None` while somebody else has it.
+    pub(crate) fn take_if_free(repo: &Path) -> Option<Self> {
+        let keys = keys_of(repo);
+        let mut busy = lock();
+        if keys.iter().any(|key| busy.contains(key)) {
+            return None;
+        }
+        busy.extend(keys.iter().cloned());
+        Some(Self { keys })
+    }
+
     /// `None` when it is not `wanted` any more before or when the turn comes.
     pub fn wait_while(repo: &Path, wanted: &dyn Fn() -> bool) -> Option<Self> {
-        let keys = keys_of(repo);
+        loop {
+            let turn = Self::wait_for_keys(keys_of(repo), wanted)?;
+            // Whoever had the turn before may have moved the git directory.
+            if turn.keys == keys_of(repo) {
+                return Some(turn);
+            }
+        }
+    }
+
+    fn wait_for_keys(keys: Vec<PathBuf>, wanted: &dyn Fn() -> bool) -> Option<Self> {
         let mut busy = lock();
         while keys.iter().any(|key| busy.contains(key)) {
             if !wanted() {
@@ -89,13 +112,7 @@ mod tests {
     use std::thread;
 
     fn is_free(repo: &Path) -> bool {
-        // Asked a second time only after it had to wait.
-        let asked = AtomicBool::new(false);
-        let once = || !asked.swap(true, Ordering::Relaxed);
-        let keys = keys_of(repo);
-        let busy = keys.iter().any(|key| lock().contains(key));
-        assert_eq!(RepoTurn::wait_while(repo, &once).is_none(), busy);
-        !busy
+        RepoTurn::take_if_free(repo).is_some()
     }
 
     #[test]
@@ -147,6 +164,27 @@ mod tests {
                     running.store(false, Ordering::SeqCst);
                 });
             }
+        });
+    }
+
+    #[test]
+    fn whoever_waited_gets_the_turn_for_where_the_repo_is_now() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().canonicalize().expect("path").join("sample");
+        Repository::init(&folder).expect("init");
+        let moved = folder.with_file_name("moved.git");
+        let turn = RepoTurn::wait(&folder);
+
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| RepoTurn::wait(&folder));
+            thread::sleep(Duration::from_millis(50));
+            std::fs::rename(folder.join(".git"), &moved).expect("rename");
+            std::fs::write(folder.join(".git"), "gitdir: ../moved.git\n").expect("link");
+            drop(turn);
+            let turn = waiting.join().expect("turn");
+            assert!(!is_free(&moved));
+            drop(turn);
+            assert!(is_free(&moved));
         });
     }
 }

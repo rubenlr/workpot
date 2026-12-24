@@ -1,7 +1,7 @@
 //! Switch a worktree to another branch without losing work.
 //!
 //! What could be lost is checked first, for a clear answer. Git then does the switch, not
-//! forced: it checks again file by file, so that a change made in between survives as well.
+//! forced: it checks each file again right before it writes that file.
 
 use crate::error::{Result, WorkpotError};
 use crate::infra::git::{self, unfinished_operation_or_conflicts};
@@ -104,16 +104,27 @@ fn find_work_at_risk(
 
 /// Staged or not. Git itself answers, because only it knows the filters of the repo, such as LFS.
 ///
-/// Submodules do not count: a switch leaves them alone, so they are often behind afterwards.
+/// A submodule counts only once its new commit is staged: a switch leaves submodules alone, so they
+/// are often behind afterwards.
 fn has_uncommitted_changes(worktree: &Path) -> Result<bool> {
-    let status = unattended::git_in(worktree)
-        .args(["--no-optional-locks", "status", "--porcelain"])
-        .args(["--untracked-files=no", "--ignore-submodules=all"])
+    let files = ["status", "--porcelain", "--untracked-files=no"];
+    let staged = ["diff", "--cached", "--name-only", "--no-ext-diff"];
+    Ok(
+        prints_something(worktree, &files, "--ignore-submodules=all")?
+            || prints_something(worktree, &staged, "--ignore-submodules=none")?,
+    )
+}
+
+fn prints_something(worktree: &Path, query: &[&str], submodules: &str) -> Result<bool> {
+    let output = unattended::git_in(worktree)
+        .arg("--no-optional-locks")
+        .args(query)
+        .arg(submodules)
         .output()?;
-    if status.status.success() {
-        Ok(!status.stdout.is_empty())
+    if output.status.success() {
+        Ok(!output.stdout.is_empty())
     } else {
-        let reason = unattended::printable(&String::from_utf8_lossy(&status.stderr));
+        let reason = unattended::printable(&String::from_utf8_lossy(&output.stderr));
         Err(refused(worktree, &reason))
     }
 }

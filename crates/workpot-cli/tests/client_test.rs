@@ -336,7 +336,7 @@ fn older_service_without_the_method_is_named_with_the_way_to_restart_it() {
     service.join().expect("service");
     for part in [
         "workpot service 0.0.1 has no method",
-        "hint: the running service is older than workpot",
+        "hint: the running service is an older build",
         "brew services restart workpot",
         "workpot serve --stop",
     ] {

@@ -163,15 +163,14 @@ fn no_scan_runs_while_a_clone_is_deleted() {
 #[test]
 fn clone_is_not_deleted_while_somebody_works_on_it() {
     let (env, web) = env_with_a_prunable_clone();
-    let turn = RepoTurn::wait(&web);
+    let sync = || env.ctx.run_remote_catalog_sync(true).expect("sync").pruned;
 
-    thread::scope(|scope| {
-        let sync = scope.spawn(|| env.ctx.run_remote_catalog_sync(true).expect("sync"));
-        thread::sleep(Duration::from_millis(300));
-        assert!(web.join(".git").is_dir(), "did not wait");
-        drop(turn);
-        assert_eq!(sync.join().expect("sync").pruned, 1);
-    });
+    let turn = RepoTurn::wait(&web);
+    assert_eq!(sync(), 0);
+    assert!(web.join(".git").is_dir(), "deleted");
+
+    drop(turn);
+    assert_eq!(sync(), 1);
     assert!(!web.exists());
 }
 

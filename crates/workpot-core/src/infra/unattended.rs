@@ -53,15 +53,20 @@ pub(crate) fn forbid_questions(command: &mut Command) {
 /// Its output goes to a file: a pipe would stay open for as long as a program that a hook has
 /// left in the background.
 pub(crate) fn run(mut command: Command) -> io::Result<Finished> {
-    let mut output = tempfile::tempfile()?;
-    let status = command
-        .stdout(output.try_clone()?)
-        .stderr(output.try_clone()?)
-        .status()?;
-    Ok(Finished {
-        status,
-        printed: printable(&read_end(&mut output, MAX_PRINTED_BYTES)?),
-    })
+    // Goes on without: a service can outlive the temporary folder of whoever started it.
+    let output = tempfile::tempfile()
+        .inspect_err(|e| log::warn!("cannot keep what a command prints: {e}"))
+        .ok();
+    match &output {
+        Some(file) => command.stdout(file.try_clone()?).stderr(file.try_clone()?),
+        None => command.stdout(Stdio::null()).stderr(Stdio::null()),
+    };
+    let status = command.status()?;
+    let printed = match output {
+        Some(mut file) => printable(&read_end(&mut file, MAX_PRINTED_BYTES)?),
+        None => String::new(),
+    };
+    Ok(Finished { status, printed })
 }
 
 /// At most `max` bytes. Begins with a whole line, because half a URL could not be recognized as
@@ -115,29 +120,55 @@ fn skip_ansi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-/// Replace the user part of every URL, which may be or contain a password or a token.
+/// Replace what may be a password or a token in every URL: the user part, and parameters whose
+/// name says so. Rather too much than too little.
 pub(crate) fn redact_urls(text: &str) -> String {
     const SCHEME_END: &str = "://";
     let mut redacted = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(SCHEME_END) {
-        let (before, authority) = rest.split_at(at + SCHEME_END.len());
+        let (before, after) = rest.split_at(at + SCHEME_END.len());
         redacted.push_str(before);
-        let end = authority
-            .find(|c: char| c == '/' || c.is_whitespace())
-            .unwrap_or(authority.len());
-        rest = authority;
-        if let Some(user_end) = authority[..end].rfind('@') {
+        let word = after.split(char::is_whitespace).next().unwrap_or(after);
+        // Another URL can follow without a space.
+        let end = word.find(SCHEME_END).unwrap_or(word.len());
+        let (url, others) = after.split_at(end);
+        let url = match user_part_end(url) {
             // `ssh://git@host` names an account and no secret.
-            let is_account = before.ends_with("ssh://") && !authority[..user_end].contains(':');
-            if !is_account {
-                redacted.push_str("***");
-                rest = &authority[user_end..];
-            }
-        }
+            Some(end) if before.ends_with("ssh://") && !url[..end].contains(':') => url.to_string(),
+            Some(end) => format!("***{}", &url[end..]),
+            None => url.to_string(),
+        };
+        redacted.push_str(&redact_parameters(&url));
+        rest = others;
     }
     redacted.push_str(rest);
     redacted
+}
+
+/// Where the `@` after the user part is, in a URL without its scheme.
+fn user_part_end(url: &str) -> Option<usize> {
+    let authority = url.split('/').next().unwrap_or(url);
+    // `me:pa/ss@host` is no valid URL, but somebody who forgot to encode the password has it.
+    let has_password = authority.contains(':');
+    authority
+        .rfind('@')
+        .or_else(|| url.rfind('@').filter(|_| has_password))
+}
+
+fn redact_parameters(url: &str) -> String {
+    const SECRETS: [&str; 4] = ["token", "password", "secret", "api_key"];
+    let Some((address, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let redact = |parameter: &str| match parameter.split_once('=') {
+        Some((name, _)) if SECRETS.iter().any(|s| name.to_lowercase().contains(s)) => {
+            format!("{name}=***")
+        }
+        _ => parameter.to_string(),
+    };
+    let query: Vec<String> = query.split('&').map(redact).collect();
+    format!("{address}?{}", query.join("&"))
 }
 
 #[cfg(test)]
@@ -179,6 +210,20 @@ mod tests {
                 "https://git.example.com mail a@b",
                 "https://git.example.com mail a@b",
             ),
+            (
+                "to 'https://me:s3c/r@t@git.example.com/a.git'",
+                "to 'https://***@git.example.com/a.git'",
+            ),
+            (
+                "https://git.example.com:8443/a",
+                "https://git.example.com:8443/a",
+            ),
+            (
+                "https://h/a?private_token=s3cret&b=1&API_KEY=x c",
+                "https://h/a?private_token=***&b=1&API_KEY=*** c",
+            ),
+            ("https://a:b@c,https://d:e@f", "https://***@c,https://***@f"),
+            ("https://h/new?branch=main", "https://h/new?branch=main"),
             ("no url, a@b", "no url, a@b"),
             ("ends with https://", "ends with https://"),
         ] {

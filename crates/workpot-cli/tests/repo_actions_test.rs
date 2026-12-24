@@ -249,6 +249,7 @@ fn rejected_push_and_pull_print_what_git_says_and_change_nothing() {
     let message = scene.fails(&["push", "work"]);
     assert!(message.starts_with("push failed:\n"), "{message}");
     assert!(message.contains("[rejected]"), "{message}");
+    assert!(!message.contains("PATH"), "misleading: {message}");
     assert_eq!(scene.remote_tip("main"), theirs);
 
     let message = scene.fails(&["pull", "work"]);

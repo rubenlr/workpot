@@ -45,7 +45,8 @@ A local service does the work of the CLI and answers its requests on a Unix sock
 - One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.
 - `workpot serve --stop`, Ctrl-C or SIGTERM stops it.
 - Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
-- Pull, push, branch switch, conversion and the fetch of a sync take turns on the same repo; different repos do not wait for each other. The tray does this among its own actions only, because it does not use the service yet.
+- Pull, push, branch switch and conversion take turns on the same repo; different repos do not wait for each other. A sync does not wait: it neither fetches nor deletes a repo that one of these works on, and the next sync does. The tray does this among its own actions only, because it does not use the service yet.
+- A service that stops waits a few seconds for what is under way. A pull or push that takes longer goes on without it.
 
 ### Tray menu and icon
 
@@ -170,6 +171,8 @@ Submodules stay as they are; run `git submodule update` when you want them to fo
 - A branch can be pulled only where it is checked out, in the repo or one of its worktrees. Elsewhere git would merge it into another branch.
 - When both sides have new commits, a push is rejected. A pull does what your git configuration says (`pull.rebase`, `pull.ff`) and fails when that says nothing. After a conflict, the merge or rebase waits in the repo for you, as after `git pull`.
 - A push creates the branch on the remote when it is not there yet, and git says so. No upstream is needed or set. A pull of a branch that the remote does not have fails.
+- Workpot adds no option to force, but your git configuration still counts: a `remote.<name>.push` that begins with `+` forces a push, and one that names another branch redirects it.
+- Like `git pull`, a pull replaces an ignored file, such as `.env`, when the other side has added one with that name. **Switch** does not.
 - Passwords and tokens in URLs show as `***` in the output and the log.
 
 ## Bare / worktree conversion

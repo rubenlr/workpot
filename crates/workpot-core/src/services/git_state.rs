@@ -114,7 +114,7 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
         .map(|path| {
             let path_key = path.display().to_string();
             let repo_started = std::time::Instant::now();
-            let fetch_error = fetch_in_turn(&path, &fetch_cmd)
+            let fetch_error = fetch_unless_busy(&path, &fetch_cmd)
                 .inspect_err(|e| log::warn!("git fetch before refresh {path_key}: {e}"))
                 .err();
             let state = refresh_git_state(&path).unwrap_or_else(|e| {
@@ -145,12 +145,16 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
     results
 }
 
-/// A repo that is not fetched is only read, which does not have to wait for anybody.
-fn fetch_in_turn(path: &Path, fetch_cmd: &str) -> std::result::Result<(), String> {
+/// Passes over a repo that is just pulled, pushed, switched or converted: waiting for that would
+/// hold up the whole sync. The next sync fetches it.
+fn fetch_unless_busy(path: &Path, fetch_cmd: &str) -> std::result::Result<(), String> {
     if fetch_cmd.trim().is_empty() {
         return Ok(());
     }
-    let _turn = RepoTurn::wait(path);
+    let Some(_turn) = RepoTurn::take_if_free(path) else {
+        log::info!("not fetching {}, which is busy", path.display());
+        return Ok(());
+    };
     crate::services::fetch_repo::fetch_repo(path, fetch_cmd)
 }
 

@@ -167,11 +167,9 @@ fn changes_of_one_repo_take_turns() {
     let second_push = scene.start(move |c| c.push(path.as_str(), None).map(|_| ()));
     let pull = scene.start(|c| c.pull("held", None).map(|_| ()));
     let switch = scene.start(|c| c.switch_branch("held", "next"));
-    let sync = scene.start(Client::sync_local);
     second_push.assert_waits();
     pull.assert_waits();
     switch.assert_waits();
-    sync.assert_waits();
     assert_eq!(scene.head("held"), "main");
     scene.release();
 
@@ -179,10 +177,9 @@ fn changes_of_one_repo_take_turns() {
         call.finish();
     }
     switch.finish();
-    sync.finish();
     assert_eq!(scene.head("held"), "next");
     let log = scene.log();
-    assert_eq!(log.iter().filter(|l| l.ends_with(" held")).count(), 8);
+    assert_eq!(log.iter().filter(|l| l.ends_with(" held")).count(), 6);
     assert_never_two_at_a_time(&log, " held");
 }
 
@@ -201,6 +198,63 @@ fn conversion_waits_for_the_push_of_its_repo() {
         Err(ClientError::Service(e)) => assert_eq!(e.code, error_code::CONVERSION_PREFLIGHT),
         other => panic!("{other:?}"),
     }
+}
+
+/// A sync has the turn that conversions of all repos need, so it must not wait for one repo.
+#[test]
+fn sync_passes_over_a_busy_repo_and_fetches_the_others() {
+    let scene = Scene::new();
+    let push = scene.start_held_push();
+
+    scene.start(Client::sync_local).finish();
+
+    let fetches = |repo: &str| {
+        let begin = format!("begin fetch {repo}");
+        scene.log().iter().filter(|line| **line == begin).count()
+    };
+    assert_eq!((fetches("held"), fetches("other")), (0, 1));
+    scene.release();
+    push.finish();
+    scene.start(Client::sync_local).finish();
+    assert_eq!((fetches("held"), fetches("other")), (1, 2));
+}
+
+#[test]
+fn conversion_that_waits_for_its_repo_holds_up_no_other() {
+    let scene = Scene::new();
+    let push = scene.start_held_push();
+    let held = scene.repo("held");
+    let waiting = scene.start(move |c| refused_conversion(c, &held));
+    waiting.assert_waits();
+
+    let other = scene.repo("other");
+    scene.start(move |c| refused_conversion(c, &other)).finish();
+    scene.start(Client::sync_local).finish();
+
+    push.assert_waits();
+    scene.release();
+    waiting.finish();
+}
+
+#[test]
+fn name_stands_for_the_repo_that_has_it_when_the_turn_comes() {
+    let scene = Scene::new();
+    let mut client = scene.service().client();
+    client.set_alias("held", Some("mine")).expect("alias");
+    let push = scene.start_held_push();
+    let switch = scene.start(|c| c.switch_branch("mine", "next"));
+    switch.assert_waits();
+
+    client.set_alias("held", None).expect("clear");
+    client.set_alias("other", Some("mine")).expect("alias");
+    scene.release();
+
+    push.finish();
+    switch.finish();
+    assert_eq!(
+        (scene.head("held"), scene.head("other")),
+        ("main".into(), "next".into())
+    );
 }
 
 #[test]

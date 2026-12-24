@@ -229,7 +229,9 @@ fn prune_one(
     }
 
     let local_path = Path::new(local);
-    let _turn = RepoTurn::wait(local_path);
+    let Some(_turn) = RepoTurn::take_if_free(local_path) else {
+        return Ok(Some("it is just being changed".into()));
+    };
     let _folders = pool.lock_folders();
     if !local_path.exists() {
         // Already gone from disk; just drop the catalog row.

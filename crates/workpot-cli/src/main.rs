@@ -122,7 +122,7 @@ enum Commands {
         #[arg(long)]
         branch: Option<String>,
     },
-    /// Push a branch with `push_cmd` from config.toml, which by default never forces.
+    /// Push a branch with `push_cmd` from config.toml, by default without any option to force.
     ///
     /// Runs in the Workpot service, without a terminal: git and its hooks fail instead of asking.
     /// Creates the branch on the remote when it is not there yet.

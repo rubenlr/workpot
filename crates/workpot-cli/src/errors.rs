@@ -39,7 +39,7 @@ pub fn hint(error: &anyhow::Error) -> Option<String> {
     })?;
     (refused.code == error_code::UNKNOWN_METHOD).then(|| {
         format!(
-            "the running service is older than workpot {}; {RESTART_SERVICE}",
+            "the running service is an older build than this workpot {}; {RESTART_SERVICE}",
             workpot_service::version()
         )
     })
@@ -142,6 +142,10 @@ pub fn map_input_error(error: ClientError) -> anyhow::Error {
 pub fn map_git_error(error: ClientError, verb: &str) -> anyhow::Error {
     map_error(error, |code, detail| match code {
         error_code::INVALID_INPUT => Some(detail.to_string()),
+        // The remote has answered, so the environment is fine.
+        error_code::GIT_FAILED if detail.contains("[rejected]") => {
+            Some(format!("{verb} failed:\n{detail}"))
+        }
         error_code::GIT_FAILED => Some(format!(
             "{verb} failed:\n{detail}\nhint: git ran in the workpot service, with the PATH and SSH \
              agent of that one and without a terminal; if a hook or the login needs more, run \

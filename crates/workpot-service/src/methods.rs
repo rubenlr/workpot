@@ -152,10 +152,9 @@ fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> 
     if params.dry_run {
         convert()
     } else {
-        shared.turns.alone(wanted, || {
-            let _turn = repo_turn(shared, &params.path, wanted)?;
-            convert()
-        })
+        // First the one of the repo: waiting for that while no sync can run would hold up others.
+        let _turn = repo_turn(shared, &params.path, wanted)?;
+        shared.turns.alone(wanted, convert)
     }
 }
 
