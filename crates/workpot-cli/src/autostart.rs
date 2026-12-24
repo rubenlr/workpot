@@ -205,7 +205,33 @@ impl ServiceLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
     use std::io::Write;
+
+    #[test]
+    fn service_that_is_not_needed_has_ended_before_the_command_goes_on() {
+        let started = |seconds: &str| Autostart {
+            child: Command::new("sleep").arg(seconds).spawn().expect("sleep"),
+            log: ServiceLog {
+                path: PathBuf::new(),
+                start: 0,
+            },
+            begun: Instant::now(),
+        };
+        let is_running = |pid| test_kill_process(pid).is_ok();
+        let deadline = Instant::now() + Duration::from_secs(20);
+
+        let not_needed = started("0.2");
+        let pid = Pid::from_child(&not_needed.child);
+        not_needed.settle(std::process::id(), deadline);
+        assert!(!is_running(pid));
+
+        let serving = started("20");
+        let (id, pid) = (serving.child.id(), Pid::from_child(&serving.child));
+        serving.settle(id, deadline);
+        assert!(is_running(pid));
+        kill_process(pid, Signal::KILL).expect("kill");
+    }
 
     fn log_in(directory: &tempfile::TempDir) -> PathBuf {
         directory.path().join("data/service.log")

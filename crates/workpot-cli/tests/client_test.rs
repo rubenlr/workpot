@@ -10,7 +10,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use workpot_service::Client;
 
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -57,6 +59,14 @@ fn write_script(path: &Path, script: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
+/// Asks `glab` for the repos of a group.
+fn add_remote(home: &Home) -> Command {
+    let clones = home.path().join("clones").display().to_string();
+    let source = ["acme/platform", "--provider", "gitlab"];
+    let place = ["--host", "git.example.com", "--clone-root", &clones];
+    home.command(&[&["remotes", "add"][..], &source, &place].concat())
+}
+
 #[test]
 fn first_command_starts_a_service_and_the_next_one_uses_it() {
     let home = Home::new();
@@ -83,6 +93,13 @@ fn service_is_detached_from_the_command_that_started_it() {
         Mode::empty(),
     )
     .expect("open");
+    let providers = home.path().join("cli");
+    let seen = home.path().join("git-dir");
+    let report = format!(
+        "#!/bin/sh\nprintf %s \"${{GIT_DIR-unset}}\" > '{}'\n",
+        seen.display()
+    );
+    write_script(&providers.join("glab"), &report);
     let workpot = home.command(&["list"]);
 
     // A script that holds a file open for its commands, as `flock 9` does.
@@ -92,6 +109,7 @@ fn service_is_detached_from_the_command_that_started_it() {
         .arg(workpot.get_program())
         .arg(&pipe)
         .env("GIT_DIR", "/nonexistent")
+        .env("WORKPOT_CLI_DIR", &providers)
         .stdin(Stdio::null());
     for (name, value) in workpot.get_envs() {
         match value {
@@ -110,12 +128,9 @@ fn service_is_detached_from_the_command_that_started_it() {
         .output()
         .expect("ps");
     assert_eq!(stdout(&group).trim(), pid.to_string());
-    // Would be about the repo of the hook that ran the command.
-    let repo = home.path().join("sample");
-    git_init(&repo);
-    succeed(&home, &["repo", "add", "sample"]);
-    succeed(&home, &["sync", "local"]);
-    assert!(succeed(&home, &["repo", "list"]).contains("clean"));
+    // It would be about the repo of the hook that ran the command.
+    output(add_remote(&home));
+    assert_eq!(fs::read_to_string(&seen).expect("git dir"), "unset");
 }
 
 #[test]
@@ -160,18 +175,7 @@ fn command_reports_a_service_that_dies_under_it() {
         begun.display()
     );
     write_script(&providers.join("glab"), &hang);
-    let clones = home.path().join("clones").display().to_string();
-    let mut add = home.command(&[
-        "remotes",
-        "add",
-        "acme/platform",
-        "--provider",
-        "gitlab",
-        "--host",
-        "git.example.com",
-        "--clone-root",
-        &clones,
-    ]);
+    let mut add = add_remote(&home);
     add.env("WORKPOT_CLI_DIR", &providers);
     let waiting = std::thread::spawn(move || output(add));
     wait_for("the sync to begin", || begun.exists());
@@ -218,25 +222,43 @@ fn failed_start_tells_the_reason_and_the_log() {
     assert!(message.contains(&log.display().to_string()), "{message}");
 }
 
-#[test]
-fn service_of_another_protocol_is_named_with_the_way_to_restart_it() {
-    let home = Home::new();
+/// A service that gives one answer to each connection.
+fn answer_each_client(home: &Home, answers: Vec<String>) -> JoinHandle<()> {
     let listener = UnixListener::bind(home.socket()).expect("bind");
-    let service = std::thread::spawn(move || {
-        for _ in 0..2 {
+    std::thread::spawn(move || {
+        for answer in answers {
             let (mut client, _) = listener.accept().expect("accept");
             let mut request = String::new();
             BufReader::new(&client)
                 .read_line(&mut request)
                 .expect("request");
-            let refused = concat!(
-                r#"{"id":1,"error":{"code":"unsupported_protocol","message":"no","#,
-                r#""service_version":"9.8.7","protocol":2}}"#,
-                "\n"
-            );
-            client.write_all(refused.as_bytes()).expect("answer");
+            writeln!(client, "{answer}").expect("answer");
         }
-    });
+    })
+}
+
+#[test]
+fn command_tries_again_when_the_service_has_too_many_clients() {
+    let home = Home::new();
+    let busy = r#"{"id":null,"error":{"code":"too_many_connections","message":"busy"}}"#;
+    let broken = r#"{"id":1,"error":{"code":"internal","message":"disk full"}}"#;
+    let service = answer_each_client(&home, vec![busy.into(), busy.into(), broken.into()]);
+
+    let message = fail_in(&home, home.path(), &["list"]);
+
+    assert_eq!(message, "failed to open workpot: disk full\n");
+    service.join().expect("service");
+    assert!(!home.data_dir().exists(), "started a service beside it");
+}
+
+#[test]
+fn service_of_another_protocol_is_named_with_the_way_to_restart_it() {
+    let home = Home::new();
+    let refused = concat!(
+        r#"{"id":1,"error":{"code":"unsupported_protocol","message":"no","#,
+        r#""service_version":"9.8.7","protocol":2}}"#
+    );
+    let service = answer_each_client(&home, vec![refused.into(); 2]);
 
     for args in [&["list"][..], &["db", "reset"]] {
         let message = fail_in(&home, home.path(), args);
@@ -282,6 +304,28 @@ fn relative_paths_lead_from_the_directory_of_the_command() {
     );
     let removed = succeed_in(&home, &one, &["repo", "remove", "../two/sample"]);
     assert_eq!(removed, "removed: ../two/sample\n");
+}
+
+#[test]
+fn repo_counts_as_opened_once_the_editor_has_started() {
+    let home = Home::new();
+    git_init(&home.path().join("sample"));
+    succeed(&home, &["repo", "add", "sample"]);
+    let opened_with = |launch_cmd: &str| {
+        succeed(&home, &["serve", "--stop"]);
+        fs::write(
+            home.config_file(),
+            format!("launch_cmd = \"{launch_cmd}\"\n"),
+        )
+        .expect("config");
+        let opened = output(home.command(&["open", "sample"]));
+        let mut client = Client::connect(&home.socket()).expect("connect");
+        let repos = client.list_repos().expect("repos");
+        (opened.status.code(), repos[0].last_opened_at.is_some())
+    };
+
+    assert_eq!(opened_with("/nonexistent/editor {path}"), (Some(2), false));
+    assert_eq!(opened_with("/usr/bin/true {path}"), (Some(0), true));
 }
 
 #[test]
