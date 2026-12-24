@@ -21,26 +21,27 @@ pub fn build_sync_command(
     if !template.contains("{path}") || !template.contains("{branch}") {
         return Err("sync command must contain {path} and {branch} placeholders".to_string());
     }
-    let path_token = if path_str.contains(char::is_whitespace) {
-        format!("\"{path_str}\"")
-    } else {
-        path_str.to_string()
-    };
-    let branch_token = if branch.contains(char::is_whitespace) {
-        format!("\"{branch}\"")
-    } else {
-        branch.to_string()
-    };
-    let expanded = template
-        .replace("{path}", &path_token)
-        .replace("{branch}", &branch_token);
-    let parts = shell_words::split(&expanded).map_err(|e| format!("invalid sync command: {e}"))?;
+    // Split first: a branch such as `it's` must stay one argument and keep its quotes.
+    let parts: Vec<String> = shell_words::split(template)
+        .map_err(|e| format!("invalid sync command: {e}"))?
+        .iter()
+        .map(|part| fill_in(part, path_str, branch))
+        .collect();
     if parts.is_empty() {
         return Err("sync command is empty after parsing".to_string());
     }
     let program = parts[0].clone();
     let args = parts[1..].to_vec();
     Ok((program, args))
+}
+
+/// Never replaces a placeholder that is part of a path or a branch name.
+fn fill_in(part: &str, path: &str, branch: &str) -> String {
+    let around_paths: Vec<String> = part
+        .split("{path}")
+        .map(|text| text.replace("{branch}", branch))
+        .collect();
+    around_paths.join(path)
 }
 
 #[cfg(test)]
@@ -135,5 +136,25 @@ mod tests {
         .expect("parse");
         assert_eq!(program, "git");
         assert!(args.iter().any(|a| a == "feature/my-branch"));
+    }
+
+    #[test]
+    fn values_reach_the_command_as_they_are() {
+        for (path, branch) in [
+            ("/tmp/foo", "it's"),
+            ("/tmp/foo", "a\"b\"c"),
+            ("/tmp/foo", "$(touch x);y"),
+            ("/tmp/it's a \"dir\"", "main"),
+            ("/tmp/{branch}", "{path}"),
+        ] {
+            let (_, args) = build_sync_command(
+                "git -C {path} push origin {branch} --note={branch}",
+                Path::new(path),
+                branch,
+            )
+            .expect("parse");
+            let note = format!("--note={branch}");
+            assert_eq!(args, ["-C", path, "push", "origin", branch, &note]);
+        }
     }
 }

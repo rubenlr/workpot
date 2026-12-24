@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use git2::{Branch, BranchType, ErrorCode, Repository};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, WorkpotError};
 use crate::infra::git::{self, BranchKind, BranchRef};
@@ -14,7 +15,8 @@ use crate::infra::git::{self, BranchKind, BranchRef};
 const NO_TIP_TIME: i64 = i64::MIN;
 
 /// Where a branch exists. Variant order is the display order of the groups.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BranchTracking {
     LocalOnly,
     LocalRemote,
@@ -22,7 +24,7 @@ pub enum BranchTracking {
 }
 
 /// One row of the branch list. `name` is the short name, without the remote prefix.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchListItem {
     pub name: String,
     pub checked_out: bool,

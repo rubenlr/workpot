@@ -8,7 +8,7 @@ mod common;
 mod core_common;
 
 use common::{Service, Workspace, git_repo};
-use core_common::{FakeRemoteApi, git_in, gitlab_source, listing_for, make_bare};
+use core_common::{FakeRemoteApi, git_in, git_out, gitlab_source, listing_for, make_bare};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -571,6 +571,177 @@ fn tags_are_added_listed_and_removed_by_repo_name() {
         client.list_tags("absent").map(|_| ()),
     ] {
         refused_with(result, error_code::NOT_FOUND);
+    }
+}
+
+#[test]
+fn repos_are_pinned_up_to_the_limit() {
+    let workspace = Workspace::new();
+    write_config(&workspace, "max_pinned = 1\nmin_recent_count = 1\n");
+    let service = workspace.start();
+    let mut client = service.client();
+    for name in ["one", "two"] {
+        client.add_repo(&new_repo(&workspace, name)).expect("add");
+    }
+    let pinned = |client: &mut workpot_service::Client| -> Vec<String> {
+        let repos = client.list_repos().expect("list");
+        let pinned = repos.into_iter().filter(|repo| repo.pinned);
+        pinned.map(|repo| repo.name).collect()
+    };
+
+    client.set_pinned("one", true).expect("pin");
+    refused_with(client.set_pinned("two", true), error_code::PIN_CAP_EXCEEDED);
+    assert_eq!(pinned(&mut client), ["one"]);
+
+    client.set_pinned("one", false).expect("unpin");
+    client.set_pinned("two", true).expect("pin the other");
+    assert_eq!(pinned(&mut client), ["two"]);
+    refused_with(client.set_pinned("absent", true), error_code::NOT_FOUND);
+}
+
+#[test]
+fn alias_and_notes_are_set_and_cleared() {
+    let workspace = Workspace::new();
+    let service = workspace.start();
+    let mut client = service.client();
+    client
+        .add_repo(&new_repo(&workspace, "sample"))
+        .expect("add");
+
+    client.set_alias("sample", Some(" web ")).expect("alias");
+    client.set_notes("web", Some("- todo\n")).expect("notes");
+    let repo = client.list_repos().expect("list").remove(0);
+    assert_eq!(repo.alias.as_deref(), Some("web"));
+    assert_eq!(repo.notes.as_deref(), Some("- todo"));
+
+    let too_long = client.set_alias("web", Some(&"a".repeat(65)));
+    refused_with(too_long, error_code::INVALID_INPUT);
+    let too_long = client.set_notes("web", Some(&"a".repeat(501)));
+    refused_with(too_long, error_code::INVALID_INPUT);
+
+    client.set_notes("web", None).expect("clear");
+    client.set_alias("web", None).expect("clear");
+    let repo = client.list_repos().expect("list").remove(0);
+    assert_eq!((repo.alias, repo.notes), (None, None));
+}
+
+/// The clone `work` of `upstream/sample.git`, on `main`, in the catalog of a service.
+fn cloned_repo(workspace: &Workspace) -> (Service, PathBuf) {
+    let upstream = workspace.path("upstream");
+    fs::create_dir(&upstream).expect("mkdir");
+    let bare = make_bare(&upstream, "sample");
+    let root = workspace.directory.path();
+    git_in(root, &["clone", "-q", bare.to_str().expect("utf8"), "work"]);
+    let repo = workspace.path("work").canonicalize().expect("path");
+    let service = workspace.start();
+    service.client().add_repo(&repo).expect("add");
+    (service, repo)
+}
+
+#[test]
+fn branches_are_listed_hidden_and_switched() {
+    let workspace = Workspace::new();
+    let (service, repo) = cloned_repo(&workspace);
+    git_in(&repo, &["branch", "--no-track", "feature"]);
+    let mut client = service.client();
+    let listed = |client: &mut workpot_service::Client| -> Vec<(String, bool, bool)> {
+        let branches = client.list_branches("work").expect("branches");
+        let row = |b: workpot_core::BranchListItem| (b.name, b.checked_out, b.hidden);
+        branches.into_iter().map(row).collect()
+    };
+
+    client
+        .set_branch_hidden("work", "feature", true)
+        .expect("hide");
+    assert_eq!(
+        listed(&mut client),
+        [
+            ("feature".to_string(), false, true),
+            ("main".to_string(), true, false)
+        ]
+    );
+    let unknown = client.set_branch_hidden("work", "feautre", true);
+    refused_with(unknown, error_code::INVALID_INPUT);
+    // A branch that is gone can still be taken off the hidden ones.
+    git_in(&repo, &["branch", "-q", "-D", "feature"]);
+    client
+        .set_branch_hidden("work", "feature", false)
+        .expect("show");
+    git_in(&repo, &["branch", "--no-track", "feature"]);
+
+    let folder = client.switch_branch("work", "feature").expect("switch");
+    assert_eq!(folder, repo);
+    assert_eq!(
+        listed(&mut client),
+        [
+            ("feature".to_string(), true, false),
+            ("main".to_string(), false, false)
+        ]
+    );
+    let unknown = client.switch_branch("work", "absent");
+    refused_with(unknown, error_code::INVALID_INPUT);
+
+    fs::write(repo.join("file"), "1").expect("write");
+    git_in(&repo, &["add", "file"]);
+    let refused = refused_with(
+        client.switch_branch("work", "main"),
+        error_code::SWITCH_REFUSED,
+    );
+    assert!(refused.message.contains("uncommitted"), "{refused:?}");
+}
+
+#[test]
+fn branches_are_pushed_and_pulled() {
+    let workspace = Workspace::new();
+    let (service, repo) = cloned_repo(&workspace);
+    let mut client = service.client();
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+
+    let pushed = client.push("work", None).expect("push");
+    assert_eq!((pushed.branch.as_str(), &pushed.folder), ("main", &repo));
+    let mine = git_out(&repo, &["rev-parse", "HEAD"]);
+    let upstream = workspace.path("upstream/sample.git");
+    assert_eq!(git_out(&upstream, &["rev-parse", "main"]), mine);
+
+    git_in(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    let pulled = client.pull("work", Some("main")).expect("pull");
+    assert_eq!((pulled.branch.as_str(), &pulled.folder), ("main", &repo));
+    assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), mine);
+
+    git_in(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    let rejected = refused_with(client.push("work", None), error_code::GIT_FAILED);
+    let printed = rejected.detail.expect("detail");
+    assert!(printed.contains("[rejected]"), "{printed}");
+    assert_eq!(git_out(&upstream, &["rev-parse", "main"]), mine);
+    refused_with(
+        client.push("work", Some("absent")),
+        error_code::INVALID_INPUT,
+    );
+}
+
+/// Otherwise `brnach` would push the current branch, and `name` would clear the alias.
+#[test]
+fn misspelled_parameters_change_nothing() {
+    let workspace = Workspace::new();
+    let service = workspace.start();
+    let mut client = service.raw();
+    for (method, params) in [
+        ("repos.push", json!({"repo": "a", "brnach": "x"})),
+        ("repos.pull", json!({"repo": "a", "brnach": "x"})),
+        ("repos.set_alias", json!({"repo": "a", "name": "x"})),
+        ("repos.set_notes", json!({"repo": "a", "note": "x"})),
+        ("repos.set_pinned", json!({"repo": "a", "pin": true})),
+        ("branches.set_hidden", json!({"repo": "a", "branch": "x"})),
+        ("branches.switch", json!({"repo": "a", "to": "x"})),
+        (
+            "branches.switch",
+            json!({"repo": "a", "path": "b", "branch": "x"}),
+        ),
+    ] {
+        let request = json!({"protocol": 1, "id": 1, "method": method, "params": params});
+        let answer = client.ask(&request.to_string());
+        assert_eq!(answer["error"]["code"], "invalid_params", "{answer}");
     }
 }
 

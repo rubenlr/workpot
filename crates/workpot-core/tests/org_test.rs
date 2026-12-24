@@ -202,6 +202,22 @@ fn test_notes_reject_over_500_chars() {
 }
 
 #[test]
+fn notes_lose_the_space_at_their_end_before_they_are_measured() {
+    let (_dir, conn) = temp_db();
+    let path = "/tmp/org-notes-trim";
+    insert_repo(&conn, path);
+    let stored = |notes: &str| {
+        org::set_notes(&conn, path, Some(notes)).expect("set_notes");
+        catalog::list_repos(&conn).expect("list")[0].notes.clone()
+    };
+
+    assert_eq!(stored("  - todo \n").as_deref(), Some("  - todo"));
+    let longest = "é".repeat(500);
+    assert_eq!(stored(&format!("{longest}  ")), Some(longest));
+    assert_eq!(stored(" \n"), None);
+}
+
+#[test]
 fn test_pin_set_and_unpin() {
     let (_dir, conn) = temp_db();
     let path = "/tmp/org-pin";
@@ -399,6 +415,7 @@ fn test_set_alias_rejects_over_64_chars() {
     let long = "a".repeat(65);
     let err = org::set_alias(&conn, path, Some(&long)).unwrap_err();
     assert!(matches!(err, WorkpotError::InvalidInput(_)));
+    org::set_alias(&conn, path, Some(&"é".repeat(64))).expect("64 characters");
 }
 
 #[test]

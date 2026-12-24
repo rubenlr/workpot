@@ -1,3 +1,4 @@
+use crate::infra::unattended::printable;
 use std::path::Path;
 use std::process::Command;
 
@@ -42,9 +43,9 @@ fn command_failure_detail(output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !stderr.trim().is_empty() {
-        stderr.trim().to_string()
+        printable(&stderr)
     } else if !stdout.trim().is_empty() {
-        stdout.trim().to_string()
+        printable(&stdout)
     } else {
         format!("exit status {}", output.status)
     }

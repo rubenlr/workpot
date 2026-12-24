@@ -113,10 +113,12 @@ Catalog sync and per-branch push/pull share this section. Catalog scopes (`sync`
 | Key        | Default                                   | Description                                                                                                                                                                                                                                  |
 | ---------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `fetch`    | `"git -C {path} fetch --prune --no-tags"` | Shell command template for fetching remotes before git-state refresh. Empty string disables. `{path}` required when non-empty. Before fetch, Workpot verifies each remote has a multi-branch fetch refspec (repairs bare-convert leftovers). |
-| `push_cmd` | `"git -C {path} push origin {branch}"`    | Shell command template for pushing a branch. `{path}` and `{branch}` are replaced at invoke time.                                                                                                                                            |
-| `pull_cmd` | `"git -C {path} pull origin {branch}"`    | Shell command template for pulling a branch. `{path}` and `{branch}` are replaced at invoke time.                                                                                                                                            |
+| `push_cmd` | `"git -C {path} push origin {branch}"`    | Command template for pushing a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
+| `pull_cmd` | `"git -C {path} pull origin {branch}"`    | Command template for pulling a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
 
-`{path}` resolves to the catalog launch path (worktree for bare repos). For push/pull, `{branch}` is the branch name from the tray row and both placeholders are required. Push/pull run synchronously and refresh git state on success.
+`{path}` resolves to the catalog launch path (worktree for bare repos); for a pull, to the worktree that has the branch checked out. For push/pull, `{branch}` is the branch from the tray row or from `--branch`, else the current one, and both placeholders are required. Push/pull refresh the git state afterwards.
+
+Push and pull commands run without a shell and without a terminal. A placeholder may hold any character that a path or a branch name can have, so do not put one inside a script for `sh -c`; pass it as an argument of its own: `sh -c 'git -C "$0" push origin "$1"' {path} {branch}`.
 
 ## Repo migration settings (`[migration]`)
 

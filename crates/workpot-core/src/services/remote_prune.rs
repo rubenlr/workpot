@@ -19,6 +19,7 @@ use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git;
 use crate::infra::remote_provider::RemoteApi;
+use crate::infra::repo_turn::RepoTurn;
 use crate::services::catalog;
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
 use crate::services::remote_catalog_store::mark_present;
@@ -227,8 +228,9 @@ fn prune_one(
         return Ok(Some("still exists upstream".into()));
     }
 
-    let _folders = pool.lock_folders();
     let local_path = Path::new(local);
+    let _turn = RepoTurn::wait(local_path);
+    let _folders = pool.lock_folders();
     if !local_path.exists() {
         // Already gone from disk; just drop the catalog row.
         delete_location(pool, local)?;

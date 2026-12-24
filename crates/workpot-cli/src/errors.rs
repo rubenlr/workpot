@@ -28,6 +28,23 @@ pub fn explain(error: ClientError) -> anyhow::Error {
     }
 }
 
+const RESTART_SERVICE: &str = "restart the service with `brew services restart workpot`, or stop \
+                               it with `workpot serve --stop` and try again";
+
+/// What to do about the error of a command, where the error itself does not say it.
+pub fn hint(error: &anyhow::Error) -> Option<String> {
+    let refused = error.chain().find_map(|cause| match cause.downcast_ref() {
+        Some(ClientError::Service(refused)) => Some(refused),
+        _ => None,
+    })?;
+    (refused.code == error_code::UNKNOWN_METHOD).then(|| {
+        format!(
+            "the running service is older than workpot {}; {RESTART_SERVICE}",
+            workpot_service::version()
+        )
+    })
+}
+
 fn other_protocol(error: &ErrorBody) -> String {
     let version = error.service_version.as_deref().unwrap_or("(unknown)");
     let spoken = error.protocol.map_or_else(
@@ -36,8 +53,7 @@ fn other_protocol(error: &ErrorBody) -> String {
     );
     format!(
         "workpot service {version} speaks {spoken}, but workpot {} needs protocol \
-         {PROTOCOL_VERSION}; restart the service with `brew services restart workpot`, or stop it \
-         with `workpot serve --stop` and try again",
+         {PROTOCOL_VERSION}; {RESTART_SERVICE}",
         workpot_service::version()
     )
 }
@@ -79,7 +95,9 @@ pub fn map_clone_error(error: ClientError, identifier: &str) -> anyhow::Error {
 /// What the service refuses after it has found the repo counts as a failed launch.
 pub fn map_open_error(error: ClientError) -> anyhow::Error {
     match error {
-        ClientError::Service(e) => LaunchFailed(e.message).into(),
+        ClientError::Service(e) if e.code != error_code::UNKNOWN_METHOD => {
+            LaunchFailed(e.message).into()
+        }
         other => other.into(),
     }
 }
@@ -98,6 +116,38 @@ pub fn map_tag_error(error: ClientError) -> anyhow::Error {
             return None;
         };
         Some(rule.to_string())
+    })
+}
+
+pub fn map_pin_error(error: ClientError) -> anyhow::Error {
+    match error {
+        ClientError::Service(e) if e.code == error_code::PIN_CAP_EXCEEDED => {
+            anyhow!(
+                "{}; unpin another one first or raise `max_pinned`",
+                e.message
+            )
+        }
+        other => other.into(),
+    }
+}
+
+/// For input that the core describes well enough itself.
+pub fn map_input_error(error: ClientError) -> anyhow::Error {
+    map_error(error, |code, detail| {
+        (code == error_code::INVALID_INPUT).then(|| detail.to_string())
+    })
+}
+
+/// `verb` is `pull` or `push`.
+pub fn map_git_error(error: ClientError, verb: &str) -> anyhow::Error {
+    map_error(error, |code, detail| match code {
+        error_code::INVALID_INPUT => Some(detail.to_string()),
+        error_code::GIT_FAILED => Some(format!(
+            "{verb} failed:\n{detail}\nhint: git ran in the workpot service, with the PATH and SSH \
+             agent of that one and without a terminal; if a hook or the login needs more, run \
+             `git {verb}` in the repo yourself"
+        )),
+        _ => None,
     })
 }
 

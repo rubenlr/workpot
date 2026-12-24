@@ -1,11 +1,20 @@
-use std::fmt;
-use std::path::Path;
-use std::process::Command;
+//! Pull or push one branch of a repo with the commands of the configuration.
 
 use crate::AppState;
-
+use crate::domain::Config;
+use crate::error::{Result, WorkpotError};
+use crate::infra::git::{self, checked_out_branch};
+use crate::infra::unattended;
 use crate::services::sync_cmd::build_sync_command;
+use git2::{BranchType, Repository};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 
+const MAX_SUMMARY_CHARS: usize = 200;
+
+/// A failed pull or push, for a place that has room for one line only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFailure {
     pub summary: String,
@@ -18,38 +27,28 @@ impl fmt::Display for SyncFailure {
     }
 }
 
-fn sync_failure(summary: impl Into<String>) -> SyncFailure {
-    let summary = summary.into();
-    SyncFailure {
-        full_detail: summary.clone(),
-        summary,
-    }
-}
-
-/// Strip ANSI escape sequences from terminal output.
-fn skip_ansi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    if chars.next() == Some('[') {
-        while let Some(&next) = chars.peek() {
-            chars.next();
-            if next.is_ascii_alphabetic() || next == '@' || next == '`' {
-                break;
-            }
+impl From<WorkpotError> for SyncFailure {
+    fn from(error: WorkpotError) -> Self {
+        match error {
+            WorkpotError::GitFailed(printed) => Self {
+                summary: summarize(&printed),
+                full_detail: printed,
+            },
+            other => Self {
+                summary: other.to_string(),
+                full_detail: other.to_string(),
+            },
         }
     }
 }
 
-/// Strip ANSI escape sequences from terminal output.
-pub fn strip_ansi(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            skip_ansi_sequence(&mut chars);
-            continue;
-        }
-        result.push(c);
-    }
-    result
+fn summarize(printed: &str) -> String {
+    let summary = find_line_containing(printed, "failed to push some refs")
+        .map(str::to_string)
+        .or_else(|| extract_hk_failure(printed))
+        .or_else(|| last_non_empty_line(printed).map(str::to_string))
+        .unwrap_or_default();
+    truncate_summary(summary, MAX_SUMMARY_CHARS)
 }
 
 fn find_line_containing<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
@@ -89,39 +88,6 @@ fn truncate_summary(mut summary: String, max_len: usize) -> String {
     summary
 }
 
-/// Build a short user-facing summary and full log detail from git/hook output.
-pub fn format_sync_failure(
-    program: &str,
-    code: &str,
-    stdout: &str,
-    stderr: &str,
-) -> (String, String) {
-    let mut parts = Vec::new();
-    if !stdout.trim().is_empty() {
-        parts.push(stdout.trim());
-    }
-    if !stderr.trim().is_empty() {
-        parts.push(stderr.trim());
-    }
-    let full_detail = if parts.is_empty() {
-        String::new()
-    } else {
-        parts.join("\n")
-    };
-    let detail_stripped = strip_ansi(&full_detail);
-    let summary = summarize_sync_failure(&detail_stripped, program, code);
-
-    (truncate_summary(summary, 200), full_detail)
-}
-
-fn summarize_sync_failure(detail: &str, program: &str, code: &str) -> String {
-    find_line_containing(detail, "failed to push some refs")
-        .map(str::to_string)
-        .or_else(|| extract_hk_failure(detail))
-        .or_else(|| last_non_empty_line(detail).map(str::to_string))
-        .unwrap_or_else(|| format!("{program} exited with status {code}"))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncDirection {
     Push,
@@ -136,7 +102,7 @@ impl SyncDirection {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, String> {
+    pub fn parse(s: &str) -> std::result::Result<Self, String> {
         match s {
             "push" => Ok(SyncDirection::Push),
             "pull" => Ok(SyncDirection::Pull),
@@ -145,54 +111,138 @@ impl SyncDirection {
     }
 }
 
-/// Run push or pull for an indexed repo branch, then refresh and persist git state.
+/// What a pull or push has done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedBranch {
+    pub branch: String,
+    /// The worktree that the command ran in.
+    pub folder: PathBuf,
+    /// The end of what the command printed. Holds no passwords.
+    pub output: String,
+}
+
+/// [`sync_branch`] for callers that show one line.
 pub fn run_repo_sync(
     ctx: &AppState,
     repo_path: &str,
     branch: &str,
     direction: SyncDirection,
-) -> Result<(), SyncFailure> {
-    let catalog_path = Path::new(repo_path);
-    let launch_path = ctx
-        .catalog_launch_path(catalog_path)
-        .map_err(|e| sync_failure(e.to_string()))?;
-    let config = ctx
-        .config_snapshot()
-        .map_err(|e| sync_failure(e.to_string()))?;
+) -> std::result::Result<(), SyncFailure> {
+    sync_branch(ctx, Path::new(repo_path), Some(branch), direction)?;
+    Ok(())
+}
+
+/// Pull or push `branch` of a cataloged repo, or else the branch that is checked out, then
+/// refresh the repo in the catalog.
+///
+/// Take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the repo first.
+pub fn sync_branch(
+    ctx: &AppState,
+    catalog_path: &Path,
+    branch: Option<&str>,
+    direction: SyncDirection,
+) -> Result<SyncedBranch> {
+    let launch_path = ctx.catalog_launch_path(catalog_path)?;
+    let (folder, branch) = match direction {
+        SyncDirection::Push => (launch_path.clone(), branch_to_push(&launch_path, branch)?),
+        SyncDirection::Pull => worktree_to_pull(&launch_path, branch)?,
+    };
+    let command = sync_command(&ctx.config_snapshot()?, direction, &folder, &branch)?;
+    let outcome = run(command);
+    // Also after a failure: a pull that stops at a conflict changes the worktree.
+    ctx.refresh_after_change(catalog_path, &launch_path);
+    Ok(SyncedBranch {
+        output: outcome?,
+        branch,
+        folder,
+    })
+}
+
+fn branch_to_push(worktree: &Path, branch: Option<&str>) -> Result<String> {
+    let Some(branch) = branch else {
+        return current_branch(worktree);
+    };
+    git::check_branch_name(branch)?;
+    let repo = Repository::open(worktree)
+        .map_err(|_| WorkpotError::GitUnavailable(worktree.to_path_buf()))?;
+    if repo.find_branch(branch, BranchType::Local).is_err() {
+        return Err(WorkpotError::InvalidInput(format!(
+            "there is no local branch {branch} in {}",
+            worktree.display()
+        )));
+    }
+    Ok(branch.to_string())
+}
+
+/// A pull merges into whatever is checked out, so it has to run where that is `branch`.
+fn worktree_to_pull(worktree: &Path, branch: Option<&str>) -> Result<(PathBuf, String)> {
+    let Some(branch) = branch else {
+        return Ok((worktree.to_path_buf(), current_branch(worktree)?));
+    };
+    git::check_branch_name(branch)?;
+    if checked_out_branch(worktree)?.as_deref() == Some(branch) {
+        return Ok((worktree.to_path_buf(), branch.to_string()));
+    }
+    let elsewhere = git::list_worktree_rows(worktree)?
+        .into_iter()
+        .map(|(folder, _)| folder)
+        // An unreadable worktree is logged and cannot be pulled in.
+        .find(|folder| checked_out_branch(folder).ok().flatten().as_deref() == Some(branch));
+    match elsewhere {
+        Some(folder) => Ok((folder, branch.to_string())),
+        None => Err(WorkpotError::InvalidInput(format!(
+            "branch {branch} is not checked out in {}; a pull would merge it into another \
+             branch, so switch to it first",
+            worktree.display()
+        ))),
+    }
+}
+
+fn current_branch(worktree: &Path) -> Result<String> {
+    checked_out_branch(worktree)?.ok_or_else(|| {
+        WorkpotError::InvalidInput(format!(
+            "no branch is checked out in {} (detached HEAD)",
+            worktree.display()
+        ))
+    })
+}
+
+fn sync_command(
+    config: &Config,
+    direction: SyncDirection,
+    folder: &Path,
+    branch: &str,
+) -> Result<Command> {
     let template = match direction {
-        SyncDirection::Push => config.push_cmd,
-        SyncDirection::Pull => config.pull_cmd,
+        SyncDirection::Push => &config.push_cmd,
+        SyncDirection::Pull => &config.pull_cmd,
     };
     let (program, args) =
-        build_sync_command(&template, &launch_path, branch).map_err(sync_failure)?;
-    let mut cmd = Command::new(&program);
-    crate::infra::git::prepare_git_command(&mut cmd, &program);
-    let output = cmd
-        .args(&args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|e| sync_failure(format!("failed to run {program}: {e}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let code = output
-            .status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".to_string());
-        let (summary, full_detail) = format_sync_failure(&program, &code, &stdout, &stderr);
-        return Err(SyncFailure {
-            summary,
-            full_detail,
-        });
+        build_sync_command(template, folder, branch).map_err(WorkpotError::InvalidInput)?;
+    let mut command = Command::new(&program);
+    git::prepare_git_command(&mut command, &program);
+    unattended::forbid_questions(&mut command);
+    command.args(args);
+    Ok(command)
+}
+
+fn run(command: Command) -> Result<String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let finished = unattended::run(command)
+        .map_err(|e| WorkpotError::GitFailed(format!("cannot run {program}: {e}")))?;
+    if finished.status.success() {
+        return Ok(finished.printed);
     }
-    ctx.with_write_connection(|conn| {
-        crate::services::git_state::refresh_and_persist_catalog_entry(
-            conn,
-            catalog_path,
-            &launch_path,
-        )
-    })
-    .map_err(|e| sync_failure(e.to_string()))?;
-    Ok(())
+    Err(WorkpotError::GitFailed(if finished.printed.is_empty() {
+        format!("{program} {}", describe_exit(finished.status))
+    } else {
+        finished.printed
+    }))
+}
+
+fn describe_exit(status: ExitStatus) -> String {
+    status.code().map_or_else(
+        || format!("was killed: {status}"),
+        |code| format!("exited with status {code}"),
+    )
 }

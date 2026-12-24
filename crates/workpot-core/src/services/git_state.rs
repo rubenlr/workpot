@@ -1,5 +1,6 @@
 use crate::domain::GitState;
 use crate::error::Result;
+use crate::infra::repo_turn::RepoTurn;
 use rayon::prelude::*;
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -113,7 +114,7 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
         .map(|path| {
             let path_key = path.display().to_string();
             let repo_started = std::time::Instant::now();
-            let fetch_error = crate::services::fetch_repo::fetch_repo(&path, &fetch_cmd)
+            let fetch_error = fetch_in_turn(&path, &fetch_cmd)
                 .inspect_err(|e| log::warn!("git fetch before refresh {path_key}: {e}"))
                 .err();
             let state = refresh_git_state(&path).unwrap_or_else(|e| {
@@ -142,6 +143,15 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
         batch_started.elapsed().as_millis()
     );
     results
+}
+
+/// A repo that is not fetched is only read, which does not have to wait for anybody.
+fn fetch_in_turn(path: &Path, fetch_cmd: &str) -> std::result::Result<(), String> {
+    if fetch_cmd.trim().is_empty() {
+        return Ok(());
+    }
+    let _turn = RepoTurn::wait(path);
+    crate::services::fetch_repo::fetch_repo(path, fetch_cmd)
 }
 
 #[cfg(test)]

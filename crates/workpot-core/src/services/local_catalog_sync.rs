@@ -1152,6 +1152,15 @@ fn prune_empty_projects(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Bring the persisted branches and worktrees of one location up to date.
+pub(crate) fn refresh_location_git_graph(conn: &Connection, location_path: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    replace_worktrees(&tx, location_path)?;
+    replace_branches(&tx, location_path)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn persist_location_git_graph(tx: &Transaction<'_>) -> Result<()> {
     let paths = load_location_paths(tx)?;
     for (path_key, _) in paths {

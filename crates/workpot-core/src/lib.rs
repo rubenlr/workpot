@@ -30,12 +30,15 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub use crate::domain::GitState;
 pub use crate::domain::RepoRecord;
 pub use crate::error::{Result, WorkpotError};
+pub use crate::infra::repo_turn::RepoTurn;
 pub use crate::services::branches::{BranchListItem, BranchTracking};
 pub use crate::services::git_state::GitRefreshSummary;
 pub use crate::services::repo_priority::{
     SectionedRepos, flat_tray_ordered, flat_tray_ordered_repos, section_sort,
 };
-pub use crate::services::repo_sync::{SyncDirection, SyncFailure, run_repo_sync};
+pub use crate::services::repo_sync::{
+    SyncDirection, SyncFailure, SyncedBranch, run_repo_sync, sync_branch,
+};
 pub use crate::services::resolve::{ResolveError, resolve_repo_identifier};
 pub use crate::services::stale_dirty::has_stale_dirty;
 
@@ -383,14 +386,30 @@ impl AppState {
         })
     }
 
-    /// Checkout a branch in an indexed repo and persist updated git state.
-    pub fn checkout_repo_branch(&self, catalog_path: &Path, branch: &str) -> Result<()> {
+    /// Switch a cataloged repo to a branch, as
+    /// [`branch_checkout`](crate::services::branch_checkout) describes, and refresh the repo in
+    /// the catalog. Returns the worktree that was switched, which for a bare repo is one of its
+    /// linked worktrees.
+    ///
+    /// Take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the repo first.
+    pub fn checkout_repo_branch(&self, catalog_path: &Path, branch: &str) -> Result<PathBuf> {
         let launch_path = self.catalog_launch_path(catalog_path)?;
         crate::services::branch_checkout::checkout_repo_branch(&launch_path, branch)?;
-        self.db.with_write(|conn| {
-            git_state::refresh_and_persist_catalog_entry(conn, catalog_path, &launch_path)
-                .map(|_| ())
-        })
+        self.refresh_after_change(catalog_path, &launch_path);
+        Ok(launch_path)
+    }
+
+    /// Bring the catalog up to date with a change that git has made to a repo. Only logs a
+    /// failure: the change is done, and the next sync refreshes the repo again.
+    pub(crate) fn refresh_after_change(&self, catalog_path: &Path, worktree: &Path) {
+        let refreshed = self.db.with_write(|conn| {
+            git_state::refresh_and_persist_catalog_entry(conn, catalog_path, worktree)?;
+            let key = catalog::repo_path_key(conn, catalog_path)?;
+            local_catalog_sync::refresh_location_git_graph(conn, &key)
+        });
+        if let Err(e) = refreshed {
+            log::error!("cannot refresh {} after git: {e}", catalog_path.display());
+        }
     }
 
     /// Refresh git state for all non-excluded repos (rayon batch, then single tx persist).
@@ -464,11 +483,31 @@ impl AppState {
         branches::list_branches(repo_path, &catalog_refs, &hidden)
     }
 
+    /// Hide a branch from the lists, or show it again. The branch must exist or be hidden, so
+    /// that a misspelled name does not go unnoticed.
     pub fn set_branch_hidden(&self, path: &str, branch: &str, hidden: bool) -> Result<()> {
+        let name = branch.trim();
+        let is_hidden = self.list_hidden_branches(path)?.iter().any(|b| b == name);
+        if !is_hidden && !name.is_empty() && !self.has_branch(path, name)? {
+            return Err(WorkpotError::InvalidInput(format!(
+                "branch {name} not found in {path}"
+            )));
+        }
         self.db
             .with_write(|conn| org::set_branch_hidden(conn, path, branch, hidden))
     }
 
+    fn has_branch(&self, path: &str, name: &str) -> Result<bool> {
+        let known = self.list_location_branches(path)?;
+        if known.iter().any(|branch| branch.name == name) {
+            return Ok(true);
+        }
+        let current = crate::infra::git::list_branch_refs(Path::new(path))?;
+        Ok(current.iter().any(|branch| branch.name == name))
+    }
+
+    /// Unless it is a `dry_run`, take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the
+    /// repo first.
     pub fn convert_repo(
         &self,
         path: &Path,

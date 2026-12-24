@@ -219,6 +219,42 @@ fn head_name(repo: &Repository) -> std::result::Result<String, git2::Error> {
     }
 }
 
+/// Refuse names that git would read as something else than a branch: options, `+main` (a forced
+/// push), `main:other` and `:main` (pushes to, or deletes, another branch), `@` and `HEAD`.
+pub(crate) fn check_branch_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(WorkpotError::InvalidInput(
+            "branch must not be empty".into(),
+        ));
+    }
+    let is_valid = !name.starts_with('+')
+        && name != "@"
+        // An error means that the name holds a NUL byte.
+        && git2::Branch::name_is_valid(name).unwrap_or(false);
+    if is_valid {
+        Ok(())
+    } else {
+        Err(WorkpotError::InvalidInput(format!(
+            "not a usable branch name: {name}"
+        )))
+    }
+}
+
+/// Branch that the worktree has checked out; `None` on a detached HEAD. Also a branch without any
+/// commit yet.
+pub(crate) fn checked_out_branch(worktree: &Path) -> Result<Option<String>> {
+    let unavailable = |e: git2::Error| {
+        log::warn!("cannot read HEAD of {}: {e}", worktree.display());
+        WorkpotError::GitUnavailable(worktree.to_path_buf())
+    };
+    let repo = Repository::open(worktree).map_err(unavailable)?;
+    let head = repo.find_reference("HEAD").map_err(unavailable)?;
+    let target = head.symbolic_target().map_err(unavailable)?;
+    Ok(target
+        .and_then(|name| name.strip_prefix("refs/heads/"))
+        .map(str::to_string))
+}
+
 /// Return true if the repo has staged or unstaged changes to tracked files.
 /// Untracked files, ignored files, and submodule changes are excluded (D-10, D-11, D-12).
 pub(crate) fn detect_dirty(repo: &Repository) -> std::result::Result<bool, git2::Error> {

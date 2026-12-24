@@ -264,7 +264,9 @@ fn repos_keep_their_tags_when_they_are_converted_while_syncs_run() {
 fn config_write_finishes_during_a_push() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("sample");
-    git2::Repository::init(&repo).expect("init");
+    // A push needs a branch that exists.
+    common::git_in(dir.path(), &["init", "-q", "-b", "main", "sample"]);
+    common::git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let (pushing, open) = (dir.path().join("pushing"), dir.path().join("open"));
     let script = dir.path().join("push.sh");
     fs::write(

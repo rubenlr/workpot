@@ -1,80 +1,193 @@
-use std::path::Path;
-
-use git2::{BranchType, Repository};
+//! Switch a worktree to another branch without losing work.
+//!
+//! What could be lost is checked first, for a clear answer. Git then does the switch, not
+//! forced: it checks again file by file, so that a change made in between survives as well.
 
 use crate::error::{Result, WorkpotError};
+use crate::infra::git::{self, unfinished_operation_or_conflicts};
+use crate::infra::unattended;
+use git2::{BranchType, Commit, ObjectType, Repository};
+use std::path::Path;
 
-fn checkout_tree_for_ref(repo: &Repository, reference: &str) -> Result<()> {
-    let (object, reference) = repo
-        .revparse_ext(reference)
-        .map_err(|e| WorkpotError::InvalidInput(format!("checkout failed: {e}")))?;
-    let mut opts = git2::build::CheckoutBuilder::new();
-    opts.force();
-    repo.checkout_tree(&object, Some(&mut opts))
-        .map_err(|e| WorkpotError::InvalidInput(format!("checkout failed: {e}")))?;
-    match reference {
-        Some(gref) => {
-            let name = gref
-                .name()
-                .map_err(|e| WorkpotError::InvalidInput(format!("invalid ref name: {e}")))?;
-            repo.set_head(name)
-                .map_err(|e| WorkpotError::InvalidInput(format!("set_head failed: {e}")))?;
-        }
-        None => {
-            repo.set_head_detached(object.id())
-                .map_err(|e| WorkpotError::InvalidInput(format!("set_head failed: {e}")))?;
-        }
-    }
-    Ok(())
+/// Where the branch to switch to comes from.
+enum Target<'repo> {
+    Local(Commit<'repo>),
+    /// Becomes a new local branch that tracks the one on `origin`.
+    Origin(Commit<'repo>),
 }
 
-/// Checkout `branch` in the repo at `repo_path`. No-op when already checked out.
+impl<'repo> Target<'repo> {
+    fn commit(&self) -> &Commit<'repo> {
+        match self {
+            Self::Local(commit) | Self::Origin(commit) => commit,
+        }
+    }
+}
+
+/// Switch the worktree at `repo_path` to `branch`. No-op when already checked out.
+///
+/// Refused while there are uncommitted changes to tracked files, in the middle of a merge or
+/// rebase, with commits on a detached HEAD that no branch has, and when a file that git does not
+/// track is in the way. Submodules stay as they are.
+///
+/// Take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the repo first.
 pub fn checkout_repo_branch(repo_path: &Path, branch: &str) -> Result<()> {
     let branch = branch.trim();
-    if branch.is_empty() {
-        return Err(WorkpotError::InvalidInput(
-            "branch must not be empty".into(),
-        ));
-    }
-
+    git::check_branch_name(branch)?;
     let repo = Repository::open(repo_path)
         .map_err(|_| WorkpotError::GitUnavailable(repo_path.to_path_buf()))?;
-
-    if let Ok(head) = repo.head()
-        && head.is_branch()
-        && head.shorthand().ok() == Some(branch)
-    {
+    if is_on_branch(&repo, branch) {
         return Ok(());
     }
-
-    let local_ref = format!("refs/heads/{branch}");
-    if repo.find_branch(branch, BranchType::Local).is_ok() {
-        checkout_tree_for_ref(&repo, &local_ref)?;
-        return Ok(());
+    let target = find_target(&repo, branch)?;
+    if let Some(reason) = find_work_at_risk(&repo, repo_path, target.commit())? {
+        return Err(refused(repo_path, &reason));
     }
+    switch(&repo, repo_path, branch, &target)
+}
 
-    let remote_branch = repo
-        .find_branch(&format!("origin/{branch}"), BranchType::Remote)
+fn refused(repo_path: &Path, reason: &str) -> WorkpotError {
+    WorkpotError::SwitchRefused(format!("{}: {reason}", repo_path.display()))
+}
+
+fn is_on_branch(repo: &Repository, branch: &str) -> bool {
+    repo.head()
+        .is_ok_and(|head| head.is_branch() && head.shorthand().ok() == Some(branch))
+}
+
+fn find_target<'repo>(repo: &'repo Repository, branch: &str) -> Result<Target<'repo>> {
+    let commit_of = |found: git2::Branch<'repo>| {
+        found
+            .into_reference()
+            .peel_to_commit()
+            .map_err(|e| WorkpotError::InvalidInput(format!("cannot read branch {branch}: {e}")))
+    };
+    if let Ok(local) = repo.find_branch(branch, BranchType::Local) {
+        return commit_of(local).map(Target::Local);
+    }
+    let on_origin = format!("origin/{branch}");
+    let remote = repo
+        .find_branch(&on_origin, BranchType::Remote)
         .map_err(|_| {
-            WorkpotError::InvalidInput(format!("remote branch origin/{branch} not found"))
+            WorkpotError::InvalidInput(format!(
+                "branch {branch} not found, neither here nor as {on_origin}"
+            ))
         })?;
-    let target_oid = remote_branch
-        .get()
-        .target()
-        .ok_or_else(|| WorkpotError::InvalidInput("remote branch has no target".into()))?;
-    let commit = repo
-        .find_commit(target_oid)
-        .map_err(|e| WorkpotError::InvalidInput(format!("invalid commit: {e}")))?;
+    commit_of(remote).map(Target::Origin)
+}
 
-    let mut local = repo
-        .branch(branch, &commit, false)
-        .map_err(|e| WorkpotError::InvalidInput(format!("failed to create branch: {e}")))?;
-    local
-        .set_upstream(Some(&format!("origin/{branch}")))
-        .map_err(|e| WorkpotError::InvalidInput(format!("failed to set upstream: {e}")))?;
+/// What a switch to `target` could lose, in words for the user.
+fn find_work_at_risk(
+    repo: &Repository,
+    worktree: &Path,
+    target: &Commit<'_>,
+) -> Result<Option<String>> {
+    let unreadable = |e: git2::Error| refused(worktree, &format!("cannot tell what is safe: {e}"));
+    if let Some(operation) = unfinished_operation_or_conflicts(repo).map_err(unreadable)? {
+        return Ok(Some(operation));
+    }
+    if has_uncommitted_changes(worktree)? {
+        return Ok(Some(
+            "there are uncommitted changes to tracked files; commit or stash them first".into(),
+        ));
+    }
+    if is_only_way_to_commits(repo).map_err(unreadable)? {
+        return Ok(Some(
+            "HEAD is detached and has commits that are on no branch; keep them with \
+             `git branch <name>` first"
+                .into(),
+        ));
+    }
+    let submodule = find_submodule_in_the_way(repo, worktree, target).map_err(unreadable)?;
+    Ok(submodule.map(|path| format!("the other branch has a file in place of submodule {path}")))
+}
 
-    checkout_tree_for_ref(&repo, &local_ref)?;
-    Ok(())
+/// Staged or not. Git itself answers, because only it knows the filters of the repo, such as LFS.
+///
+/// Submodules do not count: a switch leaves them alone, so they are often behind afterwards.
+fn has_uncommitted_changes(worktree: &Path) -> Result<bool> {
+    let status = unattended::git_in(worktree)
+        .args(["--no-optional-locks", "status", "--porcelain"])
+        .args(["--untracked-files=no", "--ignore-submodules=all"])
+        .output()?;
+    if status.status.success() {
+        Ok(!status.stdout.is_empty())
+    } else {
+        let reason = unattended::printable(&String::from_utf8_lossy(&status.stderr));
+        Err(refused(worktree, &reason))
+    }
+}
+
+/// Whether HEAD is detached at commits that no branch and no tag leads to.
+fn is_only_way_to_commits(repo: &Repository) -> std::result::Result<bool, git2::Error> {
+    if !repo.head_detached()? {
+        return Ok(false);
+    }
+    let mut commits = repo.revwalk()?;
+    commits.push_head()?;
+    for refs in ["refs/heads/*", "refs/remotes/*", "refs/tags/*"] {
+        commits.hide_glob(refs)?;
+    }
+    commits.next().transpose().map(|commit| commit.is_some())
+}
+
+/// Git replaces the folder of a submodule by a file without a look at the work inside.
+fn find_submodule_in_the_way(
+    repo: &Repository,
+    worktree: &Path,
+    target: &Commit<'_>,
+) -> std::result::Result<Option<String>, git2::Error> {
+    const SUBMODULE_MODE: u32 = 0o160_000;
+    let tree = target.tree()?;
+    let index = repo.index()?;
+    let in_the_way = index
+        .iter()
+        .filter(|entry| entry.mode == SUBMODULE_MODE)
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+        .find(|path| !is_missing_or_empty(&worktree.join(path)) && has_file_on(&tree, path));
+    Ok(in_the_way)
+}
+
+fn is_missing_or_empty(folder: &Path) -> bool {
+    match std::fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether `tree` has a file at `path` or at one of its parents.
+fn has_file_on(tree: &git2::Tree<'_>, path: &str) -> bool {
+    Path::new(path).ancestors().any(|part| {
+        tree.get_path(part)
+            .is_ok_and(|entry| entry.kind() == Some(ObjectType::Blob))
+    })
+}
+
+fn switch(repo: &Repository, worktree: &Path, branch: &str, target: &Target<'_>) -> Result<()> {
+    let mut git = unattended::git_in(worktree);
+    // Git would overwrite ignored files, such as `.env`, without asking.
+    git.args(["switch", "--no-overwrite-ignore", "--no-recurse-submodules"]);
+    match target {
+        Target::Local(_) => git.args(["--no-guess", branch]),
+        // Creates the branch only once the files are in place.
+        Target::Origin(_) => git
+            .args(["--track", "--create", branch])
+            .arg(format!("refs/remotes/origin/{branch}")),
+    };
+    let finished = unattended::run(git)?;
+    if finished.status.success() {
+        return Ok(());
+    }
+    if is_on_branch(repo, branch) {
+        // Its status is the one of the `post-checkout` hook, which runs after the switch.
+        log::warn!(
+            "the hook after switching {} to {branch} failed: {}",
+            worktree.display(),
+            finished.printed
+        );
+        return Ok(());
+    }
+    Err(refused(worktree, &finished.printed))
 }
 
 #[cfg(test)]

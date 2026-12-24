@@ -17,17 +17,20 @@ use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatu
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::services::repo_fuzzy::fuzzy_match;
-use workpot_core::{RepoRecord, WorkpotError, annotate_config_comments, init_config_file};
+use workpot_core::{
+    RepoRecord, SyncedBranch, WorkpotError, annotate_config_comments, init_config_file,
+};
 use workpot_service::{Client, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop};
 
 use arguments::{PathArg, repo_argument};
 use autostart::SERVICE_FAILED;
 use client::connect;
 use errors::{
-    LaunchFailed, explain, map_clone_error, map_convert_error, map_open_error, map_remote_error,
-    map_roots_error, map_tag_error,
+    LaunchFailed, explain, hint, map_clone_error, map_convert_error, map_git_error,
+    map_input_error, map_open_error, map_pin_error, map_remote_error, map_roots_error,
+    map_tag_error,
 };
-use git_display::format_git_state;
+use git_display::{format_branch, format_git_state};
 
 #[derive(Parser)]
 #[command(
@@ -78,6 +81,58 @@ enum Commands {
     /// Add, remove, or list tags on a repository.
     #[command(subcommand)]
     Tag(TagAction),
+    /// Pin a repository to the top of the list.
+    Pin {
+        /// Repository path, alias or name
+        repo: String,
+    },
+    /// Undo `workpot pin`.
+    Unpin {
+        /// Repository path, alias or name
+        repo: String,
+    },
+    /// Give a repository another display name, or clear it.
+    Alias {
+        /// Repository path, alias or name
+        repo: String,
+        /// New alias (max 64 chars). Leave it out to clear the alias.
+        #[arg(allow_hyphen_values = true)]
+        name: Option<String>,
+    },
+    /// Write a note on a repository, or clear it.
+    Note {
+        /// Repository path, alias or name
+        repo: String,
+        /// New note (max 500 chars), which replaces the old one. Leave it out to clear the note.
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+    },
+    /// List, hide or switch the branches of a repository.
+    #[command(subcommand)]
+    Branch(BranchCommands),
+    /// Pull a branch with `pull_cmd` from config.toml.
+    ///
+    /// Runs in the Workpot service, without a terminal: git fails instead of asking for a
+    /// password. A bare repository is pulled in one of its worktrees.
+    Pull {
+        /// Repository path, alias or name
+        repo: String,
+        /// Branch to pull; must be checked out in the repository or one of its worktrees
+        /// (default: the current branch).
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// Push a branch with `push_cmd` from config.toml, which by default never forces.
+    ///
+    /// Runs in the Workpot service, without a terminal: git and its hooks fail instead of asking.
+    /// Creates the branch on the remote when it is not there yet.
+    Push {
+        /// Repository path, alias or name
+        repo: String,
+        /// Local branch to push (default: the current branch).
+        #[arg(long)]
+        branch: Option<String>,
+    },
     /// Fuzzy-filter repositories by query and print in priority order (Pinned > Dirty > Recent > Rest).
     ///
     /// Uses the same fuzzy match algorithm and row format as `workpot list`.
@@ -339,6 +394,40 @@ enum TagAction {
 }
 
 #[derive(Subcommand)]
+enum BranchCommands {
+    /// List branches: local only, then with a remote, then remote only; newest first.
+    List {
+        /// Repository path, alias or name
+        repo: String,
+        /// Include hidden branches.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Leave a branch out of the lists.
+    Hide {
+        /// Repository path, alias or name
+        repo: String,
+        branch: String,
+    },
+    /// Undo `workpot branch hide`.
+    Unhide {
+        /// Repository path, alias or name
+        repo: String,
+        branch: String,
+    },
+    /// Check out a branch.
+    ///
+    /// Creates a branch that only exists on `origin` as a local one. Refuses to switch when that
+    /// could lose work: uncommitted changes to tracked files, an unfinished merge or rebase,
+    /// commits that are on no branch, or files in the way that git does not track.
+    Switch {
+        /// Repository path, alias or name
+        repo: String,
+        branch: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum RootsCommands {
     /// Add a watch root and scan it immediately.
     Add { path: PathBuf },
@@ -368,7 +457,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // In one piece, because services share their log.
-            let message = format!("{e:#}\n");
+            let mut message = format!("{e:#}\n");
+            if let Some(hint) = hint(&e) {
+                message.push_str(&format!("hint: {hint}\n"));
+            }
             eprint!("{message}");
             if e.is::<LaunchFailed>() {
                 ExitCode::from(2)
@@ -407,6 +499,17 @@ fn run() -> anyhow::Result<()> {
         Commands::Remotes(sub) => run_remotes(sub),
         Commands::Clone { repo } => run_clone(&repo),
         Commands::Tag(action) => run_tag(action),
+        Commands::Pin { repo } => run_pin(&repo, true),
+        Commands::Unpin { repo } => run_pin(&repo, false),
+        Commands::Alias { repo, name } => connect()?
+            .set_alias(repo_argument(&repo), name.as_deref())
+            .map_err(map_input_error),
+        Commands::Note { repo, text } => connect()?
+            .set_notes(repo_argument(&repo), text.as_deref())
+            .map_err(map_input_error),
+        Commands::Branch(sub) => run_branch(sub),
+        Commands::Pull { repo, branch } => run_pull(&repo, branch.as_deref()),
+        Commands::Push { repo, branch } => run_push(&repo, branch.as_deref()),
         Commands::Search { query } => run_search(&query),
         Commands::Open { repo } => run_open(&repo),
         Commands::Settings { args } => run_settings(args),
@@ -909,6 +1012,59 @@ fn run_tag(action: TagAction) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn run_pin(repo: &str, pinned: bool) -> anyhow::Result<()> {
+    connect()?
+        .set_pinned(repo_argument(repo), pinned)
+        .map_err(map_pin_error)
+}
+
+fn run_branch(sub: BranchCommands) -> anyhow::Result<()> {
+    match sub {
+        BranchCommands::List { repo, all } => {
+            let branches = connect()?.list_branches(repo_argument(&repo))?;
+            for branch in branches.iter().filter(|branch| all || !branch.hidden) {
+                println!("{}", format_branch(branch));
+            }
+        }
+        BranchCommands::Hide { repo, branch } => connect()?
+            .set_branch_hidden(repo_argument(&repo), &branch, true)
+            .map_err(map_input_error)?,
+        BranchCommands::Unhide { repo, branch } => connect()?
+            .set_branch_hidden(repo_argument(&repo), &branch, false)
+            .map_err(map_input_error)?,
+        BranchCommands::Switch { repo, branch } => {
+            let folder = connect()?
+                .switch_branch(repo_argument(&repo), &branch)
+                .map_err(map_input_error)?;
+            println!("on branch {}: {}", branch.trim(), folder.display());
+        }
+    }
+    Ok(())
+}
+
+fn run_pull(repo: &str, branch: Option<&str>) -> anyhow::Result<()> {
+    let pulled = connect()?
+        .pull(repo_argument(repo), branch)
+        .map_err(|e| map_git_error(e, "pull"))?;
+    print_synced("pulled", &pulled);
+    Ok(())
+}
+
+fn run_push(repo: &str, branch: Option<&str>) -> anyhow::Result<()> {
+    let pushed = connect()?
+        .push(repo_argument(repo), branch)
+        .map_err(|e| map_git_error(e, "push"))?;
+    print_synced("pushed", &pushed);
+    Ok(())
+}
+
+fn print_synced(done: &str, synced: &SyncedBranch) {
+    if !synced.output.is_empty() {
+        println!("{}", synced.output);
+    }
+    println!("{done} {}: {}", synced.branch, synced.folder.display());
 }
 
 /// The editor belongs to the user's terminal, so this process starts it and not the service.

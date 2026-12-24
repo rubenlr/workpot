@@ -1,6 +1,6 @@
 //! Git state formatting for `workpot repo list` (D-06, D-07, D-09, D-13).
 
-use workpot_core::RepoRecord;
+use workpot_core::{BranchListItem, BranchTracking, RepoRecord};
 
 pub fn format_age(git_refreshed_at: i64) -> String {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -33,6 +33,24 @@ pub fn format_git_state(repo: &RepoRecord) -> String {
     };
     let age = format_age(refreshed_at); // D-07
     format!("{branch}  {dirty}{ahead_behind}  {age}")
+}
+
+/// Row of `workpot branch list`. The current branch has a star, like in `git branch`.
+pub fn format_branch(branch: &BranchListItem) -> String {
+    let mark = if branch.checked_out { '*' } else { ' ' };
+    let mut row = format!("{mark} {}", branch.name);
+    match branch.tracking {
+        BranchTracking::LocalOnly => row.push_str("  local only"),
+        BranchTracking::RemoteOnly => row.push_str("  remote only"),
+        BranchTracking::LocalRemote => {}
+    }
+    if let (Some(ahead), Some(behind)) = (branch.ahead, branch.behind) {
+        row.push_str(&format!("  \u{2191}{ahead}\u{2193}{behind}"));
+    }
+    if branch.hidden {
+        row.push_str("  hidden");
+    }
+    row
 }
 
 #[cfg(test)]

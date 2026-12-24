@@ -1,6 +1,7 @@
 use crate::error::{Result, WorkpotError};
 use rusqlite::{Connection, OptionalExtension, params};
 
+const MAX_ALIAS_CHARS: usize = 64;
 const MAX_NOTES_CHARS: usize = 500;
 
 fn ensure_repo_exists(conn: &Connection, repo_path: &str) -> Result<()> {
@@ -100,26 +101,37 @@ pub fn list_all_tags(conn: &Connection) -> Result<Vec<String>> {
     Ok(tags)
 }
 
+fn normalize_alias(alias: &str) -> Result<&str> {
+    let trimmed = alias.trim();
+    if trimmed.is_empty() {
+        return Err(WorkpotError::InvalidInput("alias must not be empty".into()));
+    }
+    if trimmed.chars().count() > MAX_ALIAS_CHARS {
+        return Err(WorkpotError::InvalidInput(format!(
+            "alias exceeds {MAX_ALIAS_CHARS} characters"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Without the space at its end; `None` when nothing is left. Space at the start can be meant.
+fn normalize_notes(notes: &str) -> Result<Option<&str>> {
+    let trimmed = notes.trim_end();
+    if trimmed.chars().count() > MAX_NOTES_CHARS {
+        return Err(WorkpotError::InvalidInput(format!(
+            "notes exceed {MAX_NOTES_CHARS} characters"
+        )));
+    }
+    Ok(Some(trimmed).filter(|text| !text.is_empty()))
+}
+
+/// `None` clears the alias.
 pub fn set_alias(conn: &Connection, repo_path: &str, alias: Option<&str>) -> Result<()> {
     ensure_repo_exists(conn, repo_path)?;
-    let db_value: Option<&str> = match alias {
-        None => None,
-        Some(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return Err(WorkpotError::InvalidInput("alias must not be empty".into()));
-            }
-            if trimmed.chars().count() > 64 {
-                return Err(WorkpotError::InvalidInput(
-                    "alias exceeds 64 characters".into(),
-                ));
-            }
-            Some(trimmed)
-        }
-    };
+    let alias = alias.map(normalize_alias).transpose()?;
     let updated = conn.execute(
         "UPDATE locations SET alias = ?1 WHERE path = ?2",
-        params![db_value, repo_path],
+        params![alias, repo_path],
     )?;
     if updated == 0 {
         return Err(WorkpotError::NotFound(repo_path.to_string()));
@@ -127,15 +139,10 @@ pub fn set_alias(conn: &Connection, repo_path: &str, alias: Option<&str>) -> Res
     Ok(())
 }
 
+/// `None` and blank text clear the notes.
 pub fn set_notes(conn: &Connection, repo_path: &str, notes: Option<&str>) -> Result<()> {
     ensure_repo_exists(conn, repo_path)?;
-    if let Some(text) = notes
-        && text.chars().count() > MAX_NOTES_CHARS
-    {
-        return Err(WorkpotError::InvalidInput(format!(
-            "notes exceed {MAX_NOTES_CHARS} characters"
-        )));
-    }
+    let notes = notes.map(normalize_notes).transpose()?.flatten();
     let updated = conn.execute(
         "UPDATE locations SET notes = ?1 WHERE path = ?2",
         params![notes, repo_path],

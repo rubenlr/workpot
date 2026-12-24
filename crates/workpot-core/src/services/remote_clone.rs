@@ -6,6 +6,7 @@ use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git::prepare_git_command;
 use crate::infra::remote_provider::RemoteApi;
+use crate::infra::unattended::printable;
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
 use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, git_state, local_catalog_sync};
@@ -283,12 +284,11 @@ fn run_git_clone(url: &str, target: &Path) -> Result<()> {
     if output.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let detail = stderr.trim();
+    let detail = printable(&String::from_utf8_lossy(&output.stderr));
     Err(WorkpotError::CloneFailed(if detail.is_empty() {
         format!("git clone exited with {}", output.status)
     } else {
-        detail.to_string()
+        detail
     }))
 }
 
