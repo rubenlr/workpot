@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use git2::{Branch, BranchType, Repository};
+use git2::{Branch, BranchType, ErrorCode, Repository};
 
 use crate::error::{Result, WorkpotError};
 use crate::infra::git::{self, BranchKind, BranchRef};
@@ -190,10 +190,15 @@ impl RepoSnapshot {
 }
 
 fn current_branch_name(repo: &Repository) -> Option<String> {
-    repo.head()
-        .ok()
-        .filter(|head| head.is_branch())
-        .and_then(|head| head.shorthand().ok().map(str::to_string))
+    match repo.head() {
+        Ok(head) if head.is_branch() => head.shorthand().ok().map(str::to_string),
+        Ok(_) => None,
+        Err(e) if e.code() == ErrorCode::UnbornBranch => None,
+        Err(e) => {
+            log::warn!("cannot read HEAD of {}: {e}", repo.path().display());
+            None
+        }
+    }
 }
 
 /// A remote branch that cannot be read is logged and left out, so it never hides the others.
