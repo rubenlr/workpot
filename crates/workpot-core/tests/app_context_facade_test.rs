@@ -187,24 +187,38 @@ fn run_local_catalog_sync_keeps_manual_repo() {
 #[test]
 fn app_context_open_resolves_default_paths_under_home() {
     let home = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("HOME");
-    unsafe { std::env::set_var("HOME", home.path()) };
+    // Linux reads the XDG variables before HOME, and CI runners set them.
+    let env = [
+        ("HOME", home.path().to_path_buf()),
+        ("XDG_CONFIG_HOME", home.path().join(".config")),
+        ("XDG_DATA_HOME", home.path().join(".local/share")),
+    ];
+    let previous = env.each_ref().map(|(key, _)| (*key, std::env::var_os(key)));
+    for (key, value) in &env {
+        unsafe { std::env::set_var(key, value) };
+    }
 
     let run = std::panic::catch_unwind(|| {
         let ctx = AppContext::open().expect("open");
         let config_path = home.path().join(".config/workpot/config.toml");
-        let db_path = home
-            .path()
-            .join("Library/Application Support/workpot/workpot.db");
+        // The platform data directory differs by design: Application Support or XDG.
+        let data_dir = if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".local/share"
+        };
+        let db_path = home.path().join(data_dir).join("workpot/workpot.db");
         assert_eq!(ctx.config_path(), config_path.as_path());
         assert_eq!(ctx.database_path(), db_path.as_path());
         assert!(config_path.is_file(), "open must create default config");
         assert!(db_path.is_file(), "open must create database");
     });
 
-    match prev_home {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
+    for (key, value) in previous {
+        match value {
+            Some(value) => unsafe { std::env::set_var(key, value) },
+            None => unsafe { std::env::remove_var(key) },
+        }
     }
 
     run.expect("app_context_open test panicked");
