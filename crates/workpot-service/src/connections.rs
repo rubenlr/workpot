@@ -93,3 +93,26 @@ impl Connections {
         registry.open.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spare_places_are_few_and_subscribers_take_no_ordinary_one() {
+        let connections = Connections::default();
+        let stream = Arc::new(UnixStream::pair().expect("pair").0);
+        let add = || connections.add(&stream, 1);
+
+        let (first, place) = add().expect("place");
+        assert_eq!(place, Place::Ordinary);
+        for _ in 0..SPARE_CONNECTIONS {
+            assert_eq!(add().expect("spare place").1, Place::Spare);
+        }
+        assert_eq!(add(), None);
+
+        connections.count_as_subscriber(first);
+        assert_eq!(add().expect("free again").1, Place::Ordinary);
+        assert_eq!(add(), None);
+    }
+}

@@ -271,6 +271,7 @@ pub(crate) fn is_open(mut stream: &UnixStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
 
     fn pair() -> (UnixStream, UnixStream) {
         let (service, client) = UnixStream::pair().expect("pair");
@@ -312,6 +313,22 @@ mod tests {
             Next::Idle => None,
             Next::Closed => panic!("nobody closed it"),
         }
+    }
+
+    #[test]
+    fn event_that_cannot_be_written_counts_as_lost() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let events = Arc::new(Events::default());
+        let (service, _client) = pair();
+        let subscription = events
+            .subscribe(&Arc::new(service), 1, usize::MAX)
+            .expect("subscribe");
+        events.publish(Event {
+            path: Some(OsString::from_vec(vec![b'/', 0xff]).into()),
+            ..Event::new(event::REPO_ADDED)
+        });
+        assert_eq!(next(&subscription), Some((1, true)));
     }
 
     #[test]

@@ -329,17 +329,18 @@ mod tests {
             });
             let client = Client::connect(&path("s.sock")).expect("connect");
             let stream = client.subscribe().expect("subscribe");
-            let long = Duration::from_secs(20);
-            assert!(
-                !shared
-                    .connections
-                    .wait_until_closed(Duration::from_millis(100))
-            );
-
+            let is_gone_after = |millis| {
+                let limit = Duration::from_millis(millis);
+                shared.connections.wait_until_closed(limit)
+            };
+            let was_gone = is_gone_after(100);
             drop(stream);
+            let is_gone = is_gone_after(20_000);
 
-            assert!(shared.connections.wait_until_closed(long), "still there");
+            // Before the assertions, or a failing one would wait for the threads forever.
             stop.trigger();
+            assert!(!was_gone, "closed while the client was there");
+            assert!(is_gone, "still there");
             for worker in accepting.join().expect("accepting") {
                 worker.join().expect("connection thread");
             }

@@ -219,8 +219,8 @@ fn nothing_is_missed_between_reading_the_state_and_the_first_event() {
         .collect();
     let all: BTreeSet<PathBuf> = repos.iter().cloned().collect();
     let service = &workspace.start();
-    let listed = || -> BTreeSet<PathBuf> {
-        let repos = service.client().list_repos().expect("list");
+    let listed = |client: &mut Client| -> BTreeSet<PathBuf> {
+        let repos = client.list_repos().expect("list");
         repos.into_iter().map(|repo| repo.path).collect()
     };
 
@@ -235,14 +235,18 @@ fn nothing_is_missed_between_reading_the_state_and_the_first_event() {
             .map(|_| {
                 scope.spawn(|| {
                     let mut stream = subscribe(service);
-                    let mut known = listed();
+                    let mut client = service.client();
+                    let mut known = listed(&mut client);
                     let mut seq = stream.first_seq();
                     while known != all {
                         let event = next(&mut stream);
                         seq += 1;
                         assert_eq!((event.event.as_str(), event.seq), (event::REPO_ADDED, seq));
                         let path = event.path.expect("path");
-                        assert!(listed().contains(&path), "told before it can be read");
+                        assert!(
+                            listed(&mut client).contains(&path),
+                            "told before it can be read"
+                        );
                         known.insert(path);
                     }
                 })

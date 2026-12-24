@@ -129,6 +129,10 @@ fn sync_tells_only_what_differs_from_the_last_one() {
     scene.sync();
     assert_eq!(scene.told(), only("sample", &[Branches]), "branch deleted");
 
+    git_in(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    scene.sync();
+    assert_eq!(scene.told(), only("sample", &[Branches]), "gone at origin");
+
     scene.sync();
     assert_eq!(scene.told(), [], "same state again");
 }
@@ -427,7 +431,10 @@ fn only_the_difference_counts_and_not_the_way_there() {
         []
     );
     assert_eq!(
-        told_after("UPDATE locations SET git_refreshed_at = 9, project_id = NULL"),
+        told_after(
+            "INSERT INTO projects (id, root_remote_normalized, created_at) VALUES ('p', 'r', 0);
+             UPDATE locations SET git_refreshed_at = 9, project_id = 'p'"
+        ),
         []
     );
 }
@@ -445,15 +452,17 @@ fn listener_is_called_without_a_lock_and_sees_the_new_state() {
         .expect("state")
         .with_change_listener(Arc::new(move |_| {
             let state = in_listener.lock().expect("lock").clone().expect("shared");
-            let sender = sender.clone();
-            // On a thread of its own, so that a held lock shows as silence and not as a deadlock.
+            let (answer, answered) = mpsc::channel();
+            // On another thread, so that a held lock shows as silence and not as a deadlock.
             thread::spawn(move || {
                 let count = state.list_repos().expect("read").len();
                 let excludes = state.config_mut().expect("config").excludes.len();
                 state.db().with_write(|_| Ok(())).expect("write");
-                sender.send((count, excludes)).expect("send");
+                // Nobody listens any more after a timeout, which fails the test.
+                answer.send((count, excludes)).ok();
             });
-            thread::sleep(Duration::from_millis(100));
+            // Before the listener returns, which is when a lock would be released.
+            sender.send(answered.recv_timeout(HANG).ok()).expect("send");
         }));
     let state = Arc::new(state);
     *shared.lock().expect("lock") = Some(Arc::clone(&state));
@@ -461,45 +470,71 @@ fn listener_is_called_without_a_lock_and_sees_the_new_state() {
     git_in(directory.path(), &["init", "-q", "sample"]);
 
     state.register_manual(&repo).expect("register");
-    assert_eq!(seen.recv_timeout(HANG).expect("not locked"), (1, 0));
+    assert_eq!(seen.recv().expect("told"), Some((1, 0)));
     state.remove_repo(&repo).expect("remove");
-    assert_eq!(seen.recv_timeout(HANG).expect("not locked"), (0, 2));
+    assert_eq!(seen.recv().expect("told"), Some((0, 2)));
     *shared.lock().expect("lock") = None;
 }
 
 #[test]
 fn changes_are_told_in_the_order_of_the_commits() {
-    let scene = Scene::new();
-    let toggle = |sql: &str| {
-        for _ in 0..200 {
-            scene
-                .state
-                .db()
-                .with_write(|conn| Ok(conn.execute(sql, [])?))
-                .expect("write");
+    const THREADS: usize = 4;
+    const WRITES: usize = 200;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let (config, database) = (
+        directory.path().join("c.toml"),
+        directory.path().join("w.db"),
+    );
+    let (sender, told) = mpsc::channel();
+    let state = AppState::open_with_paths(config, database)
+        .expect("state")
+        .with_change_listener(Arc::new(move |change| {
+            // Gives others the time to overtake, if they can.
+            if matches!(change, Change::Repo { change: Added, .. }) {
+                thread::sleep(Duration::from_micros(200));
+            }
+            sender.send(change).expect("test is listening");
+        }));
+    // Every write changes something: the repo comes and goes.
+    let toggle = |conn: &rusqlite::Connection| {
+        if conn.execute("DELETE FROM locations", [])? == 0 {
+            conn.execute(
+                "INSERT INTO locations (path, name, registered_at) VALUES ('/x/a', 'a', 0)",
+                [],
+            )?;
         }
+        Ok(())
     };
+
     thread::scope(|scope| {
-        for _ in 0..2 {
-            scope.spawn(|| {
-                toggle(
-                    "INSERT OR IGNORE INTO locations (path, name, registered_at)
-                     VALUES ('/x/a', 'a', 0)",
-                );
-            });
-            scope.spawn(|| toggle("DELETE FROM locations"));
+        for _ in 0..THREADS {
+            scope.spawn(|| (0..WRITES).for_each(|_| state.db().with_write(toggle).expect("write")));
         }
     });
 
-    let told = scene.told();
+    let told = repo_changes(&told);
+    assert_eq!(told.len(), THREADS * WRITES);
     for (index, (change, _)) in told.iter().enumerate() {
         let expected = if index % 2 == 0 { Added } else { Removed };
-        assert_eq!(*change, expected, "at {index} of {}", told.len());
+        assert_eq!(*change, expected, "at {index}");
     }
-    assert_eq!(
-        scene.state.list_repos().expect("list").len(),
-        told.len() % 2
-    );
+}
+
+/// Without knowing what has changed, everything may have.
+#[test]
+fn what_cannot_be_told_in_detail_is_told_as_the_whole_catalog() {
+    let mut scene = Scene::new();
+    let db = scene.state.db();
+    db.with_write(|conn| Ok(conn.execute_batch("DROP TABLE temp.catalog_changes")?))
+        .expect("write");
+    assert_eq!(scene.told.try_iter().collect::<Vec<_>>(), [Change::Catalog]);
+
+    // SQLite cannot be deleted there, so the reset fails.
+    let undeletable = scene.root().join("workpot.db-shm");
+    std::fs::remove_file(&undeletable).expect("remove");
+    std::fs::create_dir(&undeletable).expect("mkdir");
+    scene.state.reset_database().expect_err("cannot delete");
+    assert_eq!(scene.told.try_iter().collect::<Vec<_>>(), [Change::Catalog]);
 }
 
 #[test]

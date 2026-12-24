@@ -296,6 +296,18 @@ fn clients_beyond_the_limit_are_turned_away() {
     };
     assert_eq!(error.code, error_code::TOO_MANY_CONNECTIONS);
 
+    let subscribe = r#"{"protocol":1,"id":5,"method":"events.subscribe"}"#;
+    let refused = service.raw().ask(subscribe);
+    assert_eq!(refused["id"], 5);
+    assert_eq!(refused["error"]["code"], error_code::TOO_MANY_CONNECTIONS);
+    // One that says nothing learns it too, whether it has a spare place or not even that.
+    let mut silent: Vec<_> = (0..6).map(|_| service.raw()).collect();
+    for client in &mut silent {
+        let refused = client.receive();
+        assert_eq!(refused["id"], Value::Null);
+        assert_eq!(refused["error"]["code"], error_code::TOO_MANY_CONNECTIONS);
+    }
+
     drop(first);
     let deadline = Instant::now() + HANG;
     while service.client().hello().is_err() {

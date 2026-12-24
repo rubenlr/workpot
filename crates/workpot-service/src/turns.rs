@@ -392,7 +392,9 @@ mod tests {
     /// Other threads start the next sync as soon as they can.
     #[test]
     fn syncs_are_told_one_after_the_other_with_their_outcome() {
-        const SYNCS: usize = 40;
+        const THREADS: usize = 40;
+        // Only from the second one on do the threads meet at the end of a sync.
+        const ROUNDS: usize = 50;
         let events = Arc::new(Events::default());
         let (stream, _client) = std::os::unix::net::UnixStream::pair().expect("pair");
         let subscription = events
@@ -400,14 +402,17 @@ mod tests {
             .expect("subscribe");
         let turns = &Turns::new(events);
         thread::scope(|scope| {
-            for number in 0..SYNCS {
+            for number in 0..THREADS {
                 scope.spawn(move || {
                     let kind = [Scope::Local, Scope::Remote][number % 2];
                     let wanted = &|| true;
-                    match number % 4 {
-                        0 | 1 => turns.alone(Some(kind), wanted, || Ok(Value::Null)),
-                        2 => turns.alone(Some(kind), wanted, || Err(ErrorBody::stopping())),
-                        _ => turns.alone(None, wanted, || Ok(Value::Null)),
+                    for _ in 0..ROUNDS {
+                        match number % 4 {
+                            0 | 1 => turns.alone(Some(kind), wanted, || Ok(Value::Null)),
+                            2 => turns.alone(Some(kind), wanted, || Err(ErrorBody::stopping())),
+                            _ => turns.alone(None, wanted, || Ok(Value::Null)),
+                        }
+                        .ok();
                     }
                 });
             }
@@ -434,9 +439,34 @@ mod tests {
                 .iter()
                 .filter(|(scope, ok)| (scope.as_str(), *ok) == expected)
                 .count();
-            assert_eq!(count, SYNCS / 4, "{expected:?}");
+            assert_eq!(count, THREADS / 4 * ROUNDS, "{expected:?}");
         }
-        assert_eq!(outcomes.len(), 3 * SYNCS / 4);
+        assert_eq!(outcomes.len(), 3 * THREADS / 4 * ROUNDS);
+    }
+
+    #[test]
+    fn sync_told_as_finished_no_longer_shows_as_running() {
+        let events = Arc::new(Events::default());
+        let (stream, _client) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let subscription = events
+            .subscribe(&Arc::new(stream), 1, usize::MAX)
+            .expect("subscribe");
+        let turns = &Turns::new(events);
+        for _ in 0..100 {
+            thread::scope(|scope| {
+                scope.spawn(|| turns.alone(Some(Scope::Local), &|| true, || Ok(Value::Null)));
+                for expected in [event::SYNC_STARTED, event::SYNC_FINISHED] {
+                    let crate::events::Next::Send { line, .. } =
+                        subscription.next(Duration::from_secs(20))
+                    else {
+                        panic!("no event");
+                    };
+                    let told: Event = serde_json::from_slice(&line).expect("event");
+                    assert_eq!(told.event, expected);
+                }
+                assert_eq!(turns.running_sync(), None);
+            });
+        }
     }
 
     #[test]

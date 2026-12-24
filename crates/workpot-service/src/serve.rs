@@ -156,9 +156,9 @@ fn stop_service(
             Err(e) => return Err(e.into()),
         }
         if outcome == StopOutcome::WasNotRunning {
-            log::debug!("waiting for a service that is starting or stopping");
+            log::debug!("waiting for a service that is starting, stopping or full");
         }
-        // It does not listen yet, or not any more.
+        // It does not listen yet, or not any more, or has no free place.
         outcome = StopOutcome::Stopped;
         if Instant::now() >= deadline {
             return Err(ServiceError::NoAnswer {
