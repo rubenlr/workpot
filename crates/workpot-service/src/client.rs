@@ -5,7 +5,7 @@ use crate::peer;
 use crate::protocol::{
     Empty, ErrorBody, Hello, Outcome, PROTOCOL_VERSION, Request, Response, error_code, method,
 };
-use crate::socket::check_path;
+use crate::socket::{self, check_path};
 use crate::wire::{LineError, LineReader, write_all};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -37,7 +37,7 @@ pub enum ClientError {
     #[error("{0} belongs to another user; set WORKPOT_SOCKET to a path in a private directory")]
     Untrusted(PathBuf),
 
-    #[error("could not talk to the workpot service: {0}")]
+    #[error("could not talk to the workpot service")]
     Io(#[from] io::Error),
 
     #[error("workpot service did not answer in time")]
@@ -65,11 +65,16 @@ pub struct Client {
 
 impl Client {
     pub fn connect(socket: &Path) -> Result<Self, ClientError> {
+        Self::connect_within(socket, socket::CONNECT_TIMEOUT)
+    }
+
+    fn connect_within(socket: &Path, timeout: Duration) -> Result<Self, ClientError> {
         check_path(socket)?;
-        let stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
+        let stream = socket::connect(socket, timeout).map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
                 ClientError::NotRunning(socket.to_path_buf())
             }
+            ErrorKind::TimedOut => ClientError::TimedOut,
             _ => ClientError::Io(e),
         })?;
         match peer::is_trusted(&stream) {
@@ -84,12 +89,19 @@ impl Client {
     }
 
     pub fn hello(&mut self) -> Result<Hello, ClientError> {
-        self.call(
-            method::HELLO,
-            &Empty {},
-            PROTOCOL_VERSION,
-            Some(QUICK_REPLY),
-        )
+        self.hello_within(QUICK_REPLY)
+    }
+
+    /// Connect to a service that answers and speaks this protocol. `timeout` covers everything.
+    pub fn greet(socket: &Path, timeout: Duration) -> Result<(Self, Hello), ClientError> {
+        let deadline = Instant::now() + timeout;
+        let mut client = Self::connect_within(socket, timeout)?;
+        let hello = client.hello_within(deadline.saturating_duration_since(Instant::now()))?;
+        Ok((client, hello))
+    }
+
+    fn hello_within(&mut self, timeout: Duration) -> Result<Hello, ClientError> {
+        self.call(method::HELLO, &Empty {}, PROTOCOL_VERSION, Some(timeout))
     }
 
     /// Stop the service and wait until it has released its database.

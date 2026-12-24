@@ -14,6 +14,8 @@ Explicit bootstrap and documentation backfill:
 - `workpot settings init` — write a documented default `config.toml` (fails if the file already exists; use `--force` to overwrite)
 - `workpot settings --add-comments` — add missing inline documentation to an existing install without changing values
 
+The [service](docs/FEATURES.md#service) reads the file when it starts. After you change it by hand or with `settings init --force`, run `workpot serve --stop`, so that the next command uses the new values.
+
 ## Configuration file structure
 
 Inline comments in generated `config.toml` files are sourced from [`crates/workpot-core/src/infra/settings.template.toml`](crates/workpot-core/src/infra/settings.template.toml).

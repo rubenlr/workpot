@@ -28,14 +28,20 @@ Everything is local: the catalog lives in SQLite on disk and config is a TOML fi
 
 Both read and write the same catalog, so a repo you tag in the tray shows its tags in `workpot list`.
 
-### Service (preview)
+### Service
 
-`workpot serve` runs a local service that answers requests about the catalog on a Unix socket. It is the base for the headless version of Workpot; the CLI and the tray do not use it yet.
+A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The tray does not use it yet and opens the catalog itself.
 
+- `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
+- A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
+- The service works with the environment of the command that started it (`PATH`, SSH agent, `RUST_LOG`) and reads `config.toml` when it starts. After you edit that file by hand, run `workpot serve --stop`; the next command starts a service with the new settings. Until then the service keeps its own settings, and writes them over your edit when a command such as `workpot roots add` changes them.
+- Ctrl-C ends the command, not a sync or clone that the service has begun.
+- After an upgrade, a command may find a service that is too old or too new for it. It then says how to restart the service.
+- `workpot serve` runs the service in the foreground, for example under a supervisor.
 - The socket is `workpot.sock` beside the database, and only you can open it. Set `WORKPOT_SOCKET` to use another path, for example when your home path is too long for a socket (about 100 bytes). Pick a directory that only you can write to, and another path for each catalog.
 - One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.
 - `workpot serve --stop`, Ctrl-C or SIGTERM stops it.
-- It offers every operation of the CLI. Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
+- Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
 
 ### Tray menu and icon
 
@@ -154,9 +160,9 @@ The tray shows **Convert to bare** / **Convert to local** according to the `migr
 ## Configuration
 
 - Config: `~/.config/workpot/config.toml`, created on first run. `workpot settings init` writes a commented default; `workpot settings --add-comments` backfills comments into an existing file.
-- Database: `~/Library/Application Support/workpot/workpot.db`. `workpot db reset` deletes it (quit the tray first).
+- Database: `~/Library/Application Support/workpot/workpot.db`. `workpot db reset` deletes it (quit the tray first); a running service then starts a new, empty one.
 - `workpot paths` prints the resolved locations.
-- Logging uses `RUST_LOG`, for example `RUST_LOG=workpot_core=debug`.
+- Logging uses `RUST_LOG`, for example `RUST_LOG=workpot_core=debug`. It takes effect in the service, so stop a running one first; the output is in `service.log`.
 
 ## Keyboard reference
 

@@ -210,7 +210,7 @@ fn repos_resolve_finds_a_repo_and_explains_failures() {
     let mut client = service.client();
 
     assert_eq!(client.resolve_repo("mine").expect("alias"), key);
-    assert_eq!(client.resolve_repo(&key).expect("path"), key);
+    assert_eq!(client.resolve_repo(key.as_str()).expect("path"), key);
 
     let missing = refused_with(client.resolve_repo("absent"), error_code::NOT_FOUND);
     assert_eq!(missing.message, "repo not found: absent");

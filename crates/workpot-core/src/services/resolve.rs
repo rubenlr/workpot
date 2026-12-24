@@ -27,9 +27,15 @@ pub enum ResolveError {
 /// Resolve a user-supplied repo to its catalog path.
 ///
 /// Matches in this order: exact path, canonical path, alias, name, and then the indexed remote
-/// repos that are not cloned; for those the result is the planned clone path. A relative path is
-/// looked up from the working directory of this process.
-pub fn resolve_repo_identifier(ctx: &AppState, identifier: &str) -> Result<String, ResolveError> {
+/// repos that are not cloned; for those the result is the planned clone path.
+///
+/// `path` is where a relative `identifier` leads from the working directory of the user, which is
+/// not the one of this process. Without it a relative identifier only counts as a name.
+pub fn resolve_repo_identifier(
+    ctx: &AppState,
+    identifier: &str,
+    path: Option<&Path>,
+) -> Result<String, ResolveError> {
     let identifier = identifier.trim();
     if identifier.is_empty() {
         return Err(ResolveError::NotFound("(empty identifier)".to_string()));
@@ -37,7 +43,7 @@ pub fn resolve_repo_identifier(ctx: &AppState, identifier: &str) -> Result<Strin
     let repos = ctx.list_repos().map_err(ResolveError::List)?;
 
     if let Some(path_key) = match_repo_path_key(&repos, identifier)
-        .or_else(|| match_canonical_path_key(&repos, identifier))
+        .or_else(|| match_canonical_path_key(&repos, path.unwrap_or(Path::new(identifier))))
     {
         return Ok(path_key);
     }
@@ -82,10 +88,9 @@ fn unique_match(
     }
 }
 
-/// Path key of the repo whose canonical path is `identifier` (absolute, or relative with a separator).
-fn match_canonical_path_key(repos: &[RepoRecord], identifier: &str) -> Option<String> {
-    let path = Path::new(identifier);
-    if !(path.is_absolute() || identifier.contains(std::path::MAIN_SEPARATOR)) {
+/// Path key of the repo that `path` leads to, if it is absolute.
+fn match_canonical_path_key(repos: &[RepoRecord], path: &Path) -> Option<String> {
+    if !path.is_absolute() {
         return None;
     }
     let canon = path.canonicalize().ok()?;

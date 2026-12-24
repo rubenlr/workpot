@@ -32,6 +32,11 @@ pub fn service_lock_file() -> Result<PathBuf> {
     Ok(database_file()?.with_file_name("workpot.lock"))
 }
 
+/// Output of a service that the CLI started. A supervised service logs where its supervisor says.
+pub fn service_log_file() -> Result<PathBuf> {
+    Ok(database_file()?.with_file_name("service.log"))
+}
+
 fn socket_file_for(override_path: Option<OsString>, database: &Path) -> Result<PathBuf> {
     match override_path.filter(|path| !path.is_empty()) {
         Some(path) => Ok(std::path::absolute(path)?),

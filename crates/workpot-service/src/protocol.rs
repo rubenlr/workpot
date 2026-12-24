@@ -52,7 +52,7 @@ pub mod method {
     pub const REPOS_CONVERT: &str = "repos.convert";
     /// [`RepoParams`](super::RepoParams); returns [`ResolvedRepo`](super::ResolvedRepo).
     pub const REPOS_RESOLVE: &str = "repos.resolve";
-    /// Clone an indexed remote repo. [`RepoParams`](super::RepoParams); returns
+    /// Clone an indexed remote repo. [`RepoParams`](super::RepoParams), without `path`; returns
     /// [`CloneOutcome`](workpot_core::services::remote_clone::CloneOutcome).
     pub const REPOS_CLONE: &str = "repos.clone";
     /// Resolve a repo, clone it when its source policy allows that, and say what to open.

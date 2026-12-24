@@ -1,4 +1,7 @@
+mod common;
+
 use assert_cmd::Command;
+use common::{Home, socket_in};
 use predicates::prelude::*;
 use std::fs;
 use std::path::PathBuf;
@@ -40,6 +43,7 @@ fn workpot_cmd(home: &std::path::Path) -> Command {
     cmd.env("XDG_CONFIG_HOME", home.join(".config"));
     cmd.env("XDG_DATA_HOME", home.join(".local/share"));
     cmd.env_remove("XDG_STATE_HOME");
+    cmd.env("WORKPOT_SOCKET", socket_in(home));
     // Never reach a developer's real gh/glab: point the provider lookup at stubs that always
     // fail. Tests that need a working provider override this with `fake_glab_dir` & co.
     cmd.env("WORKPOT_CLI_DIR", denying_cli_dir(home));
@@ -75,7 +79,7 @@ fn write_cli_stub(dir: &std::path::Path, program: &str, script: &str) {
 
 #[test]
 fn first_run_seeds_watch_roots_for_existing_code_and_dev() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     fs::create_dir_all(home.path().join("code")).expect("code dir");
     fs::create_dir_all(home.path().join("dev")).expect("dev dir");
 
@@ -102,7 +106,7 @@ fn first_run_seeds_watch_roots_for_existing_code_and_dev() {
 #[cfg(target_os = "macos")]
 #[test]
 fn paths_prints_application_support_database() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
 
     workpot_cmd(home.path())
         .arg("paths")
@@ -115,7 +119,7 @@ fn paths_prints_application_support_database() {
 
 #[test]
 fn paths_prints_config_and_database() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
 
     workpot_cmd(home.path())
         .arg("paths")
@@ -127,7 +131,7 @@ fn paths_prints_config_and_database() {
 
 #[test]
 fn repo_add_list_remove_roundtrip() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
     let canonical = repo_path.canonicalize().expect("canonicalize");
 
@@ -160,7 +164,7 @@ fn repo_add_list_remove_roundtrip() {
 
 #[test]
 fn sync_prints_git_refresh_stats() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     git_fixture(&watch);
@@ -183,7 +187,7 @@ fn sync_prints_git_refresh_stats() {
 
 #[test]
 fn repo_list_shows_question_mark_before_sync() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
 
     workpot_cmd(home.path())
@@ -200,7 +204,7 @@ fn repo_list_shows_question_mark_before_sync() {
 
 #[test]
 fn repo_list_shows_git_state_after_sync() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     git_fixture(&watch);
@@ -225,7 +229,7 @@ fn repo_list_shows_git_state_after_sync() {
 
 #[test]
 fn repo_list_shows_error_prefix_on_git_failure() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
 
     workpot_cmd(home.path())
@@ -244,7 +248,7 @@ fn repo_list_shows_error_prefix_on_git_failure() {
 
 #[test]
 fn cli_roots_remove_prunes_repos() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     let repo_path = git_fixture(&watch);
@@ -283,7 +287,7 @@ fn cli_roots_remove_prunes_repos() {
 
 #[test]
 fn cli_repo_remove_stays_absent_after_sync() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     let repo_path = git_fixture(&watch);
@@ -314,7 +318,7 @@ fn cli_repo_remove_stays_absent_after_sync() {
 
 #[test]
 fn roots_add_sync_list_roundtrip() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     let repo_path = git_fixture(&watch);
@@ -342,7 +346,7 @@ fn roots_add_sync_list_roundtrip() {
 
 #[test]
 fn sync_rescan_without_roots_add() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     git_fixture(&watch);
@@ -367,7 +371,7 @@ fn sync_rescan_without_roots_add() {
 
 #[test]
 fn sync_cap_exceeded_exits_one() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch");
     let one = watch.join("one");
@@ -399,7 +403,7 @@ fn sync_cap_exceeded_exits_one() {
 
 #[test]
 fn roots_list_shows_configured_watch_roots() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     fs::create_dir_all(&watch).expect("watch dir");
     let watch_str = watch.to_str().expect("utf8");
@@ -421,7 +425,7 @@ fn roots_list_shows_configured_watch_roots() {
 
 #[test]
 fn excludes_list_shows_configured_glob() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_dir = home.path().join(".config").join("workpot");
     fs::create_dir_all(&config_dir).expect("config dir");
     let glob = "/tmp/workpot-cli-exclude-test/**";
@@ -440,7 +444,7 @@ fn excludes_list_shows_configured_glob() {
 
 #[test]
 fn excludes_remove_updates_config() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_dir = home.path().join(".config").join("workpot");
     fs::create_dir_all(&config_dir).expect("config dir");
     let config_path = config_dir.join("config.toml");
@@ -466,7 +470,7 @@ fn excludes_remove_updates_config() {
 
 #[test]
 fn repo_add_rejects_non_git() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let plain = home.path().join("plain-dir");
     fs::create_dir_all(&plain).expect("dir");
 
@@ -482,7 +486,7 @@ fn repo_add_rejects_non_git() {
 
 #[test]
 fn tag_add_list_remove_roundtrip() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
     let canon_str = canon.to_str().expect("utf8");
@@ -517,7 +521,7 @@ fn tag_add_list_remove_roundtrip() {
 
 #[test]
 fn tag_add_resolves_unique_repo_name() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
 
     workpot_cmd(home.path())
@@ -539,7 +543,7 @@ fn tag_add_resolves_unique_repo_name() {
 
 #[test]
 fn tag_add_rejects_hash_in_tag() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
 
@@ -557,7 +561,7 @@ fn tag_add_rejects_hash_in_tag() {
 
 #[test]
 fn tag_add_accepts_64_unicode_graphemes() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
     let tag: String = "é".repeat(64);
@@ -581,7 +585,7 @@ fn tag_add_accepts_64_unicode_graphemes() {
 
 #[test]
 fn tag_add_rejects_ambiguous_repo_name() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let watch = home.path().join("watch");
     let one = watch.join("one");
     let two = watch.join("two");
@@ -608,7 +612,7 @@ fn tag_add_rejects_ambiguous_repo_name() {
 
 #[test]
 fn tag_add_rejects_tag_over_64_graphemes() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
     let tag: String = "é".repeat(65);
@@ -627,7 +631,7 @@ fn tag_add_rejects_tag_over_64_graphemes() {
 
 #[test]
 fn list_empty_catalog_exits_zero() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
 
     workpot_cmd(home.path())
         .arg("list")
@@ -651,7 +655,7 @@ fn named_git_fixture(parent: &std::path::Path, name: &str) -> PathBuf {
 
 #[test]
 fn search_filters_by_fuzzy_query() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
 
     let alpha_path = named_git_fixture(home.path(), "repo-alpha");
     let beta_path = named_git_fixture(home.path(), "repo-beta");
@@ -678,7 +682,7 @@ fn search_filters_by_fuzzy_query() {
 
 #[test]
 fn search_empty_query_equals_list() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
 
     let repo_path = named_git_fixture(home.path(), "myrepo");
 
@@ -713,7 +717,7 @@ fn write_true_launch_config(home: &std::path::Path) {
 
 #[test]
 fn open_exits_zero_and_prints_opening_prefix() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let repo_path = git_fixture(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
@@ -732,7 +736,7 @@ fn open_exits_zero_and_prints_opening_prefix() {
 
 #[test]
 fn open_resolves_by_name_and_prints_full_path() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let repo_path = git_fixture(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
@@ -752,7 +756,7 @@ fn open_resolves_by_name_and_prints_full_path() {
 
 #[test]
 fn open_not_found_exits_one_with_message() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
 
     workpot_cmd(home.path())
@@ -764,7 +768,7 @@ fn open_not_found_exits_one_with_message() {
 
 #[test]
 fn open_ambiguous_exits_one_with_numbered_paths() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let watch = home.path().join("watch");
     let one = watch.join("one");
@@ -797,7 +801,7 @@ fn open_ambiguous_exits_one_with_numbered_paths() {
 
 #[test]
 fn open_resolves_by_alias_and_prints_full_path() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let repo_path = named_git_fixture(home.path(), "testrepo");
     let canon = repo_path.canonicalize().expect("canonicalize");
@@ -818,7 +822,7 @@ fn open_resolves_by_alias_and_prints_full_path() {
 
 #[test]
 fn open_ambiguous_alias_exits_one_with_numbered_paths() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let one = named_git_fixture(home.path(), "repo-one");
     let two = named_git_fixture(home.path(), "repo-two");
@@ -844,7 +848,7 @@ fn open_ambiguous_alias_exits_one_with_numbered_paths() {
 
 #[test]
 fn roots_add_at_limit_surfaces_limits_message() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_dir = home.path().join(".config").join("workpot");
     fs::create_dir_all(&config_dir).expect("config dir");
     fs::write(
@@ -878,7 +882,7 @@ max_repos = 1000
 
 #[test]
 fn list_registered_repo_shows_icon_and_name() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = git_fixture(home.path());
 
     workpot_cmd(home.path())
@@ -965,7 +969,7 @@ fn bare_git_fixture(parent: &std::path::Path, name: &str) -> PathBuf {
 
 #[test]
 fn workpot_list_shows_alias_when_set() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = named_git_fixture(home.path(), "testrepo");
 
     workpot_cmd(home.path())
@@ -984,7 +988,7 @@ fn workpot_list_shows_alias_when_set() {
 
 #[test]
 fn workpot_list_omits_branch_placeholder_for_bare_repos() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare_path = bare_git_fixture(home.path(), "bare.git");
 
     workpot_cmd(home.path())
@@ -1003,7 +1007,7 @@ fn workpot_list_omits_branch_placeholder_for_bare_repos() {
 
 #[test]
 fn open_launch_failure_exits_two() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_launch_config(
         home.path(),
         "/nonexistent/workpot-launch-test-binary {path}",
@@ -1025,7 +1029,7 @@ fn open_launch_failure_exits_two() {
 
 #[test]
 fn list_priority_order_pinned_before_rest() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let rest_path = named_git_fixture(home.path(), "rest-repo");
     let pinned_path = named_git_fixture(home.path(), "pinned-repo");
 
@@ -1057,7 +1061,7 @@ fn list_priority_order_pinned_before_rest() {
 
 #[test]
 fn list_shows_tags_in_row() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = named_git_fixture(home.path(), "tagged-repo");
     let canon = repo_path.canonicalize().expect("canonicalize");
 
@@ -1080,7 +1084,7 @@ fn list_shows_tags_in_row() {
 
 #[test]
 fn workpot_search_matches_by_alias() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = named_git_fixture(home.path(), "testrepo");
 
     workpot_cmd(home.path())
@@ -1193,7 +1197,7 @@ fn dirty_normal_repo(parent: &std::path::Path) -> PathBuf {
 
 #[test]
 fn convert_dry_run() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = normal_repo_clean_synced(home.path());
     let canon = repo_path.canonicalize().expect("canonicalize");
 
@@ -1220,7 +1224,7 @@ fn convert_dry_run() {
 
 #[test]
 fn convert_preflight_rejects_dirty() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = dirty_normal_repo(home.path());
 
     workpot_cmd(home.path())
@@ -1245,7 +1249,7 @@ fn convert_preflight_rejects_dirty() {
 
 #[test]
 fn cli_parse_convert_help() {
-    workpot_cmd(tempfile::tempdir().expect("tempdir").path())
+    workpot_cmd(Home::new().path())
         .args(["repo", "convert", "--help"])
         .assert()
         .success()
@@ -1254,7 +1258,7 @@ fn cli_parse_convert_help() {
 
 #[test]
 fn convert_dry_run_rejects_existing_temp() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let repo_path = normal_repo_clean_synced(home.path());
     let temp_path = repo_path.with_file_name(format!(
         "{}{}",
@@ -1289,7 +1293,7 @@ fn convert_dry_run_rejects_existing_temp() {
 
 #[test]
 fn settings_init_creates_commented_config() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_path = home
         .path()
         .join(".config")
@@ -1312,7 +1316,7 @@ fn settings_init_creates_commented_config() {
 
 #[test]
 fn settings_init_fails_when_config_exists() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_dir = home.path().join(".config").join("workpot");
     fs::create_dir_all(&config_dir).expect("config dir");
     fs::write(config_dir.join("config.toml"), "watch_roots = []\n").expect("seed config");
@@ -1326,7 +1330,7 @@ fn settings_init_fails_when_config_exists() {
 
 #[test]
 fn settings_init_force_overwrites_existing_config() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_dir = home.path().join(".config").join("workpot");
     fs::create_dir_all(&config_dir).expect("config dir");
     let config_path = config_dir.join("config.toml");
@@ -1347,7 +1351,7 @@ fn settings_init_force_overwrites_existing_config() {
 
 #[test]
 fn settings_add_comments_backfills_minimal_config() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let config_dir = home.path().join(".config").join("workpot");
     fs::create_dir_all(&config_dir).expect("config dir");
     fs::write(
@@ -1382,7 +1386,7 @@ fn isolated_database_path(home: &std::path::Path) -> PathBuf {
 
 #[test]
 fn db_reset_when_missing_succeeds() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let db = isolated_database_path(home.path());
 
     workpot_cmd(home.path())
@@ -1397,7 +1401,7 @@ fn db_reset_when_missing_succeeds() {
 
 #[test]
 fn db_reset_deletes_db_wal_shm_and_reopen_works() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let db = isolated_database_path(home.path());
     let wal = PathBuf::from(format!("{}-wal", db.display()));
     let shm = PathBuf::from(format!("{}-shm", db.display()));
@@ -1409,6 +1413,11 @@ fn db_reset_deletes_db_wal_shm_and_reopen_works() {
         .stdout(predicate::str::contains("database:"));
 
     assert!(db.exists(), "paths should create the database");
+    // A running service deletes its own files. These are what a crashed one leaves behind.
+    workpot_cmd(home.path())
+        .args(["serve", "--stop"])
+        .assert()
+        .success();
     fs::write(&wal, b"wal").expect("wal sidecar");
     fs::write(&shm, b"shm").expect("shm sidecar");
 
@@ -1445,7 +1454,7 @@ fn db_reset_deletes_db_wal_shm_and_reopen_works() {
 
 #[test]
 fn db_reset_help_warns_about_tray_lock() {
-    workpot_cmd(tempfile::tempdir().expect("tempdir").path())
+    workpot_cmd(Home::new().path())
         .args(["db", "reset", "--help"])
         .assert()
         .success()
@@ -1586,7 +1595,7 @@ fn remotes_add_platform(
 
 #[test]
 fn remotes_add_list_remove_roundtrip_without_sync() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let root = home.path().join("acme-clones");
     workpot_cmd(home.path())
         .args([
@@ -1642,7 +1651,7 @@ fn remotes_add_list_remove_roundtrip_without_sync() {
 
 #[test]
 fn remotes_add_rejects_overlapping_clone_roots() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let root = home.path().join("clones");
     workpot_cmd(home.path())
         .args([
@@ -1677,7 +1686,7 @@ fn remotes_add_rejects_overlapping_clone_roots() {
 
 #[test]
 fn remote_index_list_clone_roundtrip_with_fake_glab() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
     let root = home.path().join("clones");
@@ -1739,8 +1748,8 @@ fn remote_index_list_clone_roundtrip_with_fake_glab() {
 
 /// Home with the `platform` source added (`--no-sync`, so the index is still empty), plus the
 /// fake-`glab` dir and the clone root.
-fn home_with_unsynced_platform(extra: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let home = tempfile::tempdir().expect("tempdir");
+fn home_with_unsynced_platform(extra: &[&str]) -> (Home, PathBuf, PathBuf) {
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
     let root = home.path().join("clones");
@@ -1754,7 +1763,7 @@ fn home_with_unsynced_platform(extra: &[&str]) -> (tempfile::TempDir, PathBuf, P
 
 #[test]
 fn sync_remote_without_sources_says_none_configured() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     workpot_cmd(home.path())
         .args(["sync", "remote"])
         .assert()
@@ -1841,7 +1850,7 @@ fn bare_sync_prints_remote_summary_before_local_line() {
 fn explicit_sync_remote_lists_again_right_after_remotes_add() {
     // `remotes add` already indexed the source moments ago; the explicit command must bypass
     // the remote_sync_ttl_minutes window (force) instead of reporting a skip.
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
     let root = home.path().join("clones");
@@ -1862,7 +1871,7 @@ fn explicit_sync_remote_lists_again_right_after_remotes_add() {
 fn remotes_add_second_source_relists_first_source_despite_ttl() {
     // The post-add sync covers every configured source and is forced: the first source was
     // indexed moments ago (inside remote_sync_ttl_minutes) yet must be listed again, not skipped.
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
     remotes_add_platform(home.path(), &cli_dir, &home.path().join("clones"), &[])
@@ -1891,7 +1900,7 @@ fn remotes_add_second_source_relists_first_source_despite_ttl() {
 
 #[test]
 fn provider_failure_is_soft_warns_and_counts_error() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let failing = failing_glab_dir(home.path());
     let root = home.path().join("clones");
 
@@ -1927,7 +1936,7 @@ fn provider_failure_is_soft_warns_and_counts_error() {
 
 #[test]
 fn open_not_cloned_repo_under_manual_policy_exits_two() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
@@ -1945,7 +1954,7 @@ fn open_not_cloned_repo_under_manual_policy_exits_two() {
 
 #[test]
 fn open_not_cloned_repo_under_on_open_policy_clones_then_launches() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     write_true_launch_config(home.path());
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
@@ -1991,7 +2000,7 @@ fn clone_by_source_qualified_path_works_under_manual_policy() {
 
 #[test]
 fn clone_unknown_identifier_exits_one_with_refresh_hint() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     workpot_cmd(home.path())
         .args(["clone", "nope/repo"])
         .assert()
@@ -2036,7 +2045,7 @@ fn search_remote_only_rows_filter_by_query_and_match_full_path() {
 
 #[test]
 fn remotes_add_prune_removed_flag_is_stored() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_dir(home.path(), &bare);
     remotes_add_platform(
@@ -2052,7 +2061,7 @@ fn remotes_add_prune_removed_flag_is_stored() {
         .success()
         .stdout(predicate::str::contains("prune=on"));
 
-    let other = tempfile::tempdir().expect("tempdir");
+    let other = Home::new();
     remotes_add_platform(
         other.path(),
         &cli_dir,
@@ -2069,7 +2078,7 @@ fn remotes_add_prune_removed_flag_is_stored() {
 
 #[test]
 fn remotes_add_exclude_archived_hides_archived_repos() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_with_projects(
         home.path(),
@@ -2090,7 +2099,7 @@ fn remotes_add_exclude_archived_hides_archived_repos() {
         .stdout(predicate::str::contains("old (not cloned)"));
 
     // --exclude-archived: only the live repo is listed.
-    let other = tempfile::tempdir().expect("tempdir");
+    let other = Home::new();
     remotes_add_platform(
         other.path(),
         &cli_dir,
@@ -2117,7 +2126,7 @@ fn pinned_protocol(config_path: &std::path::Path) -> Option<String> {
 #[test]
 fn remotes_add_name_and_protocol_flags_are_stored() {
     let (home, _cli_dir, _root) = home_with_unsynced_platform(&[]);
-    let other = tempfile::tempdir().expect("tempdir");
+    let other = Home::new();
     workpot_cmd(other.path())
         .args([
             "remotes",
@@ -2186,7 +2195,7 @@ fn remotes_set_protocol_pins_and_resets_and_rejects_bogus() {
 
 #[test]
 fn remotes_remove_and_set_unknown_source_report_not_found() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     workpot_cmd(home.path())
         .args(["remotes", "remove", "nope"])
         .assert()
@@ -2205,7 +2214,7 @@ fn remotes_remove_and_set_unknown_source_report_not_found() {
 
 #[test]
 fn remotes_set_include_archived_toggles_and_hides_archived_repos() {
-    let home = tempfile::tempdir().expect("tempdir");
+    let home = Home::new();
     let bare = seeded_bare(home.path(), "api-remote");
     let cli_dir = fake_glab_with_projects(
         home.path(),

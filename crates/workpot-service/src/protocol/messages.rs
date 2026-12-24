@@ -6,7 +6,7 @@
 
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use workpot_core::RepoRecord;
 use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
 use workpot_core::services::remotes::RemotePatch;
@@ -16,10 +16,23 @@ use workpot_core::services::repo_convert::ConvertTarget;
 /// name something else.
 fn absolute_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
     let path = PathBuf::deserialize(deserializer)?;
+    require_absolute(&path)?;
+    Ok(path)
+}
+
+fn optional_absolute_path<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PathBuf>, D::Error> {
+    let path = Option::<PathBuf>::deserialize(deserializer)?;
+    path.as_deref().map(require_absolute).transpose()?;
+    Ok(path)
+}
+
+fn require_absolute<E: Error>(path: &Path) -> Result<(), E> {
     if path.is_absolute() {
-        Ok(path)
+        Ok(())
     } else {
-        Err(D::Error::custom(format!(
+        Err(E::custom(format!(
             "path must be absolute: {}",
             path.display()
         )))
@@ -36,6 +49,23 @@ pub struct PathParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoParams {
     pub repo: String,
+    /// Where `repo` leads when it is a relative path, which only the client can tell. It wins over
+    /// aliases and names if the catalog has a repo there.
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+}
+
+impl From<&str> for RepoParams {
+    fn from(repo: &str) -> Self {
+        Self {
+            repo: repo.to_string(),
+            path: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +81,13 @@ pub struct ConvertParams {
 pub struct TagParams {
     /// As in [`RepoParams`].
     pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
     pub tag: String,
 }
 

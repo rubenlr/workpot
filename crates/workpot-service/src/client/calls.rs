@@ -28,15 +28,10 @@ fn path_params(path: &Path) -> PathParams {
     }
 }
 
-fn repo_params(repo: &str) -> RepoParams {
-    RepoParams {
-        repo: repo.to_string(),
-    }
-}
-
-fn tag_params(repo: &str, tag: &str) -> TagParams {
+fn tag_params(repo: RepoParams, tag: &str) -> TagParams {
     TagParams {
-        repo: repo.to_string(),
+        repo: repo.repo,
+        path: repo.path,
         tag: tag.to_string(),
     }
 }
@@ -83,18 +78,18 @@ impl Client {
     }
 
     /// Catalog path of `repo`, or the planned clone path when it is not cloned.
-    pub fn resolve_repo(&mut self, repo: &str) -> Result<String> {
-        let resolved: ResolvedRepo = self.request(method::REPOS_RESOLVE, &repo_params(repo))?;
+    pub fn resolve_repo(&mut self, repo: impl Into<RepoParams>) -> Result<String> {
+        let resolved: ResolvedRepo = self.request(method::REPOS_RESOLVE, &repo.into())?;
         Ok(resolved.path)
     }
 
     pub fn clone_repo(&mut self, repo: &str) -> Result<CloneOutcome> {
-        self.request(method::REPOS_CLONE, &repo_params(repo))
+        self.request(method::REPOS_CLONE, &RepoParams::from(repo))
     }
 
     /// Start the editor with the result, then call [`Self::mark_opened`].
-    pub fn prepare_open(&mut self, repo: &str) -> Result<OpenTarget> {
-        self.request(method::REPOS_PREPARE_OPEN, &repo_params(repo))
+    pub fn prepare_open(&mut self, repo: impl Into<RepoParams>) -> Result<OpenTarget> {
+        self.request(method::REPOS_PREPARE_OPEN, &repo.into())
     }
 
     /// `path` is [`OpenTarget::path`].
@@ -167,17 +162,17 @@ impl Client {
         self.run(method::ROOTS_REMOVE, &params)
     }
 
-    pub fn list_tags(&mut self, repo: &str) -> Result<Vec<String>> {
-        let list: TagList = self.request(method::TAGS_LIST, &repo_params(repo))?;
+    pub fn list_tags(&mut self, repo: impl Into<RepoParams>) -> Result<Vec<String>> {
+        let list: TagList = self.request(method::TAGS_LIST, &repo.into())?;
         Ok(list.tags)
     }
 
-    pub fn add_tag(&mut self, repo: &str, tag: &str) -> Result<()> {
-        self.run(method::TAGS_ADD, &tag_params(repo, tag))
+    pub fn add_tag(&mut self, repo: impl Into<RepoParams>, tag: &str) -> Result<()> {
+        self.run(method::TAGS_ADD, &tag_params(repo.into(), tag))
     }
 
-    pub fn remove_tag(&mut self, repo: &str, tag: &str) -> Result<()> {
-        self.run(method::TAGS_REMOVE, &tag_params(repo, tag))
+    pub fn remove_tag(&mut self, repo: impl Into<RepoParams>, tag: &str) -> Result<()> {
+        self.run(method::TAGS_REMOVE, &tag_params(repo.into(), tag))
     }
 
     pub fn reset_database(&mut self) -> Result<DatabaseReset> {
