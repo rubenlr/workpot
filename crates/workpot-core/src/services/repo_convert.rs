@@ -9,6 +9,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
@@ -648,19 +649,31 @@ fn cleanup_partial_bare(bare_git_path: &Path, worktree_path: &Path) {
 
 /// Run git; `failure` is the first part of the error when it fails, what git says the second.
 fn run_git(command: &mut Command, failure: &str) -> Result<()> {
-    // Not a pipe: a process that a git hook leaves in the background would keep it open, and
-    // reading would wait for that process.
-    let mut output = tempfile::tempfile()?;
-    let status = command
-        .stdout(output.try_clone()?)
-        .stderr(output.try_clone()?)
-        .status()?;
+    // The original is renamed already, so go on without: a service can outlive the temporary
+    // directory of the command that started it.
+    let output = tempfile::tempfile()
+        .inspect_err(|e| log::warn!("cannot keep what git says: {e}"))
+        .ok();
+    run_git_into(output, command, failure)
+}
+
+/// `output` is a file and not a pipe: a process that a git hook leaves in the background would
+/// keep a pipe open, and reading would wait for that process.
+fn run_git_into(output: Option<File>, command: &mut Command, failure: &str) -> Result<()> {
+    if let Some(output) = &output {
+        command
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?);
+    }
+    let status = command.status()?;
     if status.success() {
         return Ok(());
     }
     let mut said = Vec::new();
-    output.rewind()?;
-    output.read_to_end(&mut said)?;
+    if let Some(mut output) = output {
+        output.rewind()?;
+        output.read_to_end(&mut said)?;
+    }
     let said = String::from_utf8_lossy(&said);
     let detail = match said.trim() {
         "" => status.to_string(),
@@ -1026,6 +1039,20 @@ mod tests {
         let (_, left_behind) = message.rsplit_once("clone failed: ").expect("a reason");
         let killed = Command::new("kill").arg(left_behind).status();
         assert!(killed.expect("kill").success(), "{message}");
+    }
+
+    #[test]
+    fn git_runs_also_without_a_file_for_its_output() {
+        let run = |script: &str| {
+            run_git_into(
+                None,
+                Command::new("sh").args(["-c", script]),
+                "clone failed",
+            )
+        };
+        run("exit 0").expect("success");
+        let failed = run("exit 3").expect_err("exit code 3").to_string();
+        assert!(failed.ends_with("clone failed: exit status: 3"), "{failed}");
     }
 
     #[test]
