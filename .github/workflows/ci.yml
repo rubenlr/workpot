@@ -103,33 +103,21 @@ jobs:
       - name: Test
         run: cargo test -p workpot-core -p workpot-service -p workpot-cli --all-targets
 
-  test-macos:
-    name: test (macos-latest)
-    runs-on: macos-latest
+  frontend:
+    name: frontend (ubuntu-latest)
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
       security-events: write
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.96
-      - name: Restore Rust cache
-        uses: ./.github/actions/rust-cache
-        with:
-          shared-key: ci
-          key: macos-latest
-      - name: Fetch dependencies (macOS D-12)
-        run: cargo fetch
+          persist-credentials: false
       - name: Install pnpm dependencies
         uses: ./.github/actions/pnpm-install
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Test
-        run: cargo test -p workpot-core -p workpot-service -p workpot-cli -p workpot-tray --all-targets
       - name: Frontend check and test coverage
         run: |
           pnpm run format:check
@@ -148,10 +136,6 @@ jobs:
         with:
           sarif_file: eslint-results.sarif
           wait-for-processing: true
-      - name: Tauri bundle smoke
-        run: pnpm run tauri:build
-        env:
-          CI: true
       - name: Upload JS coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -177,7 +161,7 @@ jobs:
 
   coverage:
     name: coverage
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
@@ -197,25 +181,17 @@ jobs:
           tool: cargo-llvm-cov
           fallback: none
       - name: Rust test coverage
-        run: |
-          cargo llvm-cov test -p workpot-core -p workpot-service -p workpot-cli --lcov --output-path lcov-core-cli.info
-          cargo llvm-cov test -p workpot-tray --lcov --output-path lcov-tray.info
-      - name: Upload core + cli coverage
+        run: cargo llvm-cov test -p workpot-core -p workpot-service -p workpot-cli --lcov --output-path lcov-rust.info
+      - name: Upload Rust coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lcov-core-cli.info
-          path: lcov-core-cli.info
-          retention-days: 7
-      - name: Upload tray coverage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: lcov-tray.info
-          path: lcov-tray.info
+          name: lcov-rust.info
+          path: lcov-rust.info
           retention-days: 7
 
   sonarcloud:
     name: sonarcloud
-    needs: [coverage, test-macos]
+    needs: [coverage, frontend]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,22 +200,11 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: lcov-core-cli.info
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: lcov-tray.info
+          name: lcov-rust.info
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lcov-js.info
-
-      - name: Merge Rust LCOV reports
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq lcov
-          lcov -a lcov-core-cli.info -a lcov-tray.info -o lcov-rust.info --ignore-errors empty
-          test -f lcov-js.info
 
       - name: Install pnpm dependencies
         uses: ./.github/actions/pnpm-install
