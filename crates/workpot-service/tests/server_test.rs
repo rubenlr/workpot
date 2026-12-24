@@ -549,6 +549,35 @@ fn shutdown_request_returns_when_everything_is_released() {
     service.join();
 }
 
+/// Ends when both directions are full: the service is then stuck writing a response.
+fn send_without_reading(client: &mut RawClient) {
+    let stream = client.reader.get_mut();
+    stream
+        .set_write_timeout(Some(Duration::from_millis(200)))
+        .expect("timeout");
+    let requests = format!("{}\n", hello(1)).repeat(1000);
+    while stream.write_all(requests.as_bytes()).is_ok() {}
+}
+
+#[test]
+fn client_that_never_reads_is_disconnected() {
+    let workspace = Workspace::new();
+    let service = workspace.start_with(Limits {
+        write_stall_timeout: Duration::from_millis(400),
+        max_connections: 1,
+        ..Limits::default()
+    });
+    let mut deaf = service.raw();
+    send_without_reading(&mut deaf);
+
+    // Its place becomes free although it is still connected on its side.
+    let deadline = Instant::now() + HANG;
+    while service.client().hello().is_err() {
+        assert!(Instant::now() < deadline, "the client was never dropped");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn shutdown_does_not_wait_for_a_client_that_never_reads() {
     let workspace = Workspace::new();
@@ -557,13 +586,7 @@ fn shutdown_does_not_wait_for_a_client_that_never_reads() {
         ..Limits::default()
     });
     let mut deaf = service.raw();
-    let stream = deaf.reader.get_mut();
-    stream
-        .set_write_timeout(Some(Duration::from_millis(200)))
-        .expect("timeout");
-    // Ends when both directions are full: the service is then stuck writing a response.
-    let requests = format!("{}\n", hello(1)).repeat(1000);
-    while stream.write_all(requests.as_bytes()).is_ok() {}
+    send_without_reading(&mut deaf);
 
     let started = Instant::now();
     service.stop();

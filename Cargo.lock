@@ -4941,6 +4941,7 @@ dependencies = [
 name = "workpot-service"
 version = "0.0.9"
 dependencies = [
+ "libc",
  "log",
  "rustix",
  "serde",

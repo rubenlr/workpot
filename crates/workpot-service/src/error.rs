@@ -1,3 +1,4 @@
+use crate::client::ClientError;
 use std::path::PathBuf;
 use thiserror::Error;
 use workpot_core::WorkpotError;
@@ -7,6 +8,9 @@ use workpot_core::WorkpotError;
 pub enum ServiceError {
     #[error(transparent)]
     Core(#[from] WorkpotError),
+
+    #[error(transparent)]
+    Client(#[from] ClientError),
 
     #[error("{action}: {source}")]
     Io {

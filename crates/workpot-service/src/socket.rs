@@ -36,8 +36,10 @@ impl ServiceSocket {
     /// Listen on `path` with access for the user only, replacing a socket that a crashed
     /// service left behind.
     ///
-    /// The caller must hold the service lock. The lock belongs to the database, though, and two
-    /// databases may be pointed at one `WORKPOT_SOCKET`, so a socket that answers is kept.
+    /// The caller must hold the service lock, which makes a leftover socket of the same database
+    /// stale for certain. Two databases that are pointed at one `WORKPOT_SOCKET` by mistake have
+    /// two locks; keeping a socket that answers reports that mistake, except when both services
+    /// start at the same moment.
     pub(crate) fn bind(path: &Path) -> Result<Self, ServiceError> {
         check_path(path)?;
         if let Some(directory) = path.parent() {

@@ -1,4 +1,5 @@
 use crate::error::SocketPathTooLong;
+use crate::peer;
 use crate::protocol::{
     ErrorBody, Hello, Outcome, PROTOCOL_VERSION, RepoList, Request, Response, error_code, method,
 };
@@ -29,6 +30,10 @@ pub enum ClientError {
 
     #[error(transparent)]
     SocketPathTooLong(#[from] SocketPathTooLong),
+
+    /// Somebody else listens where the service should be.
+    #[error("{0} belongs to another user; set WORKPOT_SOCKET to a path in a private directory")]
+    Untrusted(PathBuf),
 
     #[error("could not talk to the workpot service: {0}")]
     Io(#[from] io::Error),
@@ -65,6 +70,13 @@ impl Client {
             }
             _ => ClientError::Io(e),
         })?;
+        match peer::is_trusted(&stream) {
+            Ok(true) => {}
+            Ok(false) => return Err(ClientError::Untrusted(socket.to_path_buf())),
+            // The service closed the connection already, because it is stopping.
+            Err(e) if is_closed_by_peer(e.kind()) => return Err(ClientError::Disconnected),
+            Err(e) => return Err(e.into()),
+        }
         stream.set_nonblocking(true)?;
         Ok(Self { stream, last_id: 0 })
     }
@@ -153,10 +165,17 @@ impl Client {
         line.push(b'\n');
         match write_all(&self.stream, &line, WRITE_STALL_TIMEOUT) {
             // The service may have said why before it closed; reading comes next.
-            Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+            Err(e) if is_closed_by_peer(e.kind()) => Ok(()),
             sent => Ok(sent?),
         }
     }
+}
+
+fn is_closed_by_peer(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+    )
 }
 
 fn invalid_response(error: serde_json::Error) -> ClientError {
@@ -169,7 +188,7 @@ impl From<LineError> for ClientError {
             LineError::Truncated => Self::Disconnected,
             LineError::Io(e) => match e.kind() {
                 ErrorKind::TimedOut => Self::TimedOut,
-                ErrorKind::ConnectionReset => Self::Disconnected,
+                kind if is_closed_by_peer(kind) => Self::Disconnected,
                 _ => Self::Io(e),
             },
             LineError::TooLong(_) => Self::InvalidResponse(error.to_string()),

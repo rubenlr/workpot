@@ -18,7 +18,7 @@ use workpot_core::services::repo_fuzzy::fuzzy_match;
 use workpot_core::{
     AppContext, RepoRecord, WorkpotError, annotate_config_comments, init_config_file,
 };
-use workpot_service::{Client, ClientError, WhenLocked, serve};
+use workpot_service::{StopOutcome, WhenLocked, serve, stop};
 
 use git_display::format_git_state;
 
@@ -445,16 +445,10 @@ fn run_serve(args: &ServeArgs) -> anyhow::Result<()> {
 
 /// Idempotent, like `workpot db reset`: a service that does not run is already stopped.
 fn stop_service() -> anyhow::Result<()> {
-    let socket = paths::service_socket_file().context("failed to resolve socket path")?;
-    match Client::connect(&socket) {
-        Ok(client) => client.shut_down().context("failed to stop the service")?,
-        Err(ClientError::NotRunning(_)) => {
-            println!("service is not running");
-            return Ok(());
-        }
-        Err(e) => return Err(e.into()),
+    match stop().context("failed to stop the service")? {
+        StopOutcome::Stopped => println!("service stopped"),
+        StopOutcome::WasNotRunning => println!("service is not running"),
     }
-    println!("service stopped");
     Ok(())
 }
 

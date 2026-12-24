@@ -10,6 +10,7 @@ mod connection;
 mod error;
 mod lock;
 mod methods;
+mod peer;
 pub mod protocol;
 mod serve;
 mod server;
@@ -20,7 +21,7 @@ mod wire;
 pub use client::{Client, ClientError};
 pub use error::ServiceError;
 pub use lock::ServiceLock;
-pub use serve::{WhenLocked, serve};
+pub use serve::{StopOutcome, WhenLocked, serve, stop};
 pub use server::{Limits, Server};
 pub use shutdown::Shutdown;
 

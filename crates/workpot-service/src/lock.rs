@@ -1,5 +1,6 @@
 use crate::error::{ServiceError, io_error};
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -29,6 +30,21 @@ impl ServiceLock {
         let file = open_lock_file(path)?;
         file.lock().map_err(lock_failed(path))?;
         Ok(Self { _file: file })
+    }
+
+    /// Whether a service holds the lock right now. Creates nothing.
+    pub fn is_held(path: &Path) -> Result<bool, ServiceError> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(lock_failed(path)(e)),
+        };
+        // Shared, so that two callers do not take each other for a service.
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(e)) => Err(lock_failed(path)(e)),
+        }
     }
 }
 

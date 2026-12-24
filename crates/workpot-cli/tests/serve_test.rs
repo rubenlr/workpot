@@ -1,13 +1,15 @@
 //! `workpot serve` as a real process: signals, crashes, a second instance and exit codes.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use workpot_service::protocol::Hello;
-use workpot_service::{Client, ClientError};
+use workpot_service::{Client, ClientError, ServiceLock};
 
 /// Far more than anything here takes; reached only when something hangs.
 const HANG: Duration = Duration::from_secs(30);
@@ -45,8 +47,44 @@ impl Home {
         command
     }
 
+    fn data_dir(&self) -> PathBuf {
+        let home = self.directory.path();
+        if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/workpot")
+        } else {
+            home.join(".local/share/workpot")
+        }
+    }
+
+    fn lock_is_held(&self) -> bool {
+        ServiceLock::is_held(&self.data_dir().join("workpot.lock")).expect("lock")
+    }
+
+    fn config_file(&self) -> PathBuf {
+        self.directory.path().join(".config/workpot/config.toml")
+    }
+
+    /// Make the config a pipe, so that a service hangs in its start until
+    /// [`Self::provide_config`].
+    fn hold_back_config(&self) {
+        let config = self.config_file();
+        fs::remove_file(&config).ok();
+        fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        let status = Command::new("mkfifo").arg(config).status().expect("mkfifo");
+        assert!(status.success());
+    }
+
+    /// Let the reader see an empty file. Does not hang when nobody reads any more.
+    fn provide_config(&self) {
+        let both_ends = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.config_file());
+        drop(both_ends.expect("open the pipe"));
+    }
+
     fn output(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("run workpot")
+        output(self.command(args))
     }
 
     fn spawn(&self, args: &[&str]) -> Service {
@@ -118,6 +156,36 @@ impl Drop for Service {
         // Both fail only when the process has ended already.
         self.child.kill().ok();
         self.child.wait().ok();
+    }
+}
+
+/// Like [`Command::output`], but a command that hangs is killed and fails the test. For
+/// commands that print less than a pipe holds.
+fn output(mut command: Command) -> Output {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start workpot");
+    let mut service = Service { child };
+    let status = service.wait();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let child = &mut service.child;
+    let pipes = (child.stdout.take(), child.stderr.take());
+    pipes
+        .0
+        .expect("stdout")
+        .read_to_end(&mut stdout)
+        .expect("stdout");
+    pipes
+        .1
+        .expect("stderr")
+        .read_to_end(&mut stderr)
+        .expect("stderr");
+    Output {
+        status,
+        stdout,
+        stderr,
     }
 }
 
@@ -245,16 +313,97 @@ fn stop_ends_the_service_and_is_idempotent() {
 }
 
 #[test]
+fn simultaneous_stops_all_succeed() {
+    for _ in 0..5 {
+        let home = Home::new();
+        let _service = home.start();
+        let mut stops: Vec<Service> = (0..6).map(|_| home.spawn(&["serve", "--stop"])).collect();
+        for stop in &mut stops {
+            assert!(stop.wait().success());
+        }
+        assert!(!home.lock_is_held());
+    }
+}
+
+/// Keeps a service busy with stopping: it waits for a client that does not read its answers.
+fn hold_up_shutdown(home: &Home) -> UnixStream {
+    let mut deaf = UnixStream::connect(home.socket()).expect("connect");
+    deaf.set_write_timeout(Some(Duration::from_millis(200)))
+        .expect("timeout");
+    let requests = "{\"protocol\":1,\"id\":1,\"method\":\"service.hello\"}\n".repeat(1000);
+    while deaf.write_all(requests.as_bytes()).is_ok() {}
+    deaf
+}
+
+#[test]
+fn stop_waits_for_a_service_that_is_already_stopping() {
+    let home = Home::new();
+    let mut service = home.start();
+    let _deaf = hold_up_shutdown(&home);
+    service.signal("TERM");
+    wait_for("the socket to go", || !home.socket().exists());
+    assert!(home.lock_is_held(), "the service must still be stopping");
+
+    let stopped = home.output(&["serve", "--stop"]);
+
+    assert!(stopped.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&stopped.stdout),
+        "service stopped\n"
+    );
+    assert!(!home.lock_is_held());
+    assert!(service.wait().success());
+}
+
+#[test]
+fn autostart_replaces_a_service_that_is_stopping() {
+    let home = Home::new();
+    let first = home.start();
+    let _deaf = hold_up_shutdown(&home);
+    first.signal("TERM");
+    wait_for("the socket to go", || !home.socket().exists());
+    assert!(home.lock_is_held(), "the service must still be stopping");
+
+    let second = home.spawn(&["serve", "--autostart"]);
+
+    home.wait_for_service(second.pid());
+}
+
+#[test]
+fn signal_and_stop_reach_a_service_that_is_still_starting() {
+    for by_signal in [true, false] {
+        let home = Home::new();
+        home.hold_back_config();
+        let mut service = home.spawn(&["serve"]);
+        wait_for("the service to take the lock", || home.lock_is_held());
+        // The signal handlers follow the lock at once, then reading the config hangs.
+        std::thread::sleep(Duration::from_millis(300));
+        let stop = if by_signal {
+            service.signal("TERM");
+            None
+        } else {
+            Some(home.spawn(&["serve", "--stop"]))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(service.is_running(), "ended while it was starting");
+
+        home.provide_config();
+
+        assert!(service.wait().success(), "by signal: {by_signal}");
+        assert!(stop.is_none_or(|mut stop| stop.wait().success()));
+        assert!(!home.socket().exists());
+    }
+}
+
+#[test]
 fn socket_path_that_is_too_long_is_explained() {
     let home = Home::new();
     let too_long = home.directory.path().join("s".repeat(120));
 
     for args in [&["serve"][..], &["serve", "--stop"]] {
-        let output = home
-            .command(args)
-            .env("WORKPOT_SOCKET", &too_long)
-            .output()
-            .expect("run workpot");
+        let mut command = home.command(args);
+        command.env("WORKPOT_SOCKET", &too_long);
+        let output = output(command);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains("socket path is too long"), "{stderr}");
@@ -265,7 +414,7 @@ fn socket_path_that_is_too_long_is_explained() {
 #[test]
 fn broken_config_fails_the_start_without_leaving_a_socket() {
     let home = Home::new();
-    let config = home.directory.path().join(".config/workpot/config.toml");
+    let config = home.config_file();
     fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
     fs::write(&config, "watch_roots = [").expect("config");
 
