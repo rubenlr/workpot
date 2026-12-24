@@ -10,12 +10,14 @@ use common::{HANG, Service, Workspace, git_repo};
 use core_common::{FakeRemoteApi, gitlab_source, remote_info};
 use serde_json::json;
 use std::fs;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::thread;
 use std::time::{Duration, Instant};
+use workpot_core::services::remote_clone::CloneOutcome;
 use workpot_core::services::repo_convert::ConvertTarget;
 use workpot_service::protocol::error_code;
 use workpot_service::{Client, ClientError, Limits};
@@ -306,42 +308,80 @@ fn stopping_refuses_a_waiting_sync_and_finishes_the_running_one() {
     assert_eq!(running.finish().local.added, 1);
 }
 
+/// A clone that hangs, because its host accepts the connection and never answers.
+struct HeldClone {
+    call: Call<CloneOutcome>,
+    host: (TcpListener, TcpStream),
+}
+
+impl HeldClone {
+    fn start(scene: &Scene) -> Self {
+        scene.release();
+        let host = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let url = format!("http://{}/api.git", host.local_addr().expect("address"));
+        let repos = ["api", "web"].map(|name| remote_info(&format!("acme/platform/{name}"), &url));
+        scene.api.set_listing(Ok(repos.to_vec()));
+        let source = gitlab_source("acme", "acme/platform", &scene.workspace.path("clones"));
+        scene.client().add_remote(&source).expect("add");
+        scene.client().sync_full().expect("sync");
+
+        let call = scene.start(|c| c.clone_repo("api"));
+        host.set_nonblocking(true).expect("nonblocking");
+        let deadline = Instant::now() + HANG;
+        let connection = loop {
+            match host.accept() {
+                Ok((connection, _)) => break connection,
+                Err(e) if Instant::now() > deadline => panic!("git does not connect: {e}"),
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        Self {
+            call,
+            host: (host, connection),
+        }
+    }
+
+    fn fail(self) {
+        drop(self.host);
+        self.call.outcome().expect_err("the host is gone");
+    }
+}
+
+fn request(method: &str, params: serde_json::Value) -> String {
+    json!({"protocol": 1, "id": 1, "method": method, "params": params}).to_string()
+}
+
 #[test]
-fn reset_that_its_client_gave_up_on_does_not_happen() {
+fn queued_work_that_its_client_gave_up_on_does_not_happen() {
     let scene = Scene::new();
     let sync = scene.start_held_sync(Client::sync_full);
     scene.client().add_tag("sample", "work").expect("tag");
-    let mut raw = scene.service.as_ref().expect("running").raw();
-    raw.send(&json!({"protocol": 1, "id": 1, "method": "db.reset"}).to_string());
+    let (unwanted, wanted) = (scene.workspace.path("a"), scene.workspace.path("b"));
+    fs::create_dir(&unwanted).expect("mkdir");
+    fs::create_dir(&wanted).expect("mkdir");
+    let service = scene.service.as_ref().expect("running");
+    let (mut reset, mut add_root) = (service.raw(), service.raw());
+    reset.send(&request("db.reset", json!({})));
+    add_root.send(&request("roots.add", json!({"path": unwanted})));
     thread::sleep(A_WHILE);
-    drop(raw);
+    drop((reset, add_root));
 
     scene.release();
     sync.finish();
     // Waits for whatever has the turn.
-    let more = scene.workspace.path("more");
-    fs::create_dir(&more).expect("mkdir");
-    scene.start(move |c| c.add_root(&more)).finish();
+    let last = wanted.clone();
+    scene.start(move |c| c.add_root(&last)).finish();
 
     let tags = scene.client().list_tags("sample").expect("tags");
     assert_eq!(tags, ["work"]);
+    assert_eq!(scene.client().list_roots().expect("roots").len(), 2);
 }
 
 #[test]
 fn others_work_on_while_a_reset_waits_for_a_clone() {
     let scene = Scene::new();
-    scene.release();
-    // A host that accepts the connection of git and never answers.
-    let host = TcpListener::bind("127.0.0.1:0").expect("listen");
-    let url = format!("http://{}/api.git", host.local_addr().expect("address"));
-    let repos = ["api", "web"].map(|name| remote_info(&format!("acme/platform/{name}"), &url));
-    scene.api.set_listing(Ok(repos.to_vec()));
-    let source = gitlab_source("acme", "acme/platform", &scene.workspace.path("clones"));
-    scene.client().add_remote(&source).expect("add");
-    scene.client().sync_full().expect("sync");
+    let clone = HeldClone::start(&scene);
 
-    let clone = scene.start(|c| c.clone_repo("api"));
-    let (connection, _) = host.accept().expect("git connects");
     let reset = scene.start(Client::reset_database);
     reset.assert_waits();
     let names = scene.start(|client| {
@@ -349,12 +389,68 @@ fn others_work_on_while_a_reset_waits_for_a_clone() {
         Ok(repo_names(client))
     });
     assert_eq!(names.finish(), ["sample"]);
-    clone.assert_waits();
+    clone.call.assert_waits();
 
-    drop((connection, host));
-    clone.outcome().expect_err("the host is gone");
+    clone.fail();
     reset.finish();
     assert_eq!(repo_names(&mut scene.client()), [""; 0]);
+}
+
+#[test]
+fn reset_that_waits_for_a_clone_ends_with_its_client() {
+    let scene = Scene::new();
+    let clone = HeldClone::start(&scene);
+    scene.client().add_tag("sample", "work").expect("tag");
+    let mut reset = scene.service.as_ref().expect("running").raw();
+    reset.send(&request("db.reset", json!({})));
+    thread::sleep(A_WHILE);
+    drop(reset);
+
+    // Needs the turn that the reset had.
+    scene.start(Client::sync_local).finish();
+    clone.fail();
+
+    let tags = scene.client().list_tags("sample").expect("tags");
+    assert_eq!(tags, ["work"]);
+}
+
+#[test]
+fn reset_that_waits_for_a_clone_ends_when_the_service_stops() {
+    let scene = Scene::new();
+    let clone = HeldClone::start(&scene);
+    let reset = scene.start(Client::reset_database);
+    reset.assert_waits();
+
+    let client = scene.client();
+    let stop = thread::spawn(move || client.shut_down());
+    match reset.outcome() {
+        Err(ClientError::Service(error)) => assert_eq!(error.code, error_code::STOPPING),
+        other => panic!("{other:?}"),
+    }
+    clone.fail();
+    stop.join().expect("stop").expect("stopped");
+}
+
+#[test]
+fn reset_gets_its_chance_under_a_stream_of_requests() {
+    let scene = Scene::new();
+    scene.release();
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let mut client = scene.client();
+                while !done.load(Ordering::Relaxed) {
+                    client.list_repos().expect("list");
+                }
+            });
+        }
+        thread::sleep(A_WHILE);
+        // Ends the stream before it fails, or this would wait for the stream forever.
+        let reset = scene.start(Client::reset_database).0.recv_timeout(HANG);
+        done.store(true, Ordering::Relaxed);
+        reset.expect("no answer: starved?").expect("reset");
+    });
 }
 
 /// The locks and turns in every order that requests can produce.

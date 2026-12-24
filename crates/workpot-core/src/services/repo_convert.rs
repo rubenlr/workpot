@@ -769,18 +769,14 @@ fn record_conversion(
             params![new_name, new_git_common_dir, prepared.path_key],
         )?;
         ensure_still_cataloged(updated, &prepared.path_key)?;
-    } else if let Err(e) = catalog_path_swap(
-        conn,
-        &prepared.path_key,
-        &new_key,
-        new_name,
-        new_git_common_dir,
-    ) {
-        log::warn!(
-            "convert_repo catalog swap failed, leaving temp at {}",
-            prepared.temp_path.display()
-        );
-        return Err(e);
+    } else {
+        catalog_path_swap(
+            conn,
+            &prepared.path_key,
+            &new_key,
+            new_name,
+            new_git_common_dir,
+        )?;
     }
 
     if let Err(e) = crate::services::git_state::refresh_and_persist(conn, new_path) {
@@ -802,6 +798,12 @@ fn finalize_conversion(
 ) -> Result<ConvertResult> {
     pool.with_write(|conn| {
         record_conversion(conn, prepared, &new_path, new_name, new_git_common_dir)
+    })
+    .inspect_err(|_| {
+        log::warn!(
+            "convert_repo catalog update failed, leaving temp at {}",
+            prepared.temp_path.display()
+        );
     })?;
 
     log::info!(

@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::domain::config::{ClonePolicy, GitProtocol, RemoteSource};
 use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo};
+use workpot_core::services::remote_prune;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::{AppContext, SyncDirection, run_repo_sync};
@@ -120,6 +121,45 @@ fn clone_is_kept_when_the_user_changes_the_source_right_before_its_deletion() {
 }
 
 #[test]
+fn clone_is_kept_when_the_user_removes_it_from_the_catalog_right_before_its_deletion() {
+    let (env, web) = env_with_a_prunable_clone();
+    let removed = web.clone();
+    let remove: Reaction = Box::new(move |ctx| ctx.remove_repo(&removed).expect("remove"));
+    let ctx = with_user(&env, None, Some(remove));
+
+    let summary = ctx.run_remote_catalog_sync(true).expect("sync");
+
+    assert_eq!(summary.pruned, 0);
+    assert!(web.join(".git").is_dir(), "deleted");
+}
+
+/// Otherwise it could delete a repo that is just being converted.
+#[test]
+fn no_scan_runs_while_a_clone_is_deleted() {
+    let (env, web) = env_with_a_prunable_clone();
+    set_policy(&env, ClonePolicy::Manual, false);
+    env.ctx.run_remote_catalog_sync(true).expect("mark as gone");
+    let config = env.ctx.config_snapshot().expect("config");
+    let mut source = config.remote("acme").expect("source").clone();
+    source.prune_removed = true;
+    let scan_ended = AtomicBool::new(false);
+
+    thread::scope(|scope| {
+        let report = remote_prune::prune_source(env.ctx.db(), env.api.as_ref(), &source, &|| {
+            scope.spawn(|| {
+                env.ctx.run_local_catalog_sync().expect("sync");
+                scan_ended.store(true, Ordering::SeqCst);
+            });
+            thread::sleep(Duration::from_millis(300));
+            assert!(!scan_ended.load(Ordering::SeqCst), "did not wait");
+            true
+        });
+        assert_eq!(report.pruned, 1);
+    });
+    assert!(!web.exists());
+}
+
+#[test]
 fn nothing_is_cloned_when_the_user_changes_the_source_during_the_listing() {
     let env = clone_env(&["api", "web"]);
     set_policy(&env, ClonePolicy::Auto, false);
@@ -138,10 +178,11 @@ fn nothing_is_cloned_when_the_user_changes_the_source_during_the_listing() {
     assert!(!env.clone_root.join("api").exists());
 }
 
-/// A scan can find the folder while git still fills it.
+/// A scan can find the folder while git still fills it, and it can be the last one allowed.
 #[test]
 fn clone_that_a_sync_has_cataloged_already_is_kept() {
     let env = clone_env(&["api", "web"]);
+    env.ctx.config_mut().expect("config").limits.max_repos = 1;
     fs::create_dir_all(&env.clone_root).expect("clone root");
     let api = env
         .clone_root

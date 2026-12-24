@@ -12,16 +12,24 @@ use std::net::Shutdown as Direction;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use workpot_core::AppState;
 
 /// Pause after a failed `accept`, so that running out of file descriptors is not a busy loop.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
+/// How long new requests are held back so that the short running ones can end.
+const STATE_HOLD: Duration = Duration::from_millis(50);
+
+/// How long new requests pass again when a long one, such as a clone, still runs.
+const STATE_PASS: Duration = Duration::from_millis(250);
+
 /// Pause between two attempts to get the catalog without any other request.
-const STATE_RETRY: Duration = Duration::from_millis(10);
+const STATE_RETRY: Duration = Duration::from_millis(1);
 
 /// How long connections get to notice that they were cut off, after the shutdown grace.
 const CUT_OFF_WAIT: Duration = Duration::from_secs(1);
@@ -63,6 +71,8 @@ pub(crate) struct Shared {
     pub(crate) turns: Turns,
     stopping: AtomicBool,
     state: RwLock<AppState>,
+    /// Whoever takes it holds back new users of `state`.
+    state_gate: Mutex<()>,
     _lock: ServiceLock,
     shutdown_requesters: Mutex<Vec<Arc<UnixStream>>>,
 }
@@ -75,6 +85,7 @@ impl Shared {
     /// The catalog, for one request. Not before a turn of [`Self::turns`]: whoever has the turn
     /// may be waiting for [`Self::state_mut`].
     pub(crate) fn state(&self) -> RwLockReadGuard<'_, AppState> {
+        drop(self.close_state_gate());
         self.state.read().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -84,18 +95,33 @@ impl Shared {
         &self,
         wanted: &dyn Fn() -> bool,
     ) -> Result<RwLockWriteGuard<'_, AppState>, ErrorBody> {
+        // Not `write`: that holds back others until the last request ends, and a clone can take
+        // minutes. Without ever holding them back, a stream of short requests would win forever.
         loop {
-            // Not `write`: that makes new readers wait too, and a clone can take minutes.
-            match self.state.try_write() {
-                Ok(state) => return Ok(state),
-                Err(TryLockError::Poisoned(state)) => return Ok(state.into_inner()),
-                Err(TryLockError::WouldBlock) if self.is_stopping() => {
-                    return Err(ErrorBody::stopping());
+            let gate = self.close_state_gate();
+            let hold_until = Instant::now() + STATE_HOLD;
+            while Instant::now() < hold_until {
+                match self.state.try_write() {
+                    Ok(state) => return Ok(state),
+                    Err(TryLockError::Poisoned(state)) => return Ok(state.into_inner()),
+                    Err(TryLockError::WouldBlock) => thread::sleep(STATE_RETRY),
                 }
-                Err(TryLockError::WouldBlock) if !wanted() => return Err(ErrorBody::cancelled()),
-                Err(TryLockError::WouldBlock) => thread::sleep(STATE_RETRY),
             }
+            drop(gate);
+            if self.is_stopping() {
+                return Err(ErrorBody::stopping());
+            }
+            if !wanted() {
+                return Err(ErrorBody::cancelled());
+            }
+            thread::sleep(STATE_PASS);
         }
+    }
+
+    fn close_state_gate(&self) -> MutexGuard<'_, ()> {
+        self.state_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keep `requester` connected until the service has stopped, so that it can wait for that.
@@ -132,6 +158,7 @@ impl Server {
                 turns: Turns::default(),
                 stopping: AtomicBool::new(false),
                 state: RwLock::new(state),
+                state_gate: Mutex::new(()),
                 _lock: lock,
                 shutdown_requesters: Mutex::default(),
             },

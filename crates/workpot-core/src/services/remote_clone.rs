@@ -219,17 +219,14 @@ fn remove_fresh_clone(target: &Path, target_existed: bool) {
 /// the folder while git was still filling it, and refused when the user has hidden the repo.
 fn register_clone(pool: &DbPool, config: &Config, target: &Path) -> Result<PathBuf> {
     pool.with_write(|conn| {
-        let (registered, is_new_row) = match catalog::register_manual(conn, config, target) {
-            Err(WorkpotError::AlreadyRegistered(path_key)) => {
-                match catalog::get_repo_by_path(conn, &path_key) {
-                    Ok(existing) => (existing, false),
-                    Err(WorkpotError::NotFound(_)) => {
-                        return Err(WorkpotError::AlreadyRegistered(path_key));
-                    }
-                    Err(e) => return Err(e),
-                }
+        // Looked up first: at the repo limit, registering fails whether or not the row exists.
+        let target_key = target.canonicalize()?.display().to_string();
+        let (registered, is_new_row) = match catalog::get_repo_by_path(conn, &target_key) {
+            Ok(existing) => (existing, false),
+            Err(WorkpotError::NotFound(_)) => {
+                (catalog::register_manual(conn, config, target)?, true)
             }
-            registered => (registered?, true),
+            Err(e) => return Err(e),
         };
         let path_key = registered.path.display().to_string();
         if let Err(e) = local_catalog_sync::attach_and_persist_location(conn, &path_key) {

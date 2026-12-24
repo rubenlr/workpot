@@ -240,10 +240,23 @@ fn prune_one(
     if !is_current() {
         return Ok(Some("its remote source was changed meanwhile".into()));
     }
+    if !is_cataloged(pool, local)? {
+        return Ok(Some(
+            "the user removed it from the catalog meanwhile".into(),
+        ));
+    }
     std::fs::remove_dir_all(local_path)?;
     delete_location(pool, local)?;
     log::info!("pruned {local} (removed upstream: {})", record.full_path);
     Ok(None)
+}
+
+fn is_cataloged(pool: &DbPool, local: &str) -> Result<bool> {
+    match pool.with_read(|conn| catalog::get_repo_by_path(conn, local)) {
+        Ok(_) => Ok(true),
+        Err(WorkpotError::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn delete_location(pool: &DbPool, local: &str) -> Result<()> {
