@@ -206,6 +206,8 @@ A release pull request for 0.0.9. It ships what is already on `master` since `v0
 
 ### S2: Run the core and CLI tests on Linux in CI
 
+status: done
+
 #### Deliverable
 
 A CI job on `ubuntu-latest` that runs `cargo test -p workpot-core -p workpot-cli --all-targets`. It comes early so that the service and watcher are tested on Linux while they are built. Today Linux runs only rustfmt and clippy for these crates; tests run only on macOS. Product or test code that assumes macOS is fixed, not skipped, unless the behaviour is macOS-only by design.
