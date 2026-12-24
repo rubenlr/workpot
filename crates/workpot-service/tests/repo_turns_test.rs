@@ -282,6 +282,9 @@ fn sync_shows_the_fetched_state_in_every_worktree() {
     let repos = client.list_repos().expect("list");
     let behind = |name: &str| repos.iter().find(|r| r.name == name).expect(name).behind;
     assert_eq!((behind("held"), behind("linked")), (Some(1), Some(1)));
+    let log = scene.log();
+    let fetches = log.iter().filter(|line| line.starts_with("begin fetch"));
+    assert_eq!(fetches.count(), 2, "one for each repo: {log:?}");
 }
 
 #[test]
