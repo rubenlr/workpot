@@ -417,6 +417,8 @@ New commands, each backed by an API method that calls existing core code:
 
 ### S8: Add `--json` output and `workpot status`
 
+status: done
+
 #### Deliverable
 
 `--json` on `list` and `search`, and a new command, `workpot status`, with the same flag. The JSON is a documented contract: snake_case keys, a top-level object with `schema: 1`, Unix seconds for times, and `null` for unknown values.
