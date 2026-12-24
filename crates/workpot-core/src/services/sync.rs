@@ -1,4 +1,5 @@
 use crate::domain::Config;
+use crate::domain::config::RemoteSource;
 use crate::error::Result;
 use crate::infra::db::DbPool;
 use crate::infra::remote_provider::RemoteApi;
@@ -9,7 +10,21 @@ use serde::{Deserialize, Serialize};
 
 /// Reads the configuration as it is now. Syncs take minutes, so they work on a copy and ask
 /// again before they write something that a changed configuration no longer allows.
-pub(crate) type CurrentConfig<'a> = &'a dyn Fn() -> Result<Config>;
+pub(crate) type CurrentConfig<'a> = &'a (dyn Fn() -> Result<Config> + Sync);
+
+/// Whether `source` is still configured exactly like this. No when that cannot be told.
+pub(crate) fn is_current(current_config: CurrentConfig<'_>, source: &RemoteSource) -> bool {
+    match current_config() {
+        Ok(config) => config.remote(&source.name) == Some(source),
+        Err(e) => {
+            log::warn!(
+                "remote sync {}: cannot read the configuration: {e}",
+                source.name
+            );
+            false
+        }
+    }
+}
 
 /// Result of the full sync orchestrator: remote catalog index, then local catalog sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +61,7 @@ pub(crate) fn run_remote(
     if config.remotes.is_empty() {
         return Ok(RemoteSyncSummary::default());
     }
-    let summary = index_remotes(pool, &config, api, force);
+    let summary = index_remotes(pool, &config, current_config, api, force);
     if let Err(e) = purge_sources_removed_meanwhile(pool, current_config) {
         log::warn!("remote sync: failed to purge sources that were removed meanwhile: {e}");
     }
@@ -61,10 +76,11 @@ fn purge_sources_removed_meanwhile(pool: &DbPool, current_config: CurrentConfig<
 fn index_remotes(
     pool: &DbPool,
     config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     force: bool,
 ) -> RemoteSyncSummary {
-    match remote_catalog_sync::run_remote_sync(pool, config, api, force) {
+    match remote_catalog_sync::run_remote_sync(pool, config, current_config, api, force) {
         Ok(summary) => summary,
         Err(e) => {
             log::warn!("remote catalog sync failed: {e}");
@@ -84,10 +100,10 @@ fn index_remotes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::config::{GitProtocol, RemoteSource};
+    use crate::domain::config::GitProtocol;
     use crate::infra::remote_provider::{RemoteError, RemoteRepoInfo};
     use crate::infra::store::open_pool;
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     struct OneRepo;
 
@@ -127,9 +143,10 @@ mod tests {
         ))
         .expect("config");
         let indexed_after = |finally: &Config| -> i64 {
-            let first_call = Cell::new(true);
+            // Read at the start, for the source, and then to purge.
+            let reads = AtomicU32::new(0);
             let current_config = || {
-                Ok(if first_call.replace(false) {
+                Ok(if reads.fetch_add(1, Ordering::Relaxed) < 2 {
                     &with_source
                 } else {
                     finally

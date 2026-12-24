@@ -3,7 +3,7 @@ use crate::infra::migrations;
 use crate::infra::store::{DatabaseReset, reset_database};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 fn lock_poison<T>(_: PoisonError<T>) -> WorkpotError {
@@ -17,6 +17,7 @@ type Slot = Mutex<Option<Connection>>;
 pub struct DbPool {
     read: Slot,
     write: Slot,
+    folders: Mutex<()>,
 }
 
 impl DbPool {
@@ -38,6 +39,7 @@ impl DbPool {
         Ok(Self {
             read: Mutex::new(Some(read)),
             write: Mutex::new(Some(write)),
+            folders: Mutex::new(()),
         })
     }
 
@@ -53,6 +55,14 @@ impl DbPool {
         // Also when a file could not be deleted: the old catalog is better than none.
         *self = Self::open(path)?;
         reset
+    }
+
+    /// Held while repo folders move, and while somebody compares folders with the catalog: a repo
+    /// on the move would look deleted, and lose its row with its tags and notes.
+    ///
+    /// Take it before a connection.
+    pub(crate) fn lock_folders(&self) -> MutexGuard<'_, ()> {
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn with_read<F, T>(&self, f: F) -> Result<T>

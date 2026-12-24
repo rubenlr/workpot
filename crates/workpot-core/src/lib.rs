@@ -114,7 +114,7 @@ impl AppState {
 
     /// Read the configuration in place.
     ///
-    /// Lock order: the database first, then the configuration. Do not take a database lock, start
+    /// Lock order: folders ([`DbPool`]), database, configuration. Do not take a database lock, start
     /// a process or use the network while holding this guard; use [`Self::config_snapshot`] there.
     pub fn config(&self) -> Result<RwLockReadGuard<'_, Config>> {
         self.config.read().map_err(lock_poison)
@@ -126,6 +126,8 @@ impl AppState {
     }
 
     /// Change the configuration in memory and on disk, or in neither when something fails.
+    ///
+    /// Known gap: a key that is missing from the file is only changed in memory.
     pub(crate) fn update_config<T>(
         &self,
         change: impl FnOnce(&mut Config) -> Result<T>,
@@ -344,6 +346,7 @@ impl AppState {
         let mut refreshed = 0u32;
         let mut errors = 0u32;
 
+        let _folders = self.db.lock_folders();
         self.db.with_write(|conn| {
             let tx = conn.unchecked_transaction()?;
             for r in &git_results {

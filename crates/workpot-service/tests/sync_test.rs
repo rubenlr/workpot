@@ -7,9 +7,10 @@ mod common;
 mod core_common;
 
 use common::{HANG, Service, Workspace, git_repo};
-use core_common::{FakeRemoteApi, gitlab_source};
+use core_common::{FakeRemoteApi, gitlab_source, remote_info};
 use serde_json::json;
 use std::fs;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Once};
@@ -27,7 +28,7 @@ fn slow_down_syncs() {
     static ONCE: Once = Once::new();
     // SAFETY: every test calls this first, so nothing else runs in this process yet.
     ONCE.call_once(|| unsafe {
-        std::env::set_var("WORKPOT_TEST_LOCAL_CATALOG_SYNC_DELAY_MS", "300");
+        std::env::set_var("WORKPOT_TEST_LOCAL_CATALOG_SYNC_DELAY_MS", "500");
     });
 }
 
@@ -303,6 +304,57 @@ fn stopping_refuses_a_waiting_sync_and_finishes_the_running_one() {
     }
     scene.release();
     assert_eq!(running.finish().local.added, 1);
+}
+
+#[test]
+fn reset_that_its_client_gave_up_on_does_not_happen() {
+    let scene = Scene::new();
+    let sync = scene.start_held_sync(Client::sync_full);
+    scene.client().add_tag("sample", "work").expect("tag");
+    let mut raw = scene.service.as_ref().expect("running").raw();
+    raw.send(&json!({"protocol": 1, "id": 1, "method": "db.reset"}).to_string());
+    thread::sleep(A_WHILE);
+    drop(raw);
+
+    scene.release();
+    sync.finish();
+    // Waits for whatever has the turn.
+    let more = scene.workspace.path("more");
+    fs::create_dir(&more).expect("mkdir");
+    scene.start(move |c| c.add_root(&more)).finish();
+
+    let tags = scene.client().list_tags("sample").expect("tags");
+    assert_eq!(tags, ["work"]);
+}
+
+#[test]
+fn others_work_on_while_a_reset_waits_for_a_clone() {
+    let scene = Scene::new();
+    scene.release();
+    // A host that accepts the connection of git and never answers.
+    let host = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let url = format!("http://{}/api.git", host.local_addr().expect("address"));
+    let repos = ["api", "web"].map(|name| remote_info(&format!("acme/platform/{name}"), &url));
+    scene.api.set_listing(Ok(repos.to_vec()));
+    let source = gitlab_source("acme", "acme/platform", &scene.workspace.path("clones"));
+    scene.client().add_remote(&source).expect("add");
+    scene.client().sync_full().expect("sync");
+
+    let clone = scene.start(|c| c.clone_repo("api"));
+    let (connection, _) = host.accept().expect("git connects");
+    let reset = scene.start(Client::reset_database);
+    reset.assert_waits();
+    let names = scene.start(|client| {
+        client.remove_exclude("**/old/**")?;
+        Ok(repo_names(client))
+    });
+    assert_eq!(names.finish(), ["sample"]);
+    clone.assert_waits();
+
+    drop((connection, host));
+    clone.outcome().expect_err("the host is gone");
+    reset.finish();
+    assert_eq!(repo_names(&mut scene.client()), [""; 0]);
 }
 
 /// The locks and turns in every order that requests can produce.

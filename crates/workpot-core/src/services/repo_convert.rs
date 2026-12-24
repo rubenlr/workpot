@@ -352,7 +352,7 @@ pub fn catalog_path_swap(
 ) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     // SQLite FK has no ON UPDATE CASCADE — insert new row, move tags, delete old row.
-    tx.execute(
+    let moved = tx.execute(
         "INSERT INTO locations (
             path, name, registered_at, source, excluded, git_common_dir,
             branch, is_dirty, ahead, behind, git_refreshed_at, git_state_error,
@@ -365,6 +365,7 @@ pub fn catalog_path_swap(
          FROM locations WHERE path = ?4",
         params![new_key, new_name, new_git_common_dir, old_key],
     )?;
+    ensure_still_cataloged(moved, old_key)?;
     tx.execute(
         "UPDATE repo_tags SET repo_path=?1 WHERE repo_path=?2",
         params![new_key, old_key],
@@ -372,6 +373,16 @@ pub fn catalog_path_swap(
     tx.execute("DELETE FROM locations WHERE path = ?1", params![old_key])?;
     tx.commit()?;
     log::info!("catalog_path_swap: {old_key} -> {new_key}");
+    Ok(())
+}
+
+/// The user can remove the repo from the catalog while it is converted.
+fn ensure_still_cataloged(changed_rows: usize, path_key: &str) -> Result<()> {
+    if changed_rows == 0 {
+        return Err(WorkpotError::ConversionFailed(format!(
+            "{path_key} was removed from the catalog meanwhile"
+        )));
+    }
     Ok(())
 }
 
@@ -750,13 +761,14 @@ fn record_conversion(
 ) -> Result<()> {
     let new_key = new_path.display().to_string();
     if new_key == prepared.path_key {
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE locations SET name=?1, git_common_dir=?2,
              branch=NULL, is_dirty=NULL, ahead=NULL, behind=NULL,
              git_refreshed_at=NULL, git_state_error=NULL, convert_block_reason=NULL
              WHERE path=?3",
             params![new_name, new_git_common_dir, prepared.path_key],
         )?;
+        ensure_still_cataloged(updated, &prepared.path_key)?;
     } else if let Err(e) = catalog_path_swap(
         conn,
         &prepared.path_key,
@@ -813,8 +825,7 @@ fn finalize_conversion(
     })
 }
 
-/// Change the layout of a cataloged repo. Holds no database lock while git runs, so do not run
-/// it beside a sync: that would take the repo for deleted while it is moved.
+/// Change the layout of a cataloged repo. Listing goes on meanwhile; a sync waits.
 pub fn convert_repo(
     pool: &DbPool,
     config: &Config,
@@ -822,6 +833,7 @@ pub fn convert_repo(
     target: ConvertTarget,
     dry_run: bool,
 ) -> Result<ConvertResult> {
+    let _folders = (!dry_run).then(|| pool.lock_folders());
     match prepare_conversion(pool, config, path, target, dry_run)? {
         PrepareOutcome::DryRun {
             preflight,

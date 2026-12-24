@@ -63,7 +63,7 @@ fn prune_report(e: &CloneEnv) -> PruneReport {
         .remote("acme")
         .expect("source")
         .clone();
-    remote_prune::prune_source(e.ctx.db(), e.api.as_ref(), &source)
+    remote_prune::prune_source(e.ctx.db(), e.api.as_ref(), &source, &|| true)
 }
 
 /// Commit `f.txt` in `repo` and push it, leaving a clean tree that matches origin.

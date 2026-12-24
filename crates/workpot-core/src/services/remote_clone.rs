@@ -7,6 +7,7 @@ use crate::infra::db::DbPool;
 use crate::infra::git::prepare_git_command;
 use crate::infra::remote_provider::RemoteApi;
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
+use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, git_state, local_catalog_sync};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
@@ -214,17 +215,30 @@ fn remove_fresh_clone(target: &Path, target_existed: bool) {
 /// `register_manual` inserts the `locations` row in its own (auto-commit) statement and
 /// `attach_and_persist_location` opens its own transaction, so the two cannot share one. When the
 /// attach fails after we inserted the row, it is deleted again so a retry is not wedged on
-/// `AlreadyRegistered`. A row that pre-existed makes `register_manual` fail before inserting and
-/// is never touched.
+/// `AlreadyRegistered`. A row that pre-existed is never deleted: it is adopted when a sync found
+/// the folder while git was still filling it, and refused when the user has hidden the repo.
 fn register_clone(pool: &DbPool, config: &Config, target: &Path) -> Result<PathBuf> {
     pool.with_write(|conn| {
-        let registered = catalog::register_manual(conn, config, target)?;
+        let (registered, is_new_row) = match catalog::register_manual(conn, config, target) {
+            Err(WorkpotError::AlreadyRegistered(path_key)) => {
+                match catalog::get_repo_by_path(conn, &path_key) {
+                    Ok(existing) => (existing, false),
+                    Err(WorkpotError::NotFound(_)) => {
+                        return Err(WorkpotError::AlreadyRegistered(path_key));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            registered => (registered?, true),
+        };
         let path_key = registered.path.display().to_string();
         if let Err(e) = local_catalog_sync::attach_and_persist_location(conn, &path_key) {
-            if let Err(del) = conn.execute(
-                "DELETE FROM locations WHERE path = ?1",
-                rusqlite::params![path_key],
-            ) {
+            if is_new_row
+                && let Err(del) = conn.execute(
+                    "DELETE FROM locations WHERE path = ?1",
+                    rusqlite::params![path_key],
+                )
+            {
                 log::warn!(
                     "failed to remove orphan catalog row {path_key} after attach failure: {del}"
                 );
@@ -363,20 +377,42 @@ fn pending_auto_clones(
         .collect())
 }
 
+/// Clone `record` unless the user has changed `source` or excluded the repo since the sync began.
+/// Returns whether it is cloned.
+fn auto_clone(
+    pool: &DbPool,
+    current_config: CurrentConfig<'_>,
+    api: &dyn RemoteApi,
+    source: &RemoteSource,
+    record: &RemoteRepoRecord,
+) -> Result<bool> {
+    let config = current_config()?;
+    if config.remote(&source.name) != Some(source)
+        || excluded_by_user(&build_user_exclude_set(&config)?, &record.clone_path)
+    {
+        log::info!(
+            "auto-clone: skipping {}, no longer wanted",
+            record.full_path
+        );
+        return Ok(false);
+    }
+    clone_remote_repo(pool, &config, api, record).map(|_| true)
+}
+
 /// Clone `records` on a bounded thread pool (the global pool if one cannot be built); each
-/// result is `Err("full_path: message")` on failure.
+/// result is as in [`auto_clone`], or `Err("full_path: message")` on failure.
 fn clone_in_parallel(
     pool: &DbPool,
-    config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
+    source: &RemoteSource,
     records: &[RemoteRepoRecord],
-) -> Vec<std::result::Result<(), String>> {
-    let run = |records: &[RemoteRepoRecord]| -> Vec<std::result::Result<(), String>> {
+) -> Vec<std::result::Result<bool, String>> {
+    let run = |records: &[RemoteRepoRecord]| -> Vec<std::result::Result<bool, String>> {
         records
             .par_iter()
             .map(|rec| {
-                clone_remote_repo(pool, config, api, rec)
-                    .map(|_| ())
+                auto_clone(pool, current_config, api, source, rec)
                     .map_err(|e| format!("{}: {e}", rec.full_path))
             })
             .collect()
@@ -397,14 +433,15 @@ fn clone_in_parallel(
 /// `(cloned, errors)` where errors are `"full_path: message"`.
 pub(crate) fn auto_clone_source(
     pool: &DbPool,
-    config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
 ) -> (u32, Vec<String>) {
     if source.clone_policy != ClonePolicy::Auto {
         return (0, Vec::new());
     }
-    let todo = match pending_auto_clones(pool, config, source) {
+    let pending = current_config().and_then(|config| pending_auto_clones(pool, &config, source));
+    let todo = match pending {
         Ok(todo) => todo,
         Err(e) => {
             log::warn!("auto-clone {}: {e}", source.name);
@@ -415,12 +452,12 @@ pub(crate) fn auto_clone_source(
         return (0, Vec::new());
     }
 
-    let results = clone_in_parallel(pool, config, api, &todo);
+    let results = clone_in_parallel(pool, current_config, api, source, &todo);
     let mut cloned = 0u32;
     let mut errors = Vec::new();
     for result in results {
         match result {
-            Ok(()) => cloned += 1,
+            Ok(is_cloned) => cloned += u32::from(is_cloned),
             Err(e) => errors.push(e),
         }
     }

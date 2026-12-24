@@ -182,6 +182,7 @@ fn wrong_params_are_an_error_and_keep_the_connection() {
             "repos.convert",
             json!({"path": "/a", "to": "bare", "dryrun": true}),
         ),
+        ("roots.remove", json!({"path": "/a", "skipprune": true})),
     ] {
         let response = ask(method, params);
         assert_eq!(

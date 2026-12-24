@@ -368,6 +368,7 @@ fn scan_and_merge(
 ) -> Result<(Config, LocalCatalogSyncSummary)> {
     let mut config = current_config()?;
     loop {
+        let _folders = pool.lock_folders();
         let scan = scan_disk(&config)?;
         let plan = pool.with_read(|conn| plan_changes(conn, &config, scan))?;
         // Checked under the write lock: a removal that comes later finds the merged rows and
@@ -1277,10 +1278,10 @@ mod tests {
     fn merge_with_changing_config(before: &Config, after: &Config) -> Vec<String> {
         let dir = tempfile::tempdir().expect("tempdir");
         let pool = crate::infra::store::open_pool(&dir.path().join("workpot.db")).expect("pool");
-        let calls = std::cell::Cell::new(0);
+        let first_call = std::sync::atomic::AtomicBool::new(true);
         let current_config = || {
-            calls.set(calls.get() + 1);
-            Ok(if calls.get() == 1 { before } else { after }.clone())
+            let first = first_call.swap(false, std::sync::atomic::Ordering::Relaxed);
+            Ok(if first { before } else { after }.clone())
         };
 
         let (used, _summary) = scan_and_merge(&pool, &current_config).expect("merge");

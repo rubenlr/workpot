@@ -102,7 +102,7 @@ pub mod method {
     pub const TAGS_REMOVE: &str = "tags.remove";
 
     /// Delete the catalog and start with an empty one. The configuration stays. Waits for running
-    /// requests; requests that arrive meanwhile wait too. Returns
+    /// requests, such as a clone; others go on until then. Returns
     /// [`DatabaseReset`](workpot_core::infra::store::DatabaseReset).
     pub const DB_RESET: &str = "db.reset";
 }
@@ -122,6 +122,8 @@ pub mod error_code {
     pub const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
     /// The service is stopping and does not start this request any more.
     pub const STOPPING: &str = "stopping";
+    /// The client disconnected before its request could begin.
+    pub const CANCELLED: &str = "cancelled";
     /// Nothing that the caller can change, for example a database error.
     pub const INTERNAL: &str = "internal";
 
@@ -192,6 +194,14 @@ impl ErrorBody {
             service_version: None,
             protocol: None,
         }
+    }
+
+    pub(crate) fn stopping() -> Self {
+        Self::new(error_code::STOPPING, "the service is stopping")
+    }
+
+    pub(crate) fn cancelled() -> Self {
+        Self::new(error_code::CANCELLED, "the client disconnected")
     }
 
     fn unsupported_protocol(requested: u64) -> Self {

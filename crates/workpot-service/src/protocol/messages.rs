@@ -75,8 +75,8 @@ pub struct ExcludeParams {
 pub struct RemoveRootParams {
     #[serde(deserialize_with = "absolute_path")]
     pub path: PathBuf,
-    /// Keep the repos under this root in the catalog until the next sync.
-    #[serde(default)]
+    /// Keep the repos under this root in the catalog until the next sync. Required, so that a
+    /// misspelled name does not remove them.
     pub skip_prune: bool,
 }
 

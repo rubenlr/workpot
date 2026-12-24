@@ -1,6 +1,7 @@
 use crate::connection::{Connection, Connections};
 use crate::error::{ServiceError, io_error};
 use crate::lock::ServiceLock;
+use crate::protocol::ErrorBody;
 use crate::shutdown::Shutdown;
 use crate::socket::ServiceSocket;
 use crate::turns::Turns;
@@ -11,13 +12,16 @@ use std::net::Shutdown as Direction;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use workpot_core::AppState;
 
 /// Pause after a failed `accept`, so that running out of file descriptors is not a busy loop.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// Pause between two attempts to get the catalog without any other request.
+const STATE_RETRY: Duration = Duration::from_millis(10);
 
 /// How long connections get to notice that they were cut off, after the shutdown grace.
 const CUT_OFF_WAIT: Duration = Duration::from_secs(1);
@@ -68,15 +72,30 @@ impl Shared {
         self.stopping.load(Ordering::SeqCst)
     }
 
-    /// The catalog, for one request. Take it once, and not before a turn of [`Self::turns`]:
-    /// [`Self::state_mut`] makes later calls wait.
+    /// The catalog, for one request. Not before a turn of [`Self::turns`]: whoever has the turn
+    /// may be waiting for [`Self::state_mut`].
     pub(crate) fn state(&self) -> RwLockReadGuard<'_, AppState> {
         self.state.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The catalog without any other request. Waits for the running ones.
-    pub(crate) fn state_mut(&self) -> RwLockWriteGuard<'_, AppState> {
-        self.state.write().unwrap_or_else(PoisonError::into_inner)
+    /// The catalog without any other request. Waits for the running ones, unless the service
+    /// stops or this is not `wanted` any more.
+    pub(crate) fn state_mut(
+        &self,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<RwLockWriteGuard<'_, AppState>, ErrorBody> {
+        loop {
+            // Not `write`: that makes new readers wait too, and a clone can take minutes.
+            match self.state.try_write() {
+                Ok(state) => return Ok(state),
+                Err(TryLockError::Poisoned(state)) => return Ok(state.into_inner()),
+                Err(TryLockError::WouldBlock) if self.is_stopping() => {
+                    return Err(ErrorBody::stopping());
+                }
+                Err(TryLockError::WouldBlock) if !wanted() => return Err(ErrorBody::cancelled()),
+                Err(TryLockError::WouldBlock) => thread::sleep(STATE_RETRY),
+            }
+        }
     }
 
     /// Keep `requester` connected until the service has stopped, so that it can wait for that.

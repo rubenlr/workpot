@@ -81,9 +81,16 @@ impl Turns {
         }
     }
 
-    /// Run `work` while no sync runs.
-    pub(crate) fn alone(&self, work: impl FnOnce() -> Outcome) -> Outcome {
+    /// Run `work` while no sync runs, unless it is not `wanted` any more when its turn comes.
+    pub(crate) fn alone(
+        &self,
+        wanted: &dyn Fn() -> bool,
+        work: impl FnOnce() -> Outcome,
+    ) -> Outcome {
         let _turn = self.join_or_start(None)?;
+        if !wanted() {
+            return Err(ErrorBody::cancelled());
+        }
         work()
     }
 
@@ -107,10 +114,7 @@ impl Turns {
         let mut queue = self.queue();
         loop {
             if queue.closed {
-                return Err(ErrorBody::new(
-                    error_code::STOPPING,
-                    "the service is stopping",
-                ));
+                return Err(ErrorBody::stopping());
             }
             match &queue.current {
                 None => break,
@@ -251,11 +255,21 @@ mod tests {
             };
             scope.spawn(|| turns.sync(after_a_change, work));
             for _ in 0..2 {
-                scope.spawn(|| turns.alone(work));
+                scope.spawn(|| turns.alone(&|| true, work));
             }
         });
 
         assert_eq!(runs.into_inner(), 6);
+    }
+
+    #[test]
+    fn work_that_nobody_wants_any_more_does_not_start() {
+        let turns = Turns::default();
+
+        let outcome = turns.alone(&|| false, || panic!("must not start"));
+
+        assert_eq!(outcome.expect_err("no result").code, error_code::CANCELLED);
+        assert_eq!(turns.alone(&|| true, || Ok(json!(1))), Ok(json!(1)));
     }
 
     #[test]
@@ -266,14 +280,14 @@ mod tests {
         thread::scope(|scope| {
             let turns = &turns;
             let running = scope.spawn(move || {
-                turns.alone(|| {
+                turns.alone(&|| true, || {
                     started.send(()).expect("started");
                     wait_for_end.recv().expect("end");
                     Ok(Value::Null)
                 })
             });
             wait_for_start.recv().expect("start");
-            let waiting = scope.spawn(|| turns.alone(|| panic!("must not start")));
+            let waiting = scope.spawn(|| turns.alone(&|| true, || panic!("must not start")));
 
             turns.close();
 

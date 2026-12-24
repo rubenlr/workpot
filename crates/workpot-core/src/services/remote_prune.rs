@@ -174,8 +174,14 @@ fn submodule_blocker(canonical: &Path) -> Option<String> {
     }
 }
 
-/// Prune one source (no-op unless `prune_removed`).
-pub fn prune_source(pool: &DbPool, api: &dyn RemoteApi, source: &RemoteSource) -> PruneReport {
+/// Prune one source (no-op unless `prune_removed`). `is_current` tells right before a deletion
+/// whether the user still has `source` configured like this.
+pub fn prune_source(
+    pool: &DbPool,
+    api: &dyn RemoteApi,
+    source: &RemoteSource,
+    is_current: &dyn Fn() -> bool,
+) -> PruneReport {
     let mut report = PruneReport::default();
     if !source.prune_removed {
         return report;
@@ -191,7 +197,7 @@ pub fn prune_source(pool: &DbPool, api: &dyn RemoteApi, source: &RemoteSource) -
         .into_iter()
         .filter(|(r, _)| r.source_id == source.name)
     {
-        match prune_one(pool, api, source, &record, &local) {
+        match prune_one(pool, api, source, &record, &local, is_current) {
             Ok(None) => report.pruned += 1,
             Ok(Some(reason)) => {
                 log::info!("prune {}: keeping {local}: {reason}", source.name);
@@ -213,6 +219,7 @@ fn prune_one(
     source: &RemoteSource,
     record: &RemoteRepoRecord,
     local: &str,
+    is_current: &dyn Fn() -> bool,
 ) -> Result<Option<String>> {
     // Confirm with the host; a transient/API error must never lead to deletion.
     if api.repo_exists(source, &record.full_path)? {
@@ -220,6 +227,7 @@ fn prune_one(
         return Ok(Some("still exists upstream".into()));
     }
 
+    let _folders = pool.lock_folders();
     let local_path = Path::new(local);
     if !local_path.exists() {
         // Already gone from disk; just drop the catalog row.
@@ -228,6 +236,9 @@ fn prune_one(
     }
     if let Some(reason) = deletion_blocker(local_path, &source.resolved_clone_root())? {
         return Ok(Some(reason));
+    }
+    if !is_current() {
+        return Ok(Some("its remote source was changed meanwhile".into()));
     }
     std::fs::remove_dir_all(local_path)?;
     delete_location(pool, local)?;

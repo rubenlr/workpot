@@ -435,6 +435,28 @@ fn preflight_bare_passes_clean_synced() {
 }
 
 #[test]
+fn catalog_path_swap_fails_for_a_repo_that_was_removed_meanwhile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = test_ctx(dir.path());
+    let conn = workpot_core::infra::store::open_connection(ctx.database_path()).expect("conn");
+
+    let err = catalog_path_swap(
+        &conn,
+        "/gone/repo",
+        "/gone/repo.git",
+        "repo",
+        "/gone/repo.git",
+    )
+    .expect_err("nothing to move");
+
+    assert!(
+        err.to_string()
+            .contains("removed from the catalog meanwhile"),
+        "{err}"
+    );
+}
+
+#[test]
 fn catalog_path_swap_preserves_tags() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = test_ctx(dir.path());

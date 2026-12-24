@@ -19,23 +19,34 @@ use workpot_core::{AppState, WorkpotError, resolve_repo_identifier};
 
 type Outcome = Result<Value, ErrorBody>;
 
+/// Tells whether the client still waits for the answer. Asked before work that has waited for its
+/// turn and that a client would not expect to happen after it gave up.
+type Wanted<'a> = &'a dyn Fn() -> bool;
+
 /// Run one method. Stopping the service is up to the connection, after it has answered.
-pub(crate) fn call(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
-    let outcome = dispatch(shared, request);
+pub(crate) fn call(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) -> Outcome {
+    let outcome = dispatch(shared, request, wanted);
     if let Err(error) = &outcome {
         let level = if error.code == error_code::INTERNAL {
             log::Level::Error
         } else {
             log::Level::Warn
         };
-        // Shortened, because both can hold up to a whole request of the client's text.
-        let (method, message) = (&request.method, &error.message);
-        log::log!(level, "{method:.100} failed: {message:.1000}");
+        let method = excerpt(&request.method, 100);
+        log::log!(level, "{method} failed: {}", excerpt(&error.message, 1000));
     }
     outcome
 }
 
-fn dispatch(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
+/// For the log: both the length and the characters can come from the client.
+fn excerpt(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .take(max_chars)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn dispatch(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) -> Outcome {
     match request.method.as_str() {
         method::HELLO => hello(shared),
         method::SHUTDOWN => reply(&Empty {}),
@@ -46,7 +57,7 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
         method::REPOS_LIST_UNCLONED => list_uncloned_repos(shared),
         method::REPOS_ADD => add_repo(shared, &request.params()?),
         method::REPOS_REMOVE => remove_repo(shared, &request.params()?),
-        method::REPOS_CONVERT => convert_repo(shared, &request.params()?),
+        method::REPOS_CONVERT => convert_repo(shared, &request.params()?, wanted),
         method::REPOS_RESOLVE => resolve_repo(shared, &request.params()?),
         method::REPOS_CLONE => clone_repo(shared, &request.params()?),
         method::REPOS_PREPARE_OPEN => prepare_open(shared, &request.params()?),
@@ -65,14 +76,14 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
         method::EXCLUDES_REMOVE => remove_exclude(shared, &request.params()?),
 
         method::ROOTS_LIST => list_roots(shared),
-        method::ROOTS_ADD => add_root(shared, &request.params()?),
+        method::ROOTS_ADD => add_root(shared, &request.params()?, wanted),
         method::ROOTS_REMOVE => remove_root(shared, &request.params()?),
 
         method::TAGS_LIST => list_tags(shared, &request.params()?),
         method::TAGS_ADD => add_tag(shared, &request.params()?),
         method::TAGS_REMOVE => remove_tag(shared, &request.params()?),
 
-        method::DB_RESET => reset_database(shared),
+        method::DB_RESET => reset_database(shared, wanted),
 
         unknown => Err(ErrorBody::new(
             error_code::UNKNOWN_METHOD,
@@ -119,7 +130,7 @@ fn remove_repo(shared: &Shared, params: &PathParams) -> Outcome {
     done(shared.state().remove_repo(&params.path))
 }
 
-fn convert_repo(shared: &Shared, params: &ConvertParams) -> Outcome {
+fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> Outcome {
     let convert = || {
         let state = shared.state();
         let converted = state.convert_repo(&params.path, params.to, params.dry_run);
@@ -128,8 +139,7 @@ fn convert_repo(shared: &Shared, params: &ConvertParams) -> Outcome {
     if params.dry_run {
         convert()
     } else {
-        // Moves the repo, which a sync would take for a deleted one.
-        shared.turns.alone(convert)
+        shared.turns.alone(wanted, convert)
     }
 }
 
@@ -193,11 +203,11 @@ fn list_roots(shared: &Shared) -> Outcome {
     reply(&RootList { roots })
 }
 
-fn add_root(shared: &Shared, params: &PathParams) -> Outcome {
+fn add_root(shared: &Shared, params: &PathParams, wanted: Wanted<'_>) -> Outcome {
     // Scans the new root, which is a sync.
     shared
         .turns
-        .alone(|| done(shared.state().roots_add(&params.path)))
+        .alone(wanted, || done(shared.state().roots_add(&params.path)))
 }
 
 fn remove_root(shared: &Shared, params: &RemoveRootParams) -> Outcome {
@@ -224,11 +234,10 @@ fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
     done(state.remove_tag(&path, &params.tag))
 }
 
-fn reset_database(shared: &Shared) -> Outcome {
-    // The turn first, so that listing stays possible while this waits for a sync.
-    shared
-        .turns
-        .alone(|| reply(&shared.state_mut().reset_database().or_fail()?))
+fn reset_database(shared: &Shared, wanted: Wanted<'_>) -> Outcome {
+    shared.turns.alone(wanted, || {
+        reply(&shared.state_mut(wanted)?.reset_database().or_fail()?)
+    })
 }
 
 fn resolve(state: &AppState, repo: &str) -> Result<String, ErrorBody> {
@@ -243,4 +252,15 @@ fn done(result: Result<(), WorkpotError>) -> Outcome {
 fn reply(value: &impl Serialize) -> Outcome {
     serde_json::to_value(value)
         .map_err(|e| ErrorBody::new(error_code::INTERNAL, format!("cannot send the result: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_of_a_client_stays_on_one_short_line_of_the_log() {
+        assert_eq!(excerpt("a\nb\u{1b}[31mc", 100), "a b [31mc");
+        assert_eq!(excerpt("éé", 1), "é");
+    }
 }
