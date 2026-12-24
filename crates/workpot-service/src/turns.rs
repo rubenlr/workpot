@@ -1,0 +1,286 @@
+//! One sync at a time, whoever asks for it, and nothing else that must not run beside one.
+
+use crate::protocol::{ErrorBody, error_code};
+use serde_json::Value;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use workpot_core::domain::Config;
+
+type Outcome = Result<Value, ErrorBody>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Full,
+    Local,
+    Remote,
+}
+
+/// Two syncs do the same work when both are equal. A sync that started before the user added a
+/// remote source does not cover a request that came after.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SyncRequest {
+    pub scope: Scope,
+    pub config: Config,
+}
+
+/// Work that has its turn.
+struct Run {
+    /// `None` for work that nobody can join.
+    sync: Option<SyncRequest>,
+    /// Still empty at the end of the turn when the work panicked.
+    outcome: OnceLock<Outcome>,
+}
+
+#[derive(Default)]
+struct Queue {
+    current: Option<Arc<Run>>,
+    closed: bool,
+}
+
+/// Hands out turns, one at a time.
+///
+/// Take a turn before any lock of the catalog: whoever has the turn waits for those locks.
+#[derive(Default)]
+pub(crate) struct Turns {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+/// Ends when dropped, also after a panic.
+struct Turn<'a> {
+    turns: &'a Turns,
+    run: Arc<Run>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.turns.queue().current = None;
+        self.turns.changed.notify_all();
+    }
+}
+
+enum Place<'a> {
+    Started(Turn<'a>),
+    /// Somebody else did the same work, which has ended.
+    Joined(Arc<Run>),
+}
+
+impl Turns {
+    /// Run `sync`, or wait for a running one that does the same and return its outcome.
+    pub(crate) fn sync(&self, request: SyncRequest, sync: impl FnOnce() -> Outcome) -> Outcome {
+        match self.join_or_start(Some(request))? {
+            Place::Started(turn) => {
+                let outcome = sync();
+                turn.run.outcome.get_or_init(|| outcome).clone()
+            }
+            Place::Joined(run) => run.outcome.get().cloned().unwrap_or_else(|| {
+                Err(ErrorBody::new(
+                    error_code::INTERNAL,
+                    "the sync ended unexpectedly; see the log of the service",
+                ))
+            }),
+        }
+    }
+
+    /// Run `work` while no sync runs.
+    pub(crate) fn alone(&self, work: impl FnOnce() -> Outcome) -> Outcome {
+        let _turn = self.join_or_start(None)?;
+        work()
+    }
+
+    /// Whoever still waits for a turn gets an error instead. Running work goes on.
+    pub(crate) fn close(&self) {
+        self.queue().closed = true;
+        self.changed.notify_all();
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        self.changed
+            .wait(queue)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn join_or_start(&self, sync: Option<SyncRequest>) -> Result<Place<'_>, ErrorBody> {
+        let mut queue = self.queue();
+        loop {
+            if queue.closed {
+                return Err(ErrorBody::new(
+                    error_code::STOPPING,
+                    "the service is stopping",
+                ));
+            }
+            match &queue.current {
+                None => break,
+                Some(run) if sync.is_some() && run.sync == sync => {
+                    let run = Arc::clone(run);
+                    self.wait_for_end(queue, &run);
+                    return Ok(Place::Joined(run));
+                }
+                Some(_) => queue = self.wait(queue),
+            }
+        }
+        let run = Arc::new(Run {
+            sync,
+            outcome: OnceLock::new(),
+        });
+        queue.current = Some(Arc::clone(&run));
+        Ok(Place::Started(Turn { turns: self, run }))
+    }
+
+    fn wait_for_end(&self, mut queue: MutexGuard<'_, Queue>, run: &Arc<Run>) {
+        // Another turn may have begun by the time this thread wakes up.
+        while queue
+            .current
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, run))
+        {
+            queue = self.wait(queue);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    const HANG: Duration = Duration::from_secs(20);
+
+    fn request(scope: Scope) -> SyncRequest {
+        SyncRequest {
+            scope,
+            config: Config::default(),
+        }
+    }
+
+    /// A joiner holds the run beside the queue and the turn itself.
+    fn wait_for_joiners(turns: &Turns, joiners: usize) {
+        let deadline = Instant::now() + HANG;
+        let holders = || turns.queue().current.as_ref().map_or(0, Arc::strong_count);
+        while holders() < 2 + joiners {
+            assert!(Instant::now() < deadline, "nobody joined");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Start a sync that joiners wait for, and end it with `work`.
+    fn joined_outcomes(turns: &Turns, work: impl FnOnce() -> Outcome + Send) -> Vec<Outcome> {
+        const JOINERS: usize = 3;
+        let (started, wait_for_start) = mpsc::channel();
+        thread::scope(|scope| {
+            let runner = scope.spawn(move || {
+                turns.sync(request(Scope::Full), || {
+                    started.send(()).expect("started");
+                    wait_for_joiners(turns, JOINERS);
+                    work()
+                })
+            });
+            wait_for_start.recv().expect("the sync starts");
+            let joiners: Vec<_> = (0..JOINERS)
+                .map(|_| {
+                    scope
+                        .spawn(|| turns.sync(request(Scope::Full), || panic!("must join, not run")))
+                })
+                .collect();
+            let mut outcomes: Vec<Outcome> = joiners
+                .into_iter()
+                .map(|joiner| joiner.join().expect("joiner"))
+                .collect();
+            outcomes.extend(runner.join().ok());
+            outcomes
+        })
+    }
+
+    #[test]
+    fn joiners_get_the_outcome_of_the_running_sync() {
+        let turns = Turns::default();
+        let failure = ErrorBody::new(error_code::SYNC_CAP_EXCEEDED, "too many");
+
+        let summaries = joined_outcomes(&turns, || Ok(json!({"added": 1})));
+        assert_eq!(summaries, vec![Ok(json!({"added": 1})); 4]);
+
+        let failures = joined_outcomes(&turns, || Err(failure.clone()));
+        assert_eq!(failures, vec![Err(failure); 4]);
+    }
+
+    #[test]
+    fn joiners_of_a_sync_that_panics_get_an_error_and_the_next_one_runs() {
+        let turns = Turns::default();
+
+        let outcomes = joined_outcomes(&turns, || panic!("on purpose"));
+
+        assert_eq!(outcomes.len(), 3, "the runner itself has no outcome");
+        for outcome in outcomes {
+            assert_eq!(outcome.expect_err("no result").code, error_code::INTERNAL);
+        }
+        let next = turns.sync(request(Scope::Full), || Ok(json!(2)));
+        assert_eq!(next, Ok(json!(2)));
+    }
+
+    #[test]
+    fn other_work_never_overlaps_and_is_never_joined() {
+        let turns = &Turns::default();
+        let running = AtomicU32::new(0);
+        let runs = AtomicU32::new(0);
+        let work = &|| {
+            assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0, "overlap");
+            thread::sleep(Duration::from_millis(5));
+            running.fetch_sub(1, Ordering::SeqCst);
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok(Value::Null)
+        };
+        let changed_config = Config {
+            excludes: vec!["**/new/**".to_string()],
+            ..Config::default()
+        };
+
+        thread::scope(|scope| {
+            for sync_scope in [Scope::Full, Scope::Local, Scope::Remote] {
+                scope.spawn(move || turns.sync(request(sync_scope), work));
+            }
+            let after_a_change = SyncRequest {
+                scope: Scope::Full,
+                config: changed_config,
+            };
+            scope.spawn(|| turns.sync(after_a_change, work));
+            for _ in 0..2 {
+                scope.spawn(|| turns.alone(work));
+            }
+        });
+
+        assert_eq!(runs.into_inner(), 6);
+    }
+
+    #[test]
+    fn closing_refuses_whoever_waits_and_lets_the_running_work_end() {
+        let turns = Turns::default();
+        let (started, wait_for_start) = mpsc::channel();
+        let (end, wait_for_end) = mpsc::channel();
+        thread::scope(|scope| {
+            let turns = &turns;
+            let running = scope.spawn(move || {
+                turns.alone(|| {
+                    started.send(()).expect("started");
+                    wait_for_end.recv().expect("end");
+                    Ok(Value::Null)
+                })
+            });
+            wait_for_start.recv().expect("start");
+            let waiting = scope.spawn(|| turns.alone(|| panic!("must not start")));
+
+            turns.close();
+
+            let refused = waiting.join().expect("waiting").expect_err("refused");
+            assert_eq!(refused.code, error_code::STOPPING);
+            end.send(()).expect("still running");
+            assert_eq!(running.join().expect("running"), Ok(Value::Null));
+        });
+    }
+}

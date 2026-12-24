@@ -1,0 +1,190 @@
+//! One call per method of the service. Paths must be absolute.
+
+use super::{Client, ClientError};
+use crate::protocol::{
+    ConvertParams, Empty, ExcludeList, ExcludeParams, PathParams, Paths, RemoteNameParams,
+    RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList,
+    SetRemoteParams, TagList, TagParams, UnclonedRepoList, method,
+};
+use std::path::{Path, PathBuf};
+use workpot_core::RepoRecord;
+use workpot_core::domain::Config;
+use workpot_core::domain::config::RemoteSource;
+use workpot_core::infra::store::DatabaseReset;
+use workpot_core::services::launch::OpenTarget;
+use workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary;
+use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
+use workpot_core::services::remote_catalog_sync::RemoteSyncSummary;
+use workpot_core::services::remote_clone::CloneOutcome;
+use workpot_core::services::remotes::RemotePatch;
+use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
+use workpot_core::services::sync::FullSyncSummary;
+
+type Result<T> = std::result::Result<T, ClientError>;
+
+fn path_params(path: &Path) -> PathParams {
+    PathParams {
+        path: path.to_path_buf(),
+    }
+}
+
+fn repo_params(repo: &str) -> RepoParams {
+    RepoParams {
+        repo: repo.to_string(),
+    }
+}
+
+fn tag_params(repo: &str, tag: &str) -> TagParams {
+    TagParams {
+        repo: repo.to_string(),
+        tag: tag.to_string(),
+    }
+}
+
+impl Client {
+    pub fn paths(&mut self) -> Result<Paths> {
+        self.request(method::PATHS, &Empty {})
+    }
+
+    pub fn config(&mut self) -> Result<Config> {
+        self.request(method::CONFIG_GET, &Empty {})
+    }
+
+    pub fn list_repos(&mut self) -> Result<Vec<RepoRecord>> {
+        let list: RepoList = self.request(method::REPOS_LIST, &Empty {})?;
+        Ok(list.repos)
+    }
+
+    pub fn list_uncloned_repos(&mut self) -> Result<Vec<RemoteRepoRecord>> {
+        let list: UnclonedRepoList = self.request(method::REPOS_LIST_UNCLONED, &Empty {})?;
+        Ok(list.repos)
+    }
+
+    pub fn add_repo(&mut self, path: &Path) -> Result<RepoRecord> {
+        self.request(method::REPOS_ADD, &path_params(path))
+    }
+
+    pub fn remove_repo(&mut self, path: &Path) -> Result<()> {
+        self.run(method::REPOS_REMOVE, &path_params(path))
+    }
+
+    pub fn convert_repo(
+        &mut self,
+        path: &Path,
+        to: ConvertTarget,
+        dry_run: bool,
+    ) -> Result<ConvertResult> {
+        let params = ConvertParams {
+            path: path.to_path_buf(),
+            to,
+            dry_run,
+        };
+        self.request(method::REPOS_CONVERT, &params)
+    }
+
+    /// Catalog path of `repo`, or the planned clone path when it is not cloned.
+    pub fn resolve_repo(&mut self, repo: &str) -> Result<String> {
+        let resolved: ResolvedRepo = self.request(method::REPOS_RESOLVE, &repo_params(repo))?;
+        Ok(resolved.path)
+    }
+
+    pub fn clone_repo(&mut self, repo: &str) -> Result<CloneOutcome> {
+        self.request(method::REPOS_CLONE, &repo_params(repo))
+    }
+
+    /// Start the editor with the result, then call [`Self::mark_opened`].
+    pub fn prepare_open(&mut self, repo: &str) -> Result<OpenTarget> {
+        self.request(method::REPOS_PREPARE_OPEN, &repo_params(repo))
+    }
+
+    /// `path` is [`OpenTarget::path`].
+    pub fn mark_opened(&mut self, path: &Path) -> Result<()> {
+        self.run(method::REPOS_MARK_OPENED, &path_params(path))
+    }
+
+    pub fn sync_full(&mut self) -> Result<FullSyncSummary> {
+        self.request(method::SYNC_FULL, &Empty {})
+    }
+
+    pub fn sync_local(&mut self) -> Result<LocalCatalogSyncSummary> {
+        self.request(method::SYNC_LOCAL, &Empty {})
+    }
+
+    pub fn sync_remote(&mut self) -> Result<RemoteSyncSummary> {
+        self.request(method::SYNC_REMOTE, &Empty {})
+    }
+
+    pub fn list_remotes(&mut self) -> Result<Vec<RemoteSourceStatus>> {
+        let list: RemoteSourceList = self.request(method::REMOTES_LIST, &Empty {})?;
+        Ok(list.remotes)
+    }
+
+    pub fn add_remote(&mut self, source: &RemoteSource) -> Result<()> {
+        self.run(method::REMOTES_ADD, source)
+    }
+
+    pub fn set_remote(&mut self, name: &str, changes: RemotePatch) -> Result<()> {
+        let params = SetRemoteParams {
+            name: name.to_string(),
+            changes,
+        };
+        self.run(method::REMOTES_SET, &params)
+    }
+
+    pub fn remove_remote(&mut self, name: &str) -> Result<()> {
+        let params = RemoteNameParams {
+            name: name.to_string(),
+        };
+        self.run(method::REMOTES_REMOVE, &params)
+    }
+
+    pub fn list_excludes(&mut self) -> Result<Vec<String>> {
+        let list: ExcludeList = self.request(method::EXCLUDES_LIST, &Empty {})?;
+        Ok(list.excludes)
+    }
+
+    pub fn remove_exclude(&mut self, glob: &str) -> Result<()> {
+        let params = ExcludeParams {
+            glob: glob.to_string(),
+        };
+        self.run(method::EXCLUDES_REMOVE, &params)
+    }
+
+    pub fn list_roots(&mut self) -> Result<Vec<PathBuf>> {
+        let list: RootList = self.request(method::ROOTS_LIST, &Empty {})?;
+        Ok(list.roots)
+    }
+
+    pub fn add_root(&mut self, path: &Path) -> Result<()> {
+        self.run(method::ROOTS_ADD, &path_params(path))
+    }
+
+    pub fn remove_root(&mut self, path: &Path, skip_prune: bool) -> Result<()> {
+        let params = RemoveRootParams {
+            path: path.to_path_buf(),
+            skip_prune,
+        };
+        self.run(method::ROOTS_REMOVE, &params)
+    }
+
+    pub fn list_tags(&mut self, repo: &str) -> Result<Vec<String>> {
+        let list: TagList = self.request(method::TAGS_LIST, &repo_params(repo))?;
+        Ok(list.tags)
+    }
+
+    pub fn add_tag(&mut self, repo: &str, tag: &str) -> Result<()> {
+        self.run(method::TAGS_ADD, &tag_params(repo, tag))
+    }
+
+    pub fn remove_tag(&mut self, repo: &str, tag: &str) -> Result<()> {
+        self.run(method::TAGS_REMOVE, &tag_params(repo, tag))
+    }
+
+    pub fn reset_database(&mut self) -> Result<DatabaseReset> {
+        self.request(method::DB_RESET, &Empty {})
+    }
+
+    fn run(&mut self, method: &str, params: &impl serde::Serialize) -> Result<()> {
+        self.request(method, params).map(|_: Empty| ())
+    }
+}

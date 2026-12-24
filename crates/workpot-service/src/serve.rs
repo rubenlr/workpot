@@ -1,5 +1,5 @@
 use crate::client::{Client, ClientError};
-use crate::error::ServiceError;
+use crate::error::{ServiceError, io_error};
 use crate::lock::ServiceLock;
 use crate::server::{Server, unix_now};
 use crate::shutdown::Shutdown;
@@ -45,6 +45,10 @@ pub fn serve(when_locked: WhenLocked) -> Result<(), ServiceError> {
     // Not before the lock: a waiting service has nothing to clean up, so signals just end it.
     let shutdown = Arc::new(Shutdown::new()?);
     shutdown.trigger_on_signals()?;
+
+    // The directory that the service was started from is none of its business: it must not keep
+    // it in use, and relative names in requests must not find something there.
+    std::env::set_current_dir("/").map_err(io_error("could not leave the working directory"))?;
 
     // Listen last, so that an answer means that the catalog is open.
     let state = AppState::open()?;

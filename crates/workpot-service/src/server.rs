@@ -3,6 +3,7 @@ use crate::error::{ServiceError, io_error};
 use crate::lock::ServiceLock;
 use crate::shutdown::Shutdown;
 use crate::socket::ServiceSocket;
+use crate::turns::Turns;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use std::io::ErrorKind;
@@ -10,7 +11,7 @@ use std::net::Shutdown as Direction;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use workpot_core::AppState;
@@ -55,8 +56,9 @@ pub(crate) struct Shared {
     pub(crate) started_at: i64,
     shutdown: Arc<Shutdown>,
     pub(crate) connections: Connections,
+    pub(crate) turns: Turns,
     stopping: AtomicBool,
-    pub(crate) state: AppState,
+    state: RwLock<AppState>,
     _lock: ServiceLock,
     shutdown_requesters: Mutex<Vec<Arc<UnixStream>>>,
 }
@@ -64,6 +66,17 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// The catalog, for one request. Take it once, and not before a turn of [`Self::turns`]:
+    /// [`Self::state_mut`] makes later calls wait.
+    pub(crate) fn state(&self) -> RwLockReadGuard<'_, AppState> {
+        self.state.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The catalog without any other request. Waits for the running ones.
+    pub(crate) fn state_mut(&self) -> RwLockWriteGuard<'_, AppState> {
+        self.state.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keep `requester` connected until the service has stopped, so that it can wait for that.
@@ -97,8 +110,9 @@ impl Server {
                 started_at: unix_now(),
                 shutdown,
                 connections: Connections::default(),
+                turns: Turns::default(),
                 stopping: AtomicBool::new(false),
-                state,
+                state: RwLock::new(state),
                 _lock: lock,
                 shutdown_requesters: Mutex::default(),
             },
@@ -188,6 +202,7 @@ fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>) {
     shared.stopping.store(true, Ordering::SeqCst);
     let connections = &shared.connections;
 
+    shared.turns.close();
     connections.shut_down_all(Direction::Read);
     if !connections.wait_until_closed(shared.limits.shutdown_grace) {
         log::warn!("disconnecting clients that did not finish in time");

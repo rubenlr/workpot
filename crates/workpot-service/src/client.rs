@@ -1,18 +1,20 @@
+mod calls;
+
 use crate::error::SocketPathTooLong;
 use crate::peer;
 use crate::protocol::{
-    ErrorBody, Hello, Outcome, PROTOCOL_VERSION, RepoList, Request, Response, error_code, method,
+    Empty, ErrorBody, Hello, Outcome, PROTOCOL_VERSION, Request, Response, error_code, method,
 };
 use crate::socket::check_path;
 use crate::wire::{LineError, LineReader, write_all};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::{self, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use workpot_core::RepoRecord;
 
 /// A healthy service answers `hello` and `shutdown` at once.
 const QUICK_REPLY: Duration = Duration::from_secs(5);
@@ -82,12 +84,12 @@ impl Client {
     }
 
     pub fn hello(&mut self) -> Result<Hello, ClientError> {
-        self.call(method::HELLO, PROTOCOL_VERSION, Some(QUICK_REPLY))
-    }
-
-    pub fn list_repos(&mut self) -> Result<Vec<RepoRecord>, ClientError> {
-        let list: RepoList = self.call(method::REPOS_LIST, PROTOCOL_VERSION, None)?;
-        Ok(list.repos)
+        self.call(
+            method::HELLO,
+            &Empty {},
+            PROTOCOL_VERSION,
+            Some(QUICK_REPLY),
+        )
     }
 
     /// Stop the service and wait until it has released its database.
@@ -106,8 +108,17 @@ impl Client {
     }
 
     fn request_shutdown(&mut self, protocol: u32) -> Result<(), ClientError> {
-        self.call::<Value>(method::SHUTDOWN, protocol, Some(QUICK_REPLY))
-            .map(|_| ())
+        self.call(method::SHUTDOWN, &Empty {}, protocol, Some(QUICK_REPLY))
+            .map(|_: Value| ())
+    }
+
+    /// Without a time limit: a sync, a clone or waiting for one can take minutes.
+    fn request<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: &impl Serialize,
+    ) -> Result<T, ClientError> {
+        self.call(method, params, PROTOCOL_VERSION, None)
     }
 
     /// The service closes the connection that asked for the shutdown last of all.
@@ -127,6 +138,7 @@ impl Client {
     fn call<T: DeserializeOwned>(
         &mut self,
         method: &str,
+        params: &impl Serialize,
         protocol: u32,
         timeout: Option<Duration>,
     ) -> Result<T, ClientError> {
@@ -135,8 +147,8 @@ impl Client {
         self.send(&Request {
             protocol,
             id,
-            method: method.to_string(),
-            params: json!({}),
+            method,
+            params,
         })?;
         let result = self.receive(id, timeout)?;
         serde_json::from_value(result).map_err(invalid_response)
@@ -160,7 +172,7 @@ impl Client {
         }
     }
 
-    fn send(&self, request: &Request) -> Result<(), ClientError> {
+    fn send(&self, request: &Request<impl Serialize>) -> Result<(), ClientError> {
         let mut line = serde_json::to_vec(request).map_err(io::Error::from)?;
         line.push(b'\n');
         match write_all(&self.stream, &line, WRITE_STALL_TIMEOUT) {
@@ -219,7 +231,7 @@ mod tests {
     fn a_service_that_hangs_is_a_timeout() {
         let (mut client, _service) = pair();
         let timeout = Some(Duration::from_millis(50));
-        let result = client.call::<Value>(method::HELLO, PROTOCOL_VERSION, timeout);
+        let result = client.call::<Value>(method::HELLO, &Empty {}, PROTOCOL_VERSION, timeout);
         assert!(matches!(result, Err(ClientError::TimedOut)), "{result:?}");
     }
 

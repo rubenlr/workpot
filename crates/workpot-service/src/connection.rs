@@ -1,6 +1,7 @@
 use crate::methods;
 use crate::protocol::{
-    ErrorBody, MAX_REQUEST_BYTES, Outcome, Request, Response, error_code, method, parse_request,
+    ErrorBody, IncomingRequest, MAX_REQUEST_BYTES, Outcome, Response, error_code, method,
+    parse_request,
 };
 use crate::server::Shared;
 use crate::wire::{LineError, LineReader, write_all};
@@ -148,8 +149,8 @@ impl Connection {
         sent
     }
 
-    fn run(&self, request: &Request) -> Next {
-        let outcome = match methods::call(&self.shared, &request.method) {
+    fn run(&self, request: &IncomingRequest<'_>) -> Next {
+        let outcome = match methods::call(&self.shared, request) {
             Ok(result) => Outcome::Result(result),
             Err(error) => Outcome::Error(error),
         };

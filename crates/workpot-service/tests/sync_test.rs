@@ -1,0 +1,349 @@
+#![allow(clippy::disallowed_methods)]
+
+//! What happens while a sync runs.
+
+mod common;
+#[path = "../../workpot-core/tests/common/mod.rs"]
+mod core_common;
+
+use common::{HANG, Service, Workspace, git_repo};
+use core_common::{FakeRemoteApi, gitlab_source};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Once};
+use std::thread;
+use std::time::{Duration, Instant};
+use workpot_core::services::repo_convert::ConvertTarget;
+use workpot_service::protocol::error_code;
+use workpot_service::{Client, ClientError, Limits};
+
+/// Long enough to see that something waits. A wrong answer here cannot fail a correct service.
+const A_WHILE: Duration = Duration::from_millis(100);
+
+/// Every sync takes at least twice this, which leaves time to join it.
+fn slow_down_syncs() {
+    static ONCE: Once = Once::new();
+    // SAFETY: every test calls this first, so nothing else runs in this process yet.
+    ONCE.call_once(|| unsafe {
+        std::env::set_var("WORKPOT_TEST_LOCAL_CATALOG_SYNC_DELAY_MS", "300");
+    });
+}
+
+/// A watch root with the repo `sample`. The fetch of a sync waits until [`Self::release`].
+struct Scene {
+    /// `None` once stopped, which `Drop` does after it has opened the gate.
+    service: Option<Service>,
+    workspace: Workspace,
+    api: Arc<FakeRemoteApi>,
+}
+
+impl Scene {
+    fn new() -> Self {
+        slow_down_syncs();
+        let workspace = Workspace::new();
+        git_repo(&workspace.path("code/sample"));
+        let script = workspace.path("fetch.sh");
+        fs::write(
+            &script,
+            "touch \"$1/fetching\"\nwhile [ ! -e \"$1/open\" ]; do sleep 0.02; done\n",
+        )
+        .expect("script");
+        fs::write(
+            workspace.path("config.toml"),
+            format!(
+                "watch_roots = [\"{}\"]\nexcludes = [\"**/old/**\"]\n\
+                 fetch = \"/bin/sh {} {} {{path}}\"\n",
+                workspace.path("code").display(),
+                script.display(),
+                workspace.directory.path().display(),
+            ),
+        )
+        .expect("config");
+        let api = Arc::new(FakeRemoteApi::new(vec![Ok(Vec::new())]));
+        let state = workspace.open_state().with_remote_api(api.clone());
+        let service = Some(workspace.serve(state, Limits::default()));
+        Self {
+            service,
+            workspace,
+            api,
+        }
+    }
+
+    fn client(&self) -> Client {
+        self.service.as_ref().expect("running").client()
+    }
+
+    fn root(&self) -> PathBuf {
+        self.workspace.path("code")
+    }
+
+    /// Call the service on a thread and a connection of its own.
+    fn start<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&mut Client) -> Result<T, ClientError> + Send + 'static,
+    ) -> Call<T> {
+        let mut client = self.client();
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            if done.send(call(&mut client)).is_err() {
+                eprintln!("the test ended before this call");
+            }
+        });
+        Call(result)
+    }
+
+    /// Start `sync` and wait until it is busy with a fetch.
+    fn start_held_sync<T: Send + 'static>(
+        &self,
+        sync: impl FnOnce(&mut Client) -> Result<T, ClientError> + Send + 'static,
+    ) -> Call<T> {
+        let call = self.start(sync);
+        let deadline = Instant::now() + HANG;
+        while !self.workspace.path("fetching").exists() {
+            assert!(Instant::now() < deadline, "the sync does not fetch");
+            thread::sleep(Duration::from_millis(5));
+        }
+        call
+    }
+
+    /// Let the held sync and all later ones pass.
+    fn release(&self) {
+        fs::write(self.workspace.path("open"), "").expect("open the gate");
+    }
+
+    /// Finished local syncs, from the catalog itself.
+    fn sync_runs(&self) -> i64 {
+        self.workspace
+            .open_state()
+            .db()
+            .with_read(|conn| {
+                Ok(
+                    conn.query_row("SELECT COUNT(*) FROM local_catalog_sync_runs", [], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .expect("runs")
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.release();
+        drop(self.service.take());
+    }
+}
+
+struct Call<T>(Receiver<Result<T, ClientError>>);
+
+impl<T: std::fmt::Debug> Call<T> {
+    fn outcome(self) -> Result<T, ClientError> {
+        self.0.recv_timeout(HANG).expect("no answer: deadlock?")
+    }
+
+    fn finish(self) -> T {
+        self.outcome().expect("success")
+    }
+
+    fn assert_waits(&self) {
+        match self.0.recv_timeout(A_WHILE) {
+            Err(RecvTimeoutError::Timeout) => {}
+            other => panic!("did not wait: {other:?}"),
+        }
+    }
+}
+
+fn repo_names(client: &mut Client) -> Vec<String> {
+    let name = |path: &Path| path.file_name().expect("name").display().to_string();
+    let repos = client.list_repos().expect("list");
+    repos.iter().map(|repo| name(&repo.path)).collect()
+}
+
+#[test]
+fn full_syncs_at_the_same_time_are_one_run_with_one_summary() {
+    let scene = Scene::new();
+    let source = gitlab_source("acme", "acme/platform", &scene.workspace.path("clones"));
+    scene.client().add_remote(&source).expect("add");
+
+    let first = scene.start_held_sync(Client::sync_full);
+    let second = scene.start(Client::sync_full);
+    second.assert_waits();
+    scene.release();
+
+    let (first, second) = (first.finish(), second.finish());
+    assert_eq!(first, second);
+    assert_eq!((first.local.added, first.remote.sources), (1, 1));
+    assert_eq!(scene.api.calls(), 1);
+    assert_eq!(scene.sync_runs(), 1);
+}
+
+#[test]
+fn listing_and_a_config_write_finish_while_a_sync_runs() {
+    let scene = Scene::new();
+    let sync = scene.start_held_sync(Client::sync_full);
+
+    let names = scene.start(|client| {
+        client.remove_exclude("**/old/**")?;
+        Ok(repo_names(client))
+    });
+    assert_eq!(names.finish(), ["sample"]);
+    sync.assert_waits();
+    scene.release();
+    sync.finish();
+
+    let nothing: [&str; 0] = [];
+    assert_eq!(scene.client().list_excludes().expect("excludes"), nothing);
+    let reopened = scene.workspace.open_state();
+    assert_eq!(reopened.excludes_list().expect("excludes"), nothing);
+}
+
+#[test]
+fn sync_of_another_scope_waits_and_then_runs() {
+    let scene = Scene::new();
+    let full = scene.start_held_sync(Client::sync_full);
+    let local = scene.start(Client::sync_local);
+    local.assert_waits();
+
+    scene.release();
+
+    assert_eq!(full.finish().local.added, 1);
+    assert_eq!(local.finish().added, 0, "a run of its own");
+    assert_eq!(scene.sync_runs(), 2);
+}
+
+#[test]
+fn sync_after_a_config_change_covers_the_change() {
+    let scene = Scene::new();
+    let before = scene.start_held_sync(Client::sync_full);
+    let source = gitlab_source("acme", "acme/platform", &scene.workspace.path("clones"));
+    scene.start(move |c| c.add_remote(&source)).finish();
+    let after = scene.start(Client::sync_full);
+    after.assert_waits();
+
+    scene.release();
+
+    assert_eq!(before.finish().remote.sources, 0);
+    assert_eq!(after.finish().remote.sources, 1);
+}
+
+#[test]
+fn root_removed_during_a_sync_stays_removed() {
+    let scene = Scene::new();
+    let sync = scene.start_held_sync(Client::sync_full);
+
+    let root = scene.root();
+    scene.start(move |c| c.remove_root(&root, false)).finish();
+    scene.release();
+    sync.finish();
+
+    assert_eq!(repo_names(&mut scene.client()), [""; 0]);
+    let reopened = scene.workspace.open_state();
+    assert!(reopened.roots_list().expect("roots").is_empty());
+}
+
+#[test]
+fn work_that_must_not_run_beside_a_sync_waits_for_it() {
+    let scene = Scene::new();
+    fs::create_dir(scene.workspace.path("more")).expect("mkdir");
+    let sync = scene.start_held_sync(Client::sync_local);
+
+    let more = scene.workspace.path("more");
+    let add_root = scene.start(move |c| c.add_root(&more));
+    let sample = scene.root().join("sample");
+    let convert = scene.start(move |c| c.convert_repo(&sample, ConvertTarget::Bare, false));
+    add_root.assert_waits();
+    convert.assert_waits();
+    scene.release();
+
+    sync.finish();
+    add_root.finish();
+    // Refused, because the repo has no remote; only the order matters here.
+    match convert.outcome() {
+        Err(ClientError::Service(e)) => assert_eq!(e.code, error_code::CONVERSION_PREFLIGHT),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn db_reset_waits_for_a_sync_and_listing_goes_on_meanwhile() {
+    let scene = Scene::new();
+    let sync = scene.start_held_sync(Client::sync_full);
+
+    let reset = scene.start(Client::reset_database);
+    reset.assert_waits();
+    let names = scene.start(|client| Ok(repo_names(client)));
+    assert_eq!(names.finish(), ["sample"]);
+    scene.release();
+
+    assert_eq!(sync.finish().local.added, 1);
+    reset.finish();
+    assert_eq!(repo_names(&mut scene.client()), [""; 0]);
+    assert_eq!(scene.sync_runs(), 0, "a new catalog");
+}
+
+#[test]
+fn stopping_refuses_a_waiting_sync_and_finishes_the_running_one() {
+    let scene = Scene::new();
+    let running = scene.start_held_sync(Client::sync_full);
+    let waiting = scene.start(Client::sync_local);
+    waiting.assert_waits();
+
+    let stop = json!({"protocol": 1, "id": 1, "method": "service.shutdown"});
+    let mut raw = scene.service.as_ref().expect("running").raw();
+    assert_eq!(raw.ask(&stop.to_string())["result"], json!({}));
+
+    match waiting.outcome() {
+        Err(ClientError::Service(e)) => assert_eq!(e.code, error_code::STOPPING),
+        other => panic!("{other:?}"),
+    }
+    scene.release();
+    assert_eq!(running.finish().local.added, 1);
+}
+
+/// The locks and turns in every order that requests can produce.
+#[test]
+fn everything_at_once_neither_deadlocks_nor_loses_a_config_write() {
+    const ROUNDS: usize = 4;
+    let scene = Scene::new();
+    scene.release();
+    let clones = scene.workspace.path("clones");
+    let extra = scene.workspace.path("extra");
+    fs::create_dir(&extra).expect("mkdir");
+
+    let sources: Vec<Call<()>> = (0..ROUNDS)
+        .map(|i| {
+            let name = format!("source-{i}");
+            let source = gitlab_source(&name, "acme/platform", &clones.join(&name));
+            scene.start(move |c| c.add_remote(&source))
+        })
+        .collect();
+    let mut others: Vec<Call<()>> = Vec::new();
+    for _ in 0..ROUNDS {
+        others.push(scene.start(|c| c.sync_full().map(|_| ())));
+        others.push(scene.start(|c| c.sync_local().map(|_| ())));
+        others.push(scene.start(|c| c.reset_database().map(|_| ())));
+        others.push(scene.start(|c| c.list_repos().map(|_| ())));
+        others.push(scene.start(|c| c.list_remotes().map(|_| ())));
+    }
+    let root = extra.clone();
+    let add_root = scene.start(move |c| c.add_root(&root));
+
+    for call in sources.into_iter().chain(others) {
+        call.finish();
+    }
+    add_root.finish();
+
+    let in_use = scene.client().config().expect("config");
+    let on_disk = scene.workspace.open_state().config_snapshot();
+    for config in [in_use, on_disk.expect("config")] {
+        assert_eq!(config.remotes.len(), ROUNDS);
+        assert!(
+            config
+                .watch_roots
+                .iter()
+                .any(|root| root.ends_with("extra"))
+        );
+    }
+}
