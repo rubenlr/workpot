@@ -1,4 +1,5 @@
 pub mod branch_checkout;
+pub mod branches;
 pub mod catalog;
 pub mod discovery;
 pub mod excludes;

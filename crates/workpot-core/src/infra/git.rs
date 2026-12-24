@@ -442,13 +442,22 @@ fn detect_ahead_behind(
 
     let branch_name = head.shorthand().unwrap_or("");
     let branch = repo.find_branch(branch_name, git2::BranchType::Local)?;
+    branch_ahead_behind(repo, &branch)
+}
 
+/// Return (ahead, behind) counts of a local branch relative to its upstream.
+/// Returns (None, None) if no upstream is configured (D-04).
+pub(crate) fn branch_ahead_behind(
+    repo: &Repository,
+    branch: &git2::Branch<'_>,
+) -> std::result::Result<(Option<i64>, Option<i64>), git2::Error> {
     let upstream = match branch.upstream() {
         Ok(u) => u,
         Err(_) => return Ok((None, None)), // no upstream configured (D-04)
     };
 
-    let local_oid = head
+    let local_oid = branch
+        .get()
         .target()
         .ok_or_else(|| git2::Error::from_str("no local OID"))?;
     let upstream_oid = upstream
