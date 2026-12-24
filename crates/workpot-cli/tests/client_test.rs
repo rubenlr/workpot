@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use workpot_service::Client;
+use workpot_service::{Client, ServiceLock};
 
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -220,6 +220,58 @@ fn failed_start_tells_the_reason_and_the_log() {
     );
     let log = home.data_dir().join("service.log");
     assert!(message.contains(&log.display().to_string()), "{message}");
+}
+
+#[test]
+fn command_that_cannot_wait_for_an_earlier_service_says_what_to_do() {
+    let home = Home::new();
+    fs::create_dir_all(home.data_dir()).expect("mkdir");
+    let stopping = ServiceLock::try_acquire(&home.data_dir().join("workpot.lock")).expect("lock");
+    assert!(stopping.is_some());
+
+    let message = fail_in(&home, home.path(), &["list"]);
+
+    assert!(message.contains("did not start within 5"), "{message}");
+    assert!(message.contains("still stopping, try again"), "{message}");
+    drop(stopping);
+    // The service of the first command has waited and serves the next one.
+    succeed(&home, &["list"]);
+}
+
+#[test]
+fn sync_shows_what_the_service_could_not_do() {
+    let home = Home::new();
+    let root = home.path().join("root");
+    let gone = home.path().join("gone");
+    let repo = root.join("sample");
+    for directory in [&root, &gone] {
+        fs::create_dir(directory).expect("mkdir");
+    }
+    git_init(&repo);
+    let mut git = Command::new("git");
+    workpot_core::infra::git::scrub_git_env(&mut git);
+    git.arg("-C").arg(&repo).args(["remote", "add", "origin"]);
+    let added = git.arg(home.path().join("no-remote")).status();
+    assert!(added.expect("git").success());
+    for directory in ["root", "gone"] {
+        succeed(&home, &["roots", "add", directory]);
+    }
+    fs::remove_dir(&gone).expect("rmdir");
+
+    for args in [&["sync"][..], &["sync", "local"]] {
+        let output = home.output(args);
+
+        assert!(output.status.success(), "{output:?}");
+        let message = stderr(&output);
+        for part in [
+            "warning: skip watch root ",
+            "warning: fetch failed for ",
+            "no-remote",
+        ] {
+            assert!(message.contains(part), "{args:?}: {message}");
+        }
+        assert_eq!(message.matches("warning: ").count(), 2, "{message}");
+    }
 }
 
 /// A service that gives one answer to each connection.

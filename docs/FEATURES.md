@@ -35,6 +35,8 @@ A local service does the work of the CLI and answers its requests on a Unix sock
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
 - The service works with the environment of the command that started it (`PATH`, SSH agent, `RUST_LOG`) and reads `config.toml` when it starts. After you edit that file by hand, run `workpot serve --stop`; the next command starts a service with the new settings. Until then the service keeps its own settings, and writes them over your edit when a command such as `workpot roots add` changes them.
+- The service has no terminal, so `git fetch` cannot ask for a password or the passphrase of a key there. Use an SSH agent or a credential helper. When fetches fail because the SSH agent has changed since the service started, run `workpot serve --stop`.
+- A command that you run with `sudo` and your own home directory starts a service that only root can use and stop: `sudo workpot serve --stop`.
 - Ctrl-C ends the command, not a sync or clone that the service has begun.
 - After an upgrade, a command may find a service that is too old or too new for it. It then says how to restart the service.
 - `workpot serve` runs the service in the foreground, for example under a supervisor.

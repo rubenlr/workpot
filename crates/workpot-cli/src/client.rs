@@ -55,7 +55,8 @@ fn no_answer(autostart: Option<&Autostart>) -> anyhow::Error {
     let seconds = HELLO_TIMEOUT.as_secs();
     match autostart {
         Some(autostart) => autostart.failure(&format!(
-            "the service did not start within {seconds} seconds"
+            "the service did not start within {seconds} seconds; if an earlier one is still stopping, \
+             try again in a moment"
         )),
         None => anyhow!(
             "the service did not answer within {seconds} seconds; end its process and try again"

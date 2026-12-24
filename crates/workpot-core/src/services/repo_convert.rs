@@ -4,6 +4,7 @@ use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git::{self, SyncBlocker};
 use crate::services::catalog::{self, is_bare_repo};
+use crate::services::fetch_repo::command_failure_detail;
 use git2::Repository;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -645,6 +646,26 @@ fn cleanup_partial_bare(bare_git_path: &Path, worktree_path: &Path) {
     }
 }
 
+fn git_failed(what: &str, output: &Output) -> WorkpotError {
+    WorkpotError::ConversionFailed(format!("{what}: {}", command_failure_detail(output)))
+}
+
+/// The user finds the repo under another name now and has to know which.
+fn with_place_of_original(error: WorkpotError, original: &Path) -> WorkpotError {
+    let reason = match error {
+        WorkpotError::ConversionFailed(reason) => reason,
+        other => other.to_string(),
+    };
+    log::warn!(
+        "convert_repo failed, leaving the original at {}: {reason}",
+        original.display()
+    );
+    WorkpotError::ConversionFailed(format!(
+        "{reason}\nthe original repo is now at {}",
+        original.display()
+    ))
+}
+
 fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, String)> {
     let bare_git_path = resolved_path_by_label(&prepared.resolved.paths, "bare_repo")?;
     let worktree_path = resolved_path_by_label(&prepared.resolved.paths, "worktree")?;
@@ -654,7 +675,7 @@ fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, 
         .clone()
         .ok_or_else(|| WorkpotError::ConversionFailed("missing branch for worktree".into()))?;
 
-    let status = git_cmd_clean()
+    let output = git_cmd_clean()
         .args([
             "clone",
             "--bare",
@@ -663,13 +684,13 @@ fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, 
             path_to_utf8(&bare_git_path, "bare")?,
         ])
         .current_dir(&prepared.parent_dir)
-        .status()
+        .output()
         .map_err(WorkpotError::Io)?;
-    if !status.success() {
-        return Err(WorkpotError::ConversionFailed("bare clone failed".into()));
+    if !output.status.success() {
+        return Err(git_failed("bare clone failed", &output));
     }
 
-    let status = git_cmd_clean()
+    let output = git_cmd_clean()
         .args([
             "worktree",
             "add",
@@ -678,16 +699,16 @@ fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, 
             &branch,
         ])
         .current_dir(&bare_git_path)
-        .status()
+        .output()
         .map_err(WorkpotError::Io)?;
-    if !status.success() {
+    if !output.status.success() {
         if let Err(e) = std::fs::remove_dir_all(&bare_git_path) {
             log::warn!(
                 "failed to remove partial bare repo {} after worktree add failure: {e}",
                 bare_git_path.display()
             );
         }
-        return Err(WorkpotError::ConversionFailed("worktree add failed".into()));
+        return Err(git_failed("worktree add failed", &output));
     }
 
     if let Err(e) = git::apply_remotes(&bare_git_path, &prepared.source_remotes) {
@@ -710,7 +731,7 @@ fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, 
 fn clone_local_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, String)> {
     let target_path = prepared.resolved.new_path.clone();
     let default_branch = git::detect_default_branch_for_path(&prepared.temp_path)?;
-    let status = git_cmd_clean()
+    let output = git_cmd_clean()
         .args([
             "clone",
             "-q",
@@ -720,10 +741,10 @@ fn clone_local_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String,
             path_to_utf8(&target_path, "target")?,
         ])
         .current_dir(&prepared.parent_dir)
-        .status()
+        .output()
         .map_err(WorkpotError::Io)?;
-    if !status.success() {
-        return Err(WorkpotError::ConversionFailed("clone failed".into()));
+    if !output.status.success() {
+        return Err(git_failed("clone failed", &output));
     }
 
     if let Err(e) = git::apply_remotes(&target_path, &prepared.source_remotes) {
@@ -799,12 +820,7 @@ fn finalize_conversion(
     pool.with_write(|conn| {
         record_conversion(conn, prepared, &new_path, new_name, new_git_common_dir)
     })
-    .inspect_err(|_| {
-        log::warn!(
-            "convert_repo catalog update failed, leaving temp at {}",
-            prepared.temp_path.display()
-        );
-    })?;
+    .map_err(|e| with_place_of_original(e, &prepared.temp_path))?;
 
     log::info!(
         "convert_repo: {} -> {}",
@@ -849,16 +865,8 @@ pub fn convert_repo(
                 ConvertTarget::Bare => clone_bare_layout(&prepared),
                 ConvertTarget::Local => clone_local_layout(&prepared),
             };
-            let (new_path, new_name, new_git_common_dir) = match clone_result {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!(
-                        "convert_repo clone/health failed, leaving temp at {}",
-                        prepared.temp_path.display()
-                    );
-                    return Err(e);
-                }
-            };
+            let (new_path, new_name, new_git_common_dir) =
+                clone_result.map_err(|e| with_place_of_original(e, &prepared.temp_path))?;
             finalize_conversion(
                 pool,
                 config,

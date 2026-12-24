@@ -38,7 +38,7 @@ pub fn fetch_repo(path: &Path, fetch_cmd: &str) -> Result<(), String> {
     ))
 }
 
-fn command_failure_detail(output: &std::process::Output) -> String {
+pub(crate) fn command_failure_detail(output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !stderr.trim().is_empty() {

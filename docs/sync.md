@@ -21,7 +21,7 @@ workpot sync remote  # remote catalog only (index, auto-clone, prune per source 
 
 Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Concurrent runs in the tray are guarded so overlapping triggers skip.
 
-`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. Warnings from a sync are in `service.log` beside the database.
+`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. The command shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
 
 ## Local catalog sync (`sync-local-catalog`)
 
@@ -130,7 +130,7 @@ After all attaches:
 - Set `fetch = ""` to disable.
 - Non-empty values must include `{path}`.
 - Before each fetch, Workpot verifies every remote has a multi-branch fetch refspec (`+refs/heads/*:refs/remotes/<name>/*`) and rewrites missing or single-branch mappings (typical after bare conversion).
-- Failures are soft: logged and counted toward git errors without aborting the batch.
+- Failures are soft: `workpot sync` shows each as a warning, and the git state is then the one of the last fetch.
 
 ## Full sync (`sync`)
 

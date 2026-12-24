@@ -37,6 +37,12 @@ pub enum ClientError {
     #[error("{0} belongs to another user; set WORKPOT_SOCKET to a path in a private directory")]
     Untrusted(PathBuf),
 
+    /// A command that ran as root with the home directory of the user leaves such a service.
+    #[error(
+        "the workpot service on {0} belongs to another user; if it was started with sudo, stop it with `sudo workpot serve --stop`"
+    )]
+    NotPermitted(PathBuf),
+
     #[error("could not talk to the workpot service")]
     Io(#[from] io::Error),
 
@@ -74,6 +80,7 @@ impl Client {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
                 ClientError::NotRunning(socket.to_path_buf())
             }
+            ErrorKind::PermissionDenied => ClientError::NotPermitted(socket.to_path_buf()),
             ErrorKind::TimedOut => ClientError::TimedOut,
             _ => ClientError::Io(e),
         })?;
@@ -223,7 +230,26 @@ impl From<LineError> for ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    /// Root may connect to any socket, so this fails when it runs the tests.
+    #[test]
+    fn a_socket_that_this_user_may_not_open_is_told_apart() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("s.sock");
+        let _listener = UnixListener::bind(&path).expect("bind");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let refused = Client::connect(&path);
+
+        assert!(
+            matches!(&refused, Err(ClientError::NotPermitted(socket)) if *socket == path),
+            "{refused:?}"
+        );
+    }
 
     /// A client and the other end of its connection.
     fn pair() -> (Client, UnixStream) {

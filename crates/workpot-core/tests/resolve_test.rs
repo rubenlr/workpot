@@ -74,6 +74,20 @@ fn relative_path_wins_over_names_only_when_it_leads_to_a_repo_of_the_catalog() {
     assert_eq!(resolve(&relative, None), None, "whose working directory?");
 }
 
+/// `workpot open` asks twice: with what the user typed and then with the path that it got.
+#[test]
+fn path_that_ends_with_a_space_leads_back_to_its_own_repo() {
+    let env = clone_env(&[]);
+    let plain = git_repo(&env.dir.path().join("repo"));
+    let spaced = git_repo(&env.dir.path().join("repo "));
+    for path in [&plain, &spaced] {
+        env.ctx.register_manual(path).expect("register");
+        let key = path.display().to_string();
+        let resolved = resolve_repo_identifier(&env.ctx, &key, None).expect("repo");
+        assert_eq!(resolved, key);
+    }
+}
+
 #[test]
 fn failures_have_the_messages_that_the_cli_shows() {
     let env = clone_env(&["api"]);

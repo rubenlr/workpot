@@ -36,11 +36,15 @@ pub fn resolve_repo_identifier(
     identifier: &str,
     path: Option<&Path>,
 ) -> Result<String, ResolveError> {
+    let repos = ctx.list_repos().map_err(ResolveError::List)?;
+    // Before trimming: a catalog path that ends with a space must lead back to its repo.
+    if let Some(path_key) = match_repo_path_key(&repos, identifier) {
+        return Ok(path_key);
+    }
     let identifier = identifier.trim();
     if identifier.is_empty() {
         return Err(ResolveError::NotFound("(empty identifier)".to_string()));
     }
-    let repos = ctx.list_repos().map_err(ResolveError::List)?;
 
     if let Some(path_key) = match_repo_path_key(&repos, identifier)
         .or_else(|| match_canonical_path_key(&repos, path.unwrap_or(Path::new(identifier))))

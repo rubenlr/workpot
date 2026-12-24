@@ -135,6 +135,7 @@ fn persist_git_refresh_results_counts_refreshed_errors_and_dirty() {
                 behind: None,
                 error: None,
             },
+            fetch_error: None,
         },
         GitRefreshResult {
             path: path_dirty_key,
@@ -145,6 +146,7 @@ fn persist_git_refresh_results_counts_refreshed_errors_and_dirty() {
                 behind: None,
                 error: None,
             },
+            fetch_error: None,
         },
         GitRefreshResult {
             path: "/tmp/missing-repo".to_string(),
@@ -155,6 +157,7 @@ fn persist_git_refresh_results_counts_refreshed_errors_and_dirty() {
                 behind: None,
                 error: Some("hard fail".to_string()),
             },
+            fetch_error: None,
         },
     ];
 

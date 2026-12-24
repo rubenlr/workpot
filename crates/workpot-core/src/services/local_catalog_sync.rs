@@ -34,6 +34,9 @@ pub struct LocalCatalogSyncSummary {
     pub skipped: u32,
     pub git_refreshed: u32,
     pub git_errors: u32,
+    /// What went wrong without stopping the sync, for the user to read.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -51,6 +54,7 @@ pub struct DiscoveryPlan {
     pre_skipped: u32,
     changelog: Vec<ChangeEntry>,
     pub scan_candidate_count: usize,
+    warnings: Vec<String>,
 }
 
 /// What the watch roots hold on disk.
@@ -63,6 +67,7 @@ struct DiskScan {
     upserts: Vec<(PathBuf, String)>,
     pre_skipped: u32,
     changelog: Vec<ChangeEntry>,
+    warnings: Vec<String>,
 }
 
 /// Phase 1: scan watch roots and plan catalog changes (read connection only).
@@ -74,11 +79,12 @@ pub fn discover_phase(conn: &Connection, config: &Config) -> Result<DiscoveryPla
 fn scan_disk(config: &Config) -> Result<DiskScan> {
     let started_at = git_state::unix_now_secs();
     let exclude_set = discovery::build_exclude_set(config)?;
-    let watch_roots = canonical_watch_roots(config);
+    let mut warnings = Vec::new();
+    let watch_roots = canonical_watch_roots(config, &mut warnings);
 
     let (scan_candidates, seen_paths) = scan_watch_roots(&watch_roots, &exclude_set)?;
     let scan_candidate_count = scan_candidates.len();
-    let (upserts, pre_skipped, changelog) = resolve_scan_candidates(scan_candidates);
+    let (upserts, pre_skipped, changelog) = resolve_scan_candidates(scan_candidates, &mut warnings);
     Ok(DiskScan {
         started_at,
         watch_roots,
@@ -87,6 +93,7 @@ fn scan_disk(config: &Config) -> Result<DiskScan> {
         upserts,
         pre_skipped,
         changelog,
+        warnings,
     })
 }
 
@@ -100,6 +107,7 @@ fn plan_changes(conn: &Connection, config: &Config, scan: DiskScan) -> Result<Di
         upserts,
         pre_skipped,
         changelog,
+        warnings,
     } = scan;
     let configured_roots = &config.watch_roots;
 
@@ -124,6 +132,7 @@ fn plan_changes(conn: &Connection, config: &Config, scan: DiskScan) -> Result<Di
         pre_skipped,
         changelog,
         scan_candidate_count,
+        warnings,
     })
 }
 
@@ -148,13 +157,14 @@ fn scan_watch_roots(
 /// candidates git cannot resolve are skipped and noted in the changelog.
 fn resolve_scan_candidates(
     candidates: Vec<PathBuf>,
+    warnings: &mut Vec<String>,
 ) -> (Vec<(PathBuf, String)>, u32, Vec<ChangeEntry>) {
     let mut upserts: Vec<(PathBuf, String)> = Vec::new();
     let mut pre_skipped = 0u32;
     let mut changelog: Vec<ChangeEntry> = Vec::new();
     for path in candidates {
         let path_key = path.display().to_string();
-        match try_resolve_git_common_dir(&path, &path_key) {
+        match try_resolve_git_common_dir(&path, &path_key, warnings) {
             Some(common) => upserts.push((path, common)),
             None => {
                 pre_skipped += 1;
@@ -178,6 +188,7 @@ pub fn merge_catalog_phase(
 
     let mut summary = LocalCatalogSyncSummary {
         skipped: plan.pre_skipped,
+        warnings: plan.warnings,
         ..LocalCatalogSyncSummary::default()
     };
 
@@ -186,7 +197,7 @@ pub fn merge_catalog_phase(
     let tx = conn.unchecked_transaction()?;
     let run_id = insert_sync_run(&tx, plan.started_at)?;
 
-    summary.skipped += backfill_empty_git_common_dir(&tx, &mut changelog)?;
+    summary.skipped += backfill_empty_git_common_dir(&tx, &mut changelog, &mut summary.warnings)?;
     apply_upserts(&tx, &plan.upserts, &mut summary, &mut changelog)?;
     apply_removes(&tx, &plan.removes, &mut summary, &mut changelog)?;
 
@@ -280,6 +291,7 @@ pub fn persist_local_catalog_git_phase(
     git_results: Vec<git_state::GitRefreshResult>,
 ) -> Result<()> {
     for r in &git_results {
+        summary.warnings.extend(r.fetch_error.clone());
         if r.state.error.is_some() {
             summary.git_errors += 1;
         } else {
@@ -480,24 +492,33 @@ fn refresh_git_states(
     git_results
 }
 
-fn try_resolve_git_common_dir(path: &Path, path_key: &str) -> Option<String> {
+fn warn(warnings: &mut Vec<String>, message: String) {
+    log::warn!("{message}");
+    warnings.push(message);
+}
+
+fn try_resolve_git_common_dir(
+    path: &Path,
+    path_key: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
     match resolve_git_common_dir(path) {
         Ok(common) => Some(common.display().to_string()),
         Err(e) => {
-            log::warn!("skip {path_key}: git unavailable: {e}");
+            warn(warnings, format!("skip {path_key}: git unavailable: {e}"));
             None
         }
     }
 }
 
-fn canonical_watch_roots(config: &Config) -> Vec<PathBuf> {
+fn canonical_watch_roots(config: &Config, warnings: &mut Vec<String>) -> Vec<PathBuf> {
     config
         .watch_roots
         .iter()
         .filter_map(|root| match root.canonicalize() {
             Ok(p) => Some(p),
             Err(e) => {
-                log::warn!("skip watch root {}: {e}", root.display());
+                warn(warnings, format!("skip watch root {}: {e}", root.display()));
                 None
             }
         })
@@ -507,6 +528,7 @@ fn canonical_watch_roots(config: &Config) -> Vec<PathBuf> {
 fn backfill_empty_git_common_dir(
     conn: &Connection,
     changelog: &mut Vec<ChangeEntry>,
+    warnings: &mut Vec<String>,
 ) -> Result<u32> {
     let mut stmt = conn.prepare(
         "SELECT path FROM locations WHERE git_common_dir = '' OR git_common_dir IS NULL",
@@ -524,7 +546,7 @@ fn backfill_empty_git_common_dir(
         if !catalog::is_git_worktree(path) && !catalog::is_bare_repo(path) {
             continue;
         }
-        match try_resolve_git_common_dir(path, &path_key) {
+        match try_resolve_git_common_dir(path, &path_key, warnings) {
             Some(common_str) => {
                 conn.execute(
                     "UPDATE locations SET git_common_dir = ?1 WHERE path = ?2",
@@ -1238,7 +1260,12 @@ mod tests {
         let temp = std::env::temp_dir();
         config.watch_roots.push(temp.clone());
 
-        let roots = canonical_watch_roots(&config);
+        let mut warnings = Vec::new();
+        let roots = canonical_watch_roots(&config, &mut warnings);
+        assert!(
+            matches!(&warnings[..], [only] if only.contains("workpot-missing-watch-root")),
+            "{warnings:?}"
+        );
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0], temp.canonicalize().expect("temp canon"));
     }

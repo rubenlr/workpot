@@ -569,6 +569,9 @@ fn run_sync_cmd(scope: Option<SyncCommands>) -> anyhow::Result<()> {
         "{label}: +{} -{} skipped {} / git: {} refreshed, {} errors",
         summary.added, summary.removed, summary.skipped, summary.git_refreshed, summary.git_errors
     );
+    for warning in &summary.warnings {
+        eprintln!("warning: {warning}");
+    }
     Ok(())
 }
 
