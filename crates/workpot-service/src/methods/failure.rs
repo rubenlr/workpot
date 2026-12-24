@@ -80,6 +80,7 @@ fn classify(error: &WorkpotError) -> (&'static str, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workpot_core::infra::remote_provider::RemoteError;
 
     fn failure(error: WorkpotError) -> ErrorBody {
         Err::<(), _>(error).or_fail().expect_err("an error")
@@ -127,6 +128,21 @@ mod tests {
             max: 2,
         });
         assert_eq!(repos.code, "sync_cap_exceeded");
+    }
+
+    #[test]
+    fn errors_that_the_caller_cannot_change_are_internal() {
+        for error in [
+            WorkpotError::IncompatibleDatabase("x".into()),
+            WorkpotError::GitUnavailable("x".into()),
+            WorkpotError::Remote(RemoteError::Failed("x".into())),
+            WorkpotError::PathsUnavailable,
+        ] {
+            let message = error.to_string();
+            let body = failure(error);
+            assert_eq!((body.code.as_str(), body.detail), ("internal", None));
+            assert!(body.message.starts_with(&message), "{}", body.message);
+        }
     }
 
     #[test]

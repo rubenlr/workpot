@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
-use workpot_service::protocol::Hello;
+use workpot_service::protocol::{Hello, error_code};
 use workpot_service::{Client, ClientError, ServiceLock};
 
 /// Far more than anything here takes; reached only when something hangs.
@@ -398,6 +398,37 @@ fn signal_and_stop_reach_a_service_that_is_still_starting() {
         assert!(stop.is_none_or(|mut stop| stop.wait().success()));
         assert!(!home.socket().exists());
     }
+}
+
+#[test]
+fn names_in_requests_do_not_depend_on_where_the_service_was_started() {
+    let home = Home::new();
+    let repo = home.directory.path().join("sample");
+    let init = Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&repo)
+        .status();
+    assert!(init.expect("git").success());
+    let child = home
+        .command(&["serve"])
+        .current_dir(home.directory.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start workpot");
+    let service = Service { child };
+    home.wait_for_service(service.pid());
+    let mut client = Client::connect(&home.socket()).expect("connect");
+    let added = client.add_repo(&repo).expect("add");
+
+    let relative = client.resolve_repo("./sample");
+    assert!(
+        matches!(&relative, Err(ClientError::Service(e)) if e.code == error_code::NOT_FOUND),
+        "{relative:?}"
+    );
+    let by_name = client.resolve_repo("sample").expect("by name");
+    assert_eq!(by_name, added.path.display().to_string());
 }
 
 #[test]

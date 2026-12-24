@@ -255,6 +255,9 @@ fn work_that_must_not_run_beside_a_sync_waits_for_it() {
     let convert = scene.start(move |c| c.convert_repo(&sample, ConvertTarget::Bare, false));
     add_root.assert_waits();
     convert.assert_waits();
+    // It would also wait for the fetch of a scan of its own, but after adding the root.
+    let roots = scene.start(Client::list_roots).finish();
+    assert_eq!(roots, [scene.root()]);
     scene.release();
 
     sync.finish();
@@ -311,6 +314,7 @@ fn everything_at_once_neither_deadlocks_nor_loses_a_config_write() {
     let clones = scene.workspace.path("clones");
     let extra = scene.workspace.path("extra");
     fs::create_dir(&extra).expect("mkdir");
+    let sample = scene.root().join("sample");
 
     let sources: Vec<Call<()>> = (0..ROUNDS)
         .map(|i| {
@@ -326,6 +330,16 @@ fn everything_at_once_neither_deadlocks_nor_loses_a_config_write() {
         others.push(scene.start(|c| c.reset_database().map(|_| ())));
         others.push(scene.start(|c| c.list_repos().map(|_| ())));
         others.push(scene.start(|c| c.list_remotes().map(|_| ())));
+        let repo = sample.clone();
+        others.push(scene.start(move |c| {
+            // Whether the catalog has the repo depends on the order; only the locks matter.
+            for changed in [c.add_repo(&repo).map(|_| ()), c.remove_repo(&repo)] {
+                if let Err(e) = changed {
+                    assert!(matches!(e, ClientError::Service(_)), "{e:?}");
+                }
+            }
+            Ok(())
+        }));
     }
     let root = extra.clone();
     let add_root = scene.start(move |c| c.add_root(&root));
