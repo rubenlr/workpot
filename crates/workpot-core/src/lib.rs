@@ -13,13 +13,13 @@ pub mod testing;
 
 use crate::domain::Config;
 use crate::infra::config_doc;
-use crate::infra::db::DbPool;
+use crate::infra::db::{self, DbPool};
 use crate::infra::paths;
 use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
 use crate::infra::store;
 use crate::services::{
-    branches, catalog, excludes, git_state, local_catalog_sync, org, remote_catalog, remotes,
-    repo_convert, roots, sync,
+    branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, org,
+    remote_catalog, remotes, repo_convert, roots, sync,
 };
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -31,6 +31,7 @@ pub use crate::domain::GitState;
 pub use crate::domain::RepoRecord;
 pub use crate::error::{Result, WorkpotError};
 pub use crate::infra::repo_turn::RepoTurn;
+pub use crate::infra::unattended::printable;
 pub use crate::services::branches::{BranchListItem, BranchTracking};
 pub use crate::services::git_state::GitRefreshSummary;
 pub use crate::services::repo_priority::{
@@ -233,6 +234,14 @@ impl AppState {
         let config = self.config_snapshot()?;
         self.db
             .with_read(|conn| remote_catalog::source_statuses(conn, &config))
+    }
+
+    /// What the catalog says about its repos and the last syncs. Looks at no repo, and does not
+    /// wait for whoever uses the connections of the pool.
+    pub fn catalog_status(&self) -> Result<catalog_status::CatalogStatus> {
+        let config = self.config_snapshot()?;
+        let connection = db::open_read_only(&self.db_path)?;
+        catalog_status::read(&connection, &config)
     }
 
     /// Resolve a user identifier (planned clone path, `source:full_path`, full path, or unique

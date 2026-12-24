@@ -30,11 +30,7 @@ impl DbPool {
         configure_connection(&mut write)?;
         migrations::apply_migrations(&mut write)?;
 
-        let mut read = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        configure_connection(&mut read)?;
+        let read = open_read_only(path)?;
 
         Ok(Self {
             read: Mutex::new(Some(read)),
@@ -78,6 +74,17 @@ impl DbPool {
     {
         with_connection(&self.write, f)
     }
+}
+
+/// A connection of its own for the database of an open [`DbPool`]. The one of the pool can be
+/// taken for long: a sync looks at the folders of all repos while it has it.
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
+    let mut connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure_connection(&mut connection)?;
+    Ok(connection)
 }
 
 fn with_connection<T>(slot: &Slot, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

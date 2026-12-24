@@ -2,15 +2,13 @@
 
 mod common;
 
-use common::{Home, kill, output, wait_for};
+use common::{Home, answer_clients, kill, output, wait_for, write_script};
 use rustix::fs::{Mode, OFlags};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use workpot_service::{Client, ServiceLock};
 
@@ -51,12 +49,6 @@ fn git_init(path: &Path) {
     workpot_core::infra::git::scrub_git_env(&mut command);
     let status = command.args(["init", "-q"]).arg(path).status();
     assert!(status.expect("git").success());
-}
-
-fn write_script(path: &Path, script: &str) {
-    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    fs::write(path, script).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
 /// Asks `glab` for the repos of a group.
@@ -283,27 +275,12 @@ fn sync_shows_what_the_service_could_not_do() {
     }
 }
 
-/// A service that gives one answer to each connection.
-fn answer_each_client(home: &Home, answers: Vec<String>) -> JoinHandle<()> {
-    let listener = UnixListener::bind(home.socket()).expect("bind");
-    std::thread::spawn(move || {
-        for answer in answers {
-            let (mut client, _) = listener.accept().expect("accept");
-            let mut request = String::new();
-            BufReader::new(&client)
-                .read_line(&mut request)
-                .expect("request");
-            writeln!(client, "{answer}").expect("answer");
-        }
-    })
-}
-
 #[test]
 fn command_tries_again_when_the_service_has_too_many_clients() {
     let home = Home::new();
     let busy = r#"{"id":null,"error":{"code":"too_many_connections","message":"busy"}}"#;
     let broken = r#"{"id":1,"error":{"code":"internal","message":"disk full"}}"#;
-    let service = answer_each_client(&home, vec![busy.into(), busy.into(), broken.into()]);
+    let service = answer_clients(&home, vec![vec![busy], vec![busy], vec![broken]]);
 
     let message = fail_in(&home, home.path(), &["list"]);
 
@@ -315,21 +292,13 @@ fn command_tries_again_when_the_service_has_too_many_clients() {
 #[test]
 fn older_service_without_the_method_is_named_with_the_way_to_restart_it() {
     let home = Home::new();
-    let listener = UnixListener::bind(home.socket()).expect("bind");
-    let service = std::thread::spawn(move || {
-        let (mut client, _) = listener.accept().expect("accept");
-        let mut requests = BufReader::new(client.try_clone().expect("clone"));
-        for answer in [
-            r#"{"id":1,"result":{"service_version":"0.0.1","protocol":1,"pid":1,"started_at":0}}"#,
-            concat!(
-                r#"{"id":2,"error":{"code":"unknown_method","#,
-                r#""message":"workpot service 0.0.1 has no method \"repos.push\""}}"#
-            ),
-        ] {
-            requests.read_line(&mut String::new()).expect("request");
-            writeln!(client, "{answer}").expect("answer");
-        }
-    });
+    let hello =
+        r#"{"id":1,"result":{"service_version":"0.0.1","protocol":1,"pid":1,"started_at":0}}"#;
+    let unknown = concat!(
+        r#"{"id":2,"error":{"code":"unknown_method","#,
+        r#""message":"workpot service 0.0.1 has no method \"repos.push\""}}"#
+    );
+    let service = answer_clients(&home, vec![vec![hello, unknown]]);
 
     let message = fail_in(&home, home.path(), &["push", "sample"]);
 
@@ -351,7 +320,7 @@ fn service_of_another_protocol_is_named_with_the_way_to_restart_it() {
         r#"{"id":1,"error":{"code":"unsupported_protocol","message":"no","#,
         r#""service_version":"9.8.7","protocol":2}}"#
     );
-    let service = answer_each_client(&home, vec![refused.into(); 2]);
+    let service = answer_clients(&home, vec![vec![refused]; 2]);
 
     for args in [&["list"][..], &["db", "reset"]] {
         let message = fail_in(&home, home.path(), args);

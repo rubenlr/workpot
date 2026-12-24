@@ -1,6 +1,7 @@
 pub mod branch_checkout;
 pub mod branches;
 pub mod catalog;
+pub mod catalog_status;
 pub mod discovery;
 pub mod excludes;
 pub mod fetch_repo;

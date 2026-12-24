@@ -91,7 +91,7 @@ fn read_end(file: &mut File, max: u64) -> io::Result<String> {
 }
 
 /// Text of a program for the terminal and the log: no escape sequences and no passwords.
-pub(crate) fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     let plain: String = strip_ansi(text)
         .chars()
         .map(|c| if c == '\r' { '\n' } else { c })

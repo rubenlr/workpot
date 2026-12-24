@@ -32,6 +32,7 @@ Both read and write the same catalog, so a repo you tag in the tray shows its ta
 
 A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The tray does not use it yet and opens the catalog itself.
 
+- `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
 - The service works with the environment of the command that started it (`PATH`, SSH agent, `RUST_LOG`) and reads `config.toml` when it starts. After you edit that file by hand, run `workpot serve --stop`; the next command starts a service with the new settings. Until then the service keeps its own settings, and writes them over your edit when a command such as `workpot roots add` changes them.
@@ -112,7 +113,7 @@ workpot search "api"      # fuzzy filter, same ordering and row format
 workpot open my-repo      # open by name, alias, path key or canonical path
 ```
 
-`workpot search` treats `#` as plain text; use `workpot tag list <repo>` to inspect tags. It exits 0 even with no matches, so it works in scripts.
+`workpot search` treats `#` as plain text; use `workpot tag list <repo>` to inspect tags. It exits 0 even with no matches, so it works in scripts. For more than lines of text, add `--json` to `list`, `search` or `status`; [docs/json-output.md](json-output.md) documents every key.
 
 ## Launching
 

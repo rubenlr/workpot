@@ -205,7 +205,7 @@ pub fn merge_catalog_phase(
     sync_project_identity(&tx)?;
 
     persist_changelog(&tx, run_id, &changelog)?;
-    finish_sync_run(&tx, run_id, &summary)?;
+    record_merge_counts(&tx, run_id, &summary)?;
     tx.commit()?;
     Ok(summary)
 }
@@ -305,6 +305,7 @@ pub fn persist_local_catalog_git_phase(
     // Replace worktrees/branches after fetch+HEAD query; prune empty projects.
     persist_location_git_graph(&git_tx)?;
     prune_empty_projects(&git_tx)?;
+    finish_sync_run(&git_tx)?;
     if let Err(e) = git_tx.commit() {
         log::warn!("git refresh commit failed after successful local catalog sync merge: {e}");
         summary.git_errors = summary.git_errors.saturating_add(summary.git_refreshed);
@@ -689,23 +690,27 @@ fn insert_sync_run(tx: &Transaction<'_>, started_at: i64) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
-/// Close the run row opened by `insert_sync_run` as successful.
-fn finish_sync_run(
+/// Record what the merge has changed. The run goes on with the git state, so it has not finished.
+fn record_merge_counts(
     tx: &Transaction<'_>,
     run_id: i64,
     summary: &LocalCatalogSyncSummary,
 ) -> Result<()> {
-    let finished_at = git_state::unix_now_secs();
     tx.execute(
-        "UPDATE local_catalog_sync_runs SET finished_at = ?1, status = 'ok', added_count = ?2, removed_count = ?3, skipped_count = ?4, message = NULL
-         WHERE id = ?5",
-        params![
-            finished_at,
-            summary.added,
-            summary.removed,
-            summary.skipped,
-            run_id,
-        ],
+        "UPDATE local_catalog_sync_runs SET added_count = ?1, removed_count = ?2, skipped_count = ?3
+         WHERE id = ?4",
+        params![summary.added, summary.removed, summary.skipped, run_id],
+    )?;
+    Ok(())
+}
+
+/// Close the run row opened by `insert_sync_run`. A row that an interrupted run has left open
+/// is older, and stays open.
+fn finish_sync_run(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "UPDATE local_catalog_sync_runs SET finished_at = ?1
+         WHERE id = (SELECT MAX(id) FROM local_catalog_sync_runs) AND finished_at IS NULL",
+        params![git_state::unix_now_secs()],
     )?;
     Ok(())
 }

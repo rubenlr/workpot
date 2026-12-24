@@ -11,10 +11,10 @@ mod messages;
 
 pub use messages::{
     BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, Hello,
-    HideBranchParams, Nullable, PathParams, Paths, RemoteNameParams, RemoteSourceList,
-    RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams,
-    SetPinnedParams, SetRemoteParams, SwitchedWorktree, SyncBranchParams, TagList, TagParams,
-    UnclonedRepoList,
+    HideBranchParams, Nullable, PathParams, Paths, Problem, RemoteNameParams, RemoteSourceList,
+    RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, RunningSync, SetAliasParams,
+    SetNotesParams, SetPinnedParams, SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams,
+    SyncStatus, TagList, TagParams, UnclonedRepoList,
 };
 
 use serde::de::DeserializeOwned;
@@ -36,6 +36,8 @@ pub mod method {
     pub const SHUTDOWN: &str = "service.shutdown";
     /// Returns [`Paths`](super::Paths).
     pub const PATHS: &str = "service.paths";
+    /// Answers at once, also while a sync runs. Returns [`Status`](super::Status).
+    pub const STATUS: &str = "service.status";
 
     /// Returns [`Config`](workpot_core::domain::Config).
     pub const CONFIG_GET: &str = "config.get";
@@ -177,6 +179,40 @@ pub mod error_code {
     pub const OPEN_FAILED: &str = "open_failed";
     /// The change would make the configuration invalid.
     pub const INVALID_CONFIG: &str = "invalid_config";
+}
+
+/// Stable values of [`Problem::code`]. Strings, so that a client can meet a newer one.
+pub mod problem_code {
+    macro_rules! codes {
+        ($($(#[$doc:meta])* $name:ident = $code:literal;)*) => {
+            $($(#[$doc])* pub const $name: &str = $code;)*
+            /// Every code, to check that `docs/json-output.md` describes them all.
+            pub const ALL: &[&str] = &[$($name),*];
+        };
+    }
+
+    codes! {
+        /// The last local sync failed.
+        LOCAL_SYNC_FAILED = "local_sync_failed";
+        /// The last sync of a remote source failed. One problem for each source.
+        REMOTE_SYNC_FAILED = "remote_sync_failed";
+        /// The service has another version than the command.
+        SERVICE_VERSION_DIFFERS = "service_version_differs";
+        /// The service is too old to tell its status.
+        SERVICE_OUTDATED = "service_outdated";
+        /// The service speaks another protocol than the command.
+        SERVICE_INCOMPATIBLE = "service_incompatible";
+        /// A service holds the catalog but does not listen on the socket: it is starting or
+        /// stopping, or it listens on another one.
+        SERVICE_NOT_LISTENING = "service_not_listening";
+        /// Something listens on the socket and gives no proper answer in time.
+        SERVICE_UNRESPONSIVE = "service_unresponsive";
+        /// The command may not or cannot connect to the socket.
+        SERVICE_UNREACHABLE = "service_unreachable";
+        /// The service answers but could not tell its status, for example because it cannot read
+        /// the catalog.
+        STATUS_FAILED = "status_failed";
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

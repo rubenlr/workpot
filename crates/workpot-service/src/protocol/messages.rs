@@ -7,6 +7,7 @@
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
+use workpot_core::services::catalog_status::{LocalSyncRun, RemoteSyncRun, RepoCounts};
 use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::ConvertTarget;
@@ -233,6 +234,48 @@ pub struct Hello {
     pub pid: u32,
     /// Unix seconds.
     pub started_at: i64,
+}
+
+/// What the service knows about itself and the catalog. Nothing here is read from a repo.
+///
+/// `workpot status --json` prints these fields as they are, so `docs/json-output.md` describes
+/// them, and the rules there apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub sync: SyncStatus,
+    pub catalog: RepoCounts,
+    pub problems: Vec<Problem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStatus {
+    pub running: Option<RunningSync>,
+    pub last_local: Option<LocalSyncRun>,
+    pub last_remote: Vec<RemoteSyncRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningSync {
+    /// `full`, `local` or `remote`.
+    pub scope: String,
+    pub started_at: i64,
+}
+
+/// Something that the user should know about, and may have to do something about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// See [`problem_code`](super::problem_code).
+    pub code: String,
+    pub message: String,
+}
+
+impl Problem {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
 }
 
 /// Files that the service uses.

@@ -1,0 +1,165 @@
+#![allow(clippy::disallowed_methods)]
+
+//! What the catalog says about its repos and the last syncs.
+
+mod common;
+
+use common::gitlab_source;
+use tempfile::TempDir;
+use workpot_core::AppState;
+use workpot_core::services::catalog_status::{
+    LocalSyncRun, RemoteSyncRun, RepoCounts, RepoGitError, SyncResult,
+};
+
+fn open(directory: &TempDir) -> AppState {
+    let config = directory.path().join("config.toml");
+    std::fs::write(&config, "").expect("config");
+    AppState::open_with_paths(config, directory.path().join("workpot.db")).expect("state")
+}
+
+fn seed(state: &AppState, sql: &str) {
+    let seeded = state.db().with_write(|conn| Ok(conn.execute_batch(sql)?));
+    seeded.expect(sql);
+}
+
+#[test]
+fn empty_catalog_has_no_runs_and_nothing_to_count() {
+    let directory = tempfile::tempdir().expect("tempdir");
+
+    let status = open(&directory).catalog_status().expect("status");
+
+    let nothing = RepoCounts {
+        repos: 0,
+        dirty: 0,
+        ahead: 0,
+        behind: 0,
+        git_errors: Vec::new(),
+    };
+    assert_eq!(status.repos, nothing);
+    assert_eq!(status.last_local_sync, None);
+    assert_eq!(status.last_remote_syncs, []);
+}
+
+#[test]
+fn repos_are_counted_as_the_last_refresh_has_stored_them() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = open(&directory);
+    let mut sql = String::new();
+    for (name, excluded, dirty, ahead, behind, error) in [
+        ("clean", 0, "0", "0", "0", "NULL"),
+        ("bare", 0, "NULL", "NULL", "NULL", "NULL"),
+        ("all", 0, "1", "2", "3", "NULL"),
+        ("ahead", 0, "0", "1", "0", "NULL"),
+        (
+            "broken",
+            0,
+            "NULL",
+            "NULL",
+            "NULL",
+            "'\u{1b}[31mno https://me:pw@git.example.com/a'",
+        ),
+        ("excluded", 1, "1", "1", "1", "'boom'"),
+    ] {
+        sql += &format!(
+            "INSERT INTO locations (path, name, registered_at, source, git_common_dir, excluded,
+                                    is_dirty, ahead, behind, git_state_error)
+             VALUES ('/no/{name}', '{name}', 1, 'manual', '', {excluded}, {dirty}, {ahead},
+                     {behind}, {error});"
+        );
+    }
+    seed(&state, &sql);
+
+    let status = state.catalog_status().expect("status");
+
+    let expected = RepoCounts {
+        repos: 5,
+        dirty: 1,
+        ahead: 2,
+        behind: 1,
+        git_errors: vec![RepoGitError {
+            path: "/no/broken".to_string(),
+            name: "broken".to_string(),
+            message: "no https://***@git.example.com/a".to_string(),
+        }],
+    };
+    assert_eq!(status.repos, expected);
+}
+
+#[test]
+fn last_local_sync_is_the_last_one_that_has_ended() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = open(&directory);
+    seed(
+        &state,
+        "INSERT INTO local_catalog_sync_runs (started_at, finished_at, status, message) VALUES
+             (10, 11, 'ok', NULL), (20, 22, 'cap_exceeded', 'too many'), (30, NULL, 'ok', NULL);",
+    );
+
+    let last = state.catalog_status().expect("status").last_local_sync;
+
+    let expected = LocalSyncRun {
+        status: SyncResult::Error,
+        started_at: 20,
+        finished_at: 22,
+        error: Some("too many".to_string()),
+    };
+    assert_eq!(last, Some(expected));
+}
+
+#[test]
+fn local_sync_has_ended_once_the_git_state_is_stored() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = open(&directory);
+
+    state.run_local_catalog_sync().expect("sync");
+
+    let last = state.catalog_status().expect("status").last_local_sync;
+    let last = last.expect("a run");
+    assert_eq!((last.status, last.error), (SyncResult::Ok, None));
+    assert!(last.finished_at >= last.started_at);
+}
+
+#[test]
+fn every_remote_source_has_its_last_sync() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = open(&directory);
+    for name in ["never", "failed"] {
+        let clones = directory.path().join(name);
+        let source = gitlab_source(name, &format!("acme/{name}"), &clones);
+        state.config_mut().expect("config").remotes.push(source);
+    }
+    seed(
+        &state,
+        "INSERT INTO remote_sync_runs (source_id, started_at, finished_at, status, message) VALUES
+             ('failed', 1, 2, 'ok', NULL),
+             ('failed', 3, 4, 'error', 'no https://me:pw@git.example.com/a'),
+             ('removed', 5, 6, 'ok', NULL);",
+    );
+
+    let last = state.catalog_status().expect("status").last_remote_syncs;
+
+    let never = RemoteSyncRun {
+        remote: "never".to_string(),
+        status: None,
+        finished_at: None,
+        error: None,
+    };
+    let failed = RemoteSyncRun {
+        remote: "failed".to_string(),
+        status: Some(SyncResult::Error),
+        finished_at: Some(4),
+        error: Some("no https://***@git.example.com/a".to_string()),
+    };
+    assert_eq!(last, [never, failed]);
+}
+
+#[test]
+fn status_does_not_wait_for_whoever_reads_the_catalog() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = open(&directory);
+
+    // It would deadlock here if it needed the connection that this has.
+    let status = state.db().with_read(|_| state.catalog_status());
+
+    assert_eq!(status.expect("status").repos.repos, 0);
+}

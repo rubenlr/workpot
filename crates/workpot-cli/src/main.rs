@@ -4,6 +4,7 @@ mod client;
 mod errors;
 mod git_display;
 mod list_display;
+mod status;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -17,9 +18,11 @@ use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatu
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::services::repo_fuzzy::fuzzy_match;
+use workpot_core::services::repo_priority::section_sort;
 use workpot_core::{
     RepoRecord, SyncedBranch, WorkpotError, annotate_config_comments, init_config_file,
 };
+use workpot_service::report::repos_json;
 use workpot_service::{Client, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop};
 
 use arguments::{PathArg, repo_argument};
@@ -58,7 +61,19 @@ enum Commands {
         command: Option<SyncCommands>,
     },
     /// List repositories in priority order (Pinned > Dirty > Recent > Rest).
-    List,
+    List {
+        #[command(flatten)]
+        output: OutputArgs,
+    },
+    /// Show whether the service runs, its last and running sync, and what needs attention.
+    ///
+    /// Reports what is stored: it starts no service and looks at no repository. Exits with 0 when
+    /// the service has told its status and when none runs, and with 3 when there is a service
+    /// that does not tell it.
+    Status {
+        #[command(flatten)]
+        output: OutputArgs,
+    },
     /// Register, remove, convert, or inspect repositories in the catalog.
     #[command(subcommand)]
     Repo(RepoCommands),
@@ -145,6 +160,8 @@ enum Commands {
     Search {
         /// Fuzzy query to filter repositories (empty → all repos).
         query: String,
+        #[command(flatten)]
+        output: OutputArgs,
     },
     /// Open a repository in the configured IDE (default: Cursor).
     ///
@@ -167,6 +184,13 @@ enum Commands {
     /// Listens on `workpot.sock` beside the database, or on `$WORKPOT_SOCKET`. When another
     /// service runs already, waits and takes over once that one ends.
     Serve(ServeArgs),
+}
+
+#[derive(clap::Args)]
+struct OutputArgs {
+    /// Print JSON, as docs/json-output.md describes it.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -454,7 +478,7 @@ fn main() -> ExitCode {
         eprintln!("warning: logger not initialised: {e}");
     }
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             // In one piece, because services share their log.
             let mut message = format!("{e:#}\n");
@@ -487,12 +511,13 @@ fn print_ordered_repos(client: &mut Client, repos: Vec<RepoRecord>) -> anyhow::R
     Ok(())
 }
 
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Paths => run_paths(),
         Commands::Sync { command } => run_sync_cmd(command),
-        Commands::List => run_list(),
+        Commands::List { output } => run_search("", output.json),
+        Commands::Status { output } => return status::run(output.json),
         Commands::Repo(sub) => run_repo(sub),
         Commands::Excludes(sub) => run_excludes(sub),
         Commands::Roots(sub) => run_roots(sub),
@@ -510,12 +535,13 @@ fn run() -> anyhow::Result<()> {
         Commands::Branch(sub) => run_branch(sub),
         Commands::Pull { repo, branch } => run_pull(&repo, branch.as_deref()),
         Commands::Push { repo, branch } => run_push(&repo, branch.as_deref()),
-        Commands::Search { query } => run_search(&query),
+        Commands::Search { query, output } => run_search(&query, output.json),
         Commands::Open { repo } => run_open(&repo),
         Commands::Settings { args } => run_settings(args),
         Commands::Db(sub) => run_db(sub),
         Commands::Serve(args) => run_serve(&args),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_serve(args: &ServeArgs) -> anyhow::Result<()> {
@@ -849,29 +875,26 @@ fn remote_as_repo_record(record: &RemoteRepoRecord) -> RepoRecord {
     }
 }
 
-fn print_remote_only(client: &mut Client, query: &str) -> anyhow::Result<()> {
-    for record in client.list_uncloned_repos()? {
-        let stand_in = remote_as_repo_record(&record);
-        if !query.is_empty() && !fuzzy_match(query, &stand_in) {
-            continue;
-        }
+fn matching_uncloned(client: &mut Client, query: &str) -> anyhow::Result<Vec<RemoteRepoRecord>> {
+    let mut uncloned = client.list_uncloned_repos()?;
+    if !query.is_empty() {
+        uncloned.retain(|record| fuzzy_match(query, &remote_as_repo_record(record)));
+    }
+    Ok(uncloned)
+}
+
+fn print_uncloned(uncloned: &[RemoteRepoRecord]) {
+    for record in uncloned {
         println!(
             "☁️ {} {} (not cloned)",
             list_display::shorten_parent_dir(&record.clone_path),
             record.name
         );
     }
-    Ok(())
 }
 
-fn run_list() -> anyhow::Result<()> {
-    let mut client = connect()?;
-    let repos = client.list_repos().context("list failed")?;
-    print_ordered_repos(&mut client, repos)?;
-    print_remote_only(&mut client, "")
-}
-
-fn run_search(query: &str) -> anyhow::Result<()> {
+/// `workpot list` is a search for everything.
+fn run_search(query: &str, json: bool) -> anyhow::Result<()> {
     let mut client = connect()?;
     let mut repos = client.list_repos().context("list failed")?;
     // An empty (or whitespace-only) query keeps every repo; skipping the filter also avoids
@@ -880,8 +903,16 @@ fn run_search(query: &str) -> anyhow::Result<()> {
     if !trimmed.is_empty() {
         repos.retain(|r| fuzzy_match(trimmed, r));
     }
+    if json {
+        let config = client.config()?;
+        let uncloned = matching_uncloned(&mut client, trimmed)?;
+        let sections = section_sort(&repos, &config, unix_now_secs());
+        println!("{}", repos_json(&sections, &uncloned)?);
+        return Ok(());
+    }
     print_ordered_repos(&mut client, repos)?;
-    print_remote_only(&mut client, trimmed)
+    print_uncloned(&matching_uncloned(&mut client, trimmed)?);
+    Ok(())
 }
 
 fn run_repo(sub: RepoCommands) -> anyhow::Result<()> {
@@ -1106,7 +1137,7 @@ mod cli_parse_tests {
         ));
         assert!(matches!(
             Cli::try_parse_from(["workpot", "list"]).unwrap().command,
-            Commands::List
+            Commands::List { .. }
         ));
         assert!(matches!(
             Cli::try_parse_from(["workpot", "search", "foo"])
