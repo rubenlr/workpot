@@ -2,6 +2,7 @@
 
 use crate::protocol::{ErrorBody, Event, error_code, event};
 use crate::server::unix_now;
+use crate::wire::json_line;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::net::Shutdown as Direction;
@@ -252,11 +253,10 @@ pub(crate) fn to_line(event: Event, seq: u64) -> Option<Line> {
         time: unix_now(),
         ..event
     };
-    let mut line = serde_json::to_vec(&event)
+    json_line(&event)
         .inspect_err(|e| log::error!("cannot send the event {}: {e}", event.event))
-        .ok()?;
-    line.push(b'\n');
-    Some(line.into())
+        .ok()
+        .map(Line::from)
 }
 
 /// Whether the client can still receive something. One that only ended its input can.

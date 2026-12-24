@@ -5,6 +5,7 @@
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use serde::Serialize;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -20,6 +21,13 @@ pub(crate) enum LineError {
     Truncated,
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+/// `value` as one line, with its newline. JSON escapes any newline inside.
+pub(crate) fn json_line(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    Ok(line)
 }
 
 /// Splits the bytes of a stream into lines. Holds at most the line limit plus one chunk.

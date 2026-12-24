@@ -6,7 +6,7 @@ use crate::protocol::{
     error_code, event, method, parse_request,
 };
 use crate::server::Shared;
-use crate::wire::{LineError, LineReader, write_all};
+use crate::wire::{LineError, LineReader, json_line, write_all};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -202,8 +202,7 @@ fn send(
     outcome: Outcome,
     stall_timeout: Duration,
 ) -> io::Result<()> {
-    let mut line = serde_json::to_vec(&Response { id, outcome })?;
-    line.push(b'\n');
+    let line = json_line(&Response { id, outcome })?;
     write_all(stream, &line, stall_timeout)
 }
 

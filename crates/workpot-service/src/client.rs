@@ -9,7 +9,7 @@ use crate::protocol::{
     Empty, ErrorBody, Hello, Outcome, PROTOCOL_VERSION, Request, Response, error_code, method,
 };
 use crate::socket::{self, check_path};
-use crate::wire::{LineError, LineReader, write_all};
+use crate::wire::{LineError, LineReader, json_line, write_all};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -207,8 +207,7 @@ impl Client {
     }
 
     fn send(&self, request: &Request<impl Serialize>) -> Result<(), ClientError> {
-        let mut line = serde_json::to_vec(request).map_err(io::Error::from)?;
-        line.push(b'\n');
+        let line = json_line(request).map_err(io::Error::from)?;
         match write_all(&self.stream, &line, WRITE_STALL_TIMEOUT) {
             // The service may have said why before it closed; reading comes next.
             Err(e) if is_closed_by_peer(e.kind()) => Ok(()),
