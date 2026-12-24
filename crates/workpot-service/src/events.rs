@@ -109,14 +109,7 @@ impl Events {
         if publisher.is_closed {
             return Err(ErrorBody::stopping());
         }
-        // A client that starts again and again must not have to wait for a heartbeat to fail.
-        publisher.subscribers.retain(|subscriber| {
-            let is_there = is_open(&subscriber.stream);
-            if !is_there {
-                subscriber.close();
-            }
-            is_there
-        });
+        publisher.drop_disconnected();
         if publisher.subscribers.len() >= max_subscribers {
             return Err(ErrorBody::new(
                 error_code::TOO_MANY_SUBSCRIBERS,
@@ -144,6 +137,20 @@ impl Events {
         for subscriber in publisher.subscribers.drain(..) {
             subscriber.close();
         }
+    }
+}
+
+impl Publisher {
+    /// Frees places at once. A client that starts again and again must not have to wait until a
+    /// heartbeat fails.
+    fn drop_disconnected(&mut self) {
+        self.subscribers.retain(|subscriber| {
+            let is_there = is_open(&subscriber.stream);
+            if !is_there {
+                subscriber.close();
+            }
+            is_there
+        });
     }
 }
 

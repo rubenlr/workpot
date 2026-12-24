@@ -84,7 +84,6 @@ fn watch_repos(conn: &Connection) -> Result<()> {
          CREATE TEMP TRIGGER locations_update AFTER UPDATE ON main.locations
            WHEN {record_differs} BEGIN {record} END;"
     ))?;
-
     Ok(())
 }
 
@@ -255,7 +254,9 @@ impl ChangeFeed {
         };
         let _in_order = lock(&self.delivery);
         let changes = std::mem::take(&mut *lock(&self.outbox));
-        changes.into_iter().for_each(|change| listener(change));
+        for change in changes {
+            listener(change);
+        }
     }
 }
 

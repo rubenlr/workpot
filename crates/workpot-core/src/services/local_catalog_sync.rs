@@ -1198,7 +1198,7 @@ fn persist_location_git_graph(tx: &Transaction<'_>) -> Result<()> {
 /// Path and checked-out branch.
 type WorktreeRow = (String, Option<String>);
 
-/// None when the repo cannot be read.
+/// Empty when the repo cannot be read.
 fn worktrees_on_disk(location_path: &str) -> Vec<WorktreeRow> {
     match git::list_worktree_rows(Path::new(location_path)) {
         Ok(rows) => rows
