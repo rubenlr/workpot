@@ -172,6 +172,25 @@ fn autostart_serves_when_nothing_runs() {
 }
 
 #[test]
+fn simultaneous_starts_after_a_crash_leave_one_service() {
+    let home = Home::new();
+    let mut crashed = home.start();
+    crashed.signal("KILL");
+    crashed.wait();
+
+    let mut running: Vec<Service> = (0..6)
+        .map(|_| home.spawn(&["serve", "--autostart"]))
+        .collect();
+    wait_for("all but one to give way", || {
+        running.retain_mut(Service::is_running);
+        running.len() <= 1
+    });
+
+    let survivor = running.first().expect("one service keeps running");
+    home.wait_for_service(survivor.pid());
+}
+
+#[test]
 fn second_service_waits_and_takes_over() {
     let home = Home::new();
     let mut first = home.start();

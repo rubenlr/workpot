@@ -176,3 +176,63 @@ impl From<LineError> for ClientError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A client and the other end of its connection.
+    fn pair() -> (Client, UnixStream) {
+        let (stream, service) = UnixStream::pair().expect("pair");
+        stream.set_nonblocking(true).expect("nonblocking");
+        (Client { stream, last_id: 0 }, service)
+    }
+
+    fn hello_answered_with(answer: &str) -> ClientError {
+        let (mut client, mut service) = pair();
+        service.write_all(answer.as_bytes()).expect("write");
+        drop(service);
+        client.hello().expect_err("not a valid answer")
+    }
+
+    #[test]
+    fn a_service_that_hangs_is_a_timeout() {
+        let (mut client, _service) = pair();
+        let timeout = Some(Duration::from_millis(50));
+        let result = client.call::<Value>(method::HELLO, PROTOCOL_VERSION, timeout);
+        assert!(matches!(result, Err(ClientError::TimedOut)), "{result:?}");
+    }
+
+    #[test]
+    fn a_service_that_goes_away_is_a_disconnect() {
+        for answer in ["", r#"{"id":1,"#] {
+            let error = hello_answered_with(answer);
+            assert!(matches!(error, ClientError::Disconnected), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn answers_that_do_not_fit_the_request_are_refused() {
+        for answer in [
+            "not json\n",
+            "{\"id\":1}\n",
+            "{\"id\":2,\"result\":{}}\n",
+            "{\"id\":1,\"result\":{\"pid\":\"text\"}}\n",
+        ] {
+            let error = hello_answered_with(answer);
+            assert!(
+                matches!(error, ClientError::InvalidResponse(_)),
+                "{answer}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_error_without_an_id_answers_the_request() {
+        let error = hello_answered_with(
+            "{\"id\":null,\"error\":{\"code\":\"too_many_connections\",\"message\":\"full\"}}\n",
+        );
+        assert_eq!(error.to_string(), "full");
+    }
+}

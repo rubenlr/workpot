@@ -214,6 +214,47 @@ fn repos_list_returns_the_catalog() {
     assert_eq!(repos, expected);
 }
 
+#[test]
+fn repos_have_stable_snake_case_keys() {
+    let workspace = Workspace::new();
+    let repo = workspace.path("sample");
+    git_repo(&repo);
+    let state = workspace.open_state();
+    state.register_manual(&repo).expect("register");
+    drop(state);
+    let service = workspace.start();
+
+    let response = service
+        .raw()
+        .ask(r#"{"protocol":1,"id":1,"method":"repos.list"}"#);
+
+    let record = &response["result"]["repos"][0];
+    assert_eq!(record["name"], "sample");
+    assert_eq!(record["pinned"], false);
+    assert_eq!(record["alias"], Value::Null, "unknown values are null");
+    for key in ["path", "is_dirty", "git_common_dir", "last_opened_at"] {
+        assert!(record.get(key).is_some(), "missing {key}: {record}");
+    }
+}
+
+#[test]
+fn failing_method_reports_an_internal_error_and_keeps_the_connection() {
+    let workspace = Workspace::new();
+    let service = workspace.start();
+    // Only now: opening a broken catalog would repair it.
+    workspace
+        .open_state()
+        .db()
+        .with_write(|conn| Ok(conn.execute_batch("ALTER TABLE locations RENAME TO gone")?))
+        .expect("break the catalog");
+    let mut client = service.raw();
+
+    let response = client.ask(r#"{"protocol":1,"id":1,"method":"repos.list"}"#);
+
+    assert_eq!(response["error"]["code"], error_code::INTERNAL);
+    assert_eq!(client.ask(&hello(2))["id"], 2);
+}
+
 trait SeedCatalog {
     fn add_tag_to_only_repo(&self, tag: &str);
 }
@@ -290,6 +331,23 @@ fn malformed_line_closes_only_its_own_connection() {
     assert_eq!(response["error"]["code"], error_code::MALFORMED_REQUEST);
     broken.assert_disconnected();
     assert_eq!(bystander.ask(&hello(2))["id"], 2);
+}
+
+#[test]
+fn half_a_line_before_the_end_of_input_is_malformed() {
+    let workspace = Workspace::new();
+    let service = workspace.start();
+    let mut client = service.raw();
+
+    client.write(br#"{"protocol":1,"id":1"#).expect("write");
+    let stream = client.reader.get_ref();
+    stream
+        .shutdown(std::net::Shutdown::Write)
+        .expect("end of input");
+
+    let response = client.receive();
+    assert_eq!(response["error"]["code"], error_code::MALFORMED_REQUEST);
+    client.assert_disconnected();
 }
 
 #[test]

@@ -113,37 +113,64 @@ fn remove_stale(path: &Path) -> Result<(), ServiceError> {
     }
 }
 
-/// Bind so that nobody else can connect at any moment.
-///
-/// `bind` creates the file with the process umask, so a `chmod` alone would leave a window in
-/// which others can connect. The umask is process-wide; `0077` instead of `0177` keeps
-/// directories usable that another thread happens to create meanwhile. What is left for the
-/// `chmod` is the owner's own execute bit.
+/// The umask is process-wide, so only one thread may change it at a time.
+static UMASK: Mutex<()> = Mutex::new(());
+
 fn bind_private(path: &Path) -> io::Result<UnixListener> {
-    static UMASK: Mutex<()> = Mutex::new(());
-
-    let guard = UMASK.lock().unwrap_or_else(PoisonError::into_inner);
-    let previous = umask(Mode::RWXG | Mode::RWXO);
-    let bound = UnixListener::bind(path);
-    umask(previous);
-    drop(guard);
-
-    let listener = bound?;
+    let listener = bind_with_private_umask(path)?;
+    // Only the user's own execute bit is left to remove.
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Bind so that nobody else can connect at any moment.
+///
+/// `bind` creates the file with the process umask, so a `chmod` alone would leave a window in
+/// which others can connect. `0077` instead of `0177` keeps directories usable that another
+/// thread happens to create meanwhile.
+fn bind_with_private_umask(path: &Path) -> io::Result<UnixListener> {
+    let _guard = UMASK.lock().unwrap_or_else(PoisonError::into_inner);
+    let previous = umask(Mode::RWXG | Mode::RWXO);
+    let bound = UnixListener::bind(path);
+    umask(previous);
+    bound
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn path_limit_matches_the_operating_system() {
-        let directory = tempfile::Builder::new()
+    fn short_tempdir() -> tempfile::TempDir {
+        tempfile::Builder::new()
             .prefix("wp")
             .tempdir_in("/tmp")
-            .expect("tempdir");
+            .expect("tempdir")
+    }
+
+    fn current_umask() -> Mode {
+        let _guard = UMASK.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = umask(Mode::RWXG | Mode::RWXO);
+        umask(current);
+        current
+    }
+
+    #[test]
+    fn socket_is_private_from_the_moment_it_exists() {
+        let directory = short_tempdir();
+        let path = directory.path().join("s.sock");
+        let before = current_umask();
+
+        let _listener = bind_with_private_umask(&path).expect("bind");
+
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        assert_eq!(current_umask(), before, "umask is restored");
+    }
+
+    #[test]
+    fn path_limit_matches_the_operating_system() {
+        let directory = short_tempdir();
         let base = directory.path().as_os_str().len() + 1;
         let longest = directory.path().join("s".repeat(MAX_PATH_BYTES - base));
         let too_long = directory.path().join("s".repeat(MAX_PATH_BYTES - base + 1));
