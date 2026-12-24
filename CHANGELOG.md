@@ -9,9 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Planned
 
-- CLI parity with the tray (`workpot list`, `workpot search`, `workpot open`) — Phase 6
-- Configurable recipes (shell steps, Cursor launch, multi-step workflows) — Phase 7
-- macOS `.app` / DMG distribution and install/update UX
+- 0.1.0: a headless local service (`workpot serve`) with the CLI as its client, on macOS and Linux, installed through a Homebrew formula. The tray app goes away. See [the plan](docs/plans/2026-12-24-feat-headless-core.md).
+
+## [0.0.9] - 2026-12-24
+
+### Fixed
+
+- **Tray clicks on macOS 27** — left-click opens the panel, right-click opens the menu, and clicking the icon while the panel is open closes it.
+- **Old or damaged catalogs** — Workpot now rebuilds a catalog it cannot migrate instead of refusing to start. It first saves a copy as `workpot.db.pre-migration-v<N>.bak`; run `workpot sync` afterwards to fill the new catalog. A catalog written by a newer version is left alone, and Workpot still refuses to start on it.
+
+### Changed
+
+- **Last tray release** — 0.0.9 is the last version with the tray app. From 0.1.0 on, Workpot is a background service with a CLI.
+- **Deps** — tauri 2.11.6, `clap` 4.6.7, `log` 0.4.35, `toml_edit` 0.25.15, `window-vibrancy` 0.8.1, svelte 5.57.3, plus updates to frontend tooling and CI actions.
 
 ## [0.0.8] - 2026-11-05
 
@@ -99,6 +109,8 @@ First public preview: local-only repo index, git-aware menu bar finder, and Curs
 - Bare and worktree paths canonicalized consistently during discovery
 - Unified CLI message when the repository index cap is exceeded
 
+[0.0.9]: https://github.com/rubenlr/workpot/releases/tag/v0.0.9
+[0.0.8]: https://github.com/rubenlr/workpot/releases/tag/v0.0.8
 [0.0.7]: https://github.com/rubenlr/workpot/releases/tag/v0.0.7
 [0.0.6]: https://github.com/rubenlr/workpot/releases/tag/v0.0.6
 [0.0.5]: https://github.com/rubenlr/workpot/releases/tag/v0.0.5
@@ -106,4 +118,4 @@ First public preview: local-only repo index, git-aware menu bar finder, and Curs
 [0.0.3]: https://github.com/rubenlr/workpot/releases/tag/v0.0.3
 [0.0.2]: https://github.com/rubenlr/workpot/releases/tag/v0.0.2
 [0.0.1]: https://github.com/rubenlr/workpot/releases/tag/v0.0.1
-[Unreleased]: https://github.com/rubenlr/workpot/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/rubenlr/workpot/compare/v0.0.9...HEAD
