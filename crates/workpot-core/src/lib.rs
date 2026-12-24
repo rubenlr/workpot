@@ -18,10 +18,11 @@ use crate::infra::paths;
 use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
 use crate::infra::store;
 use crate::services::{
-    catalog, excludes, git_state, local_catalog_sync, org, remote_catalog, remotes, repo_convert,
-    roots, sync,
+    branches, catalog, excludes, git_state, local_catalog_sync, org, remote_catalog, remotes,
+    repo_convert, roots, sync,
 };
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -29,6 +30,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub use crate::domain::GitState;
 pub use crate::domain::RepoRecord;
 pub use crate::error::{Result, WorkpotError};
+pub use crate::services::branches::{BranchListItem, BranchTracking};
 pub use crate::services::git_state::GitRefreshSummary;
 pub use crate::services::repo_priority::{
     SectionedRepos, flat_tray_ordered, flat_tray_ordered_repos, section_sort,
@@ -188,7 +190,7 @@ impl AppState {
     }
 
     /// Local clone paths whose upstream repo no longer exists.
-    pub fn removed_upstream_paths(&self) -> Result<std::collections::HashSet<String>> {
+    pub fn removed_upstream_paths(&self) -> Result<HashSet<String>> {
         self.db.with_read(remote_catalog::removed_upstream_paths)
     }
 
@@ -412,10 +414,22 @@ impl AppState {
             .with_read(|conn| org::list_hidden_branches(conn, path))
     }
 
-    /// Persisted branch refs for a catalog location. Empty means never synced — tray falls back to git2.
+    /// Persisted branch refs for a catalog location. Empty means never synced;
+    /// [`Self::list_branches`] then reads the repo itself.
     pub fn list_location_branches(&self, path: &str) -> Result<Vec<crate::infra::git::BranchRef>> {
         self.db
             .with_read(|conn| catalog::list_location_branches(conn, path))
+    }
+
+    /// Branches of a catalog location in display order, with tracking kind, ahead/behind,
+    /// checked-out and hidden flags.
+    pub fn list_branches(&self, path: &str) -> Result<Vec<BranchListItem>> {
+        let repo_path = Path::new(path);
+        // Fails early for unknown repos and for bare repos that have no worktree.
+        self.catalog_launch_path(repo_path)?;
+        let catalog_refs = self.list_location_branches(path)?;
+        let hidden: HashSet<String> = self.list_hidden_branches(path)?.into_iter().collect();
+        branches::list_branches(repo_path, &catalog_refs, &hidden)
     }
 
     pub fn set_branch_hidden(&self, path: &str, branch: &str, hidden: bool) -> Result<()> {

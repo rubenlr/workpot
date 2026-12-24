@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, Window};
 use workpot_core::domain::config::MigrationConfig;
-use workpot_core::infra::git::{BranchKind, BranchRef};
 use workpot_core::services::remote_catalog::RemoteRepoRecord;
 use workpot_core::services::repo_convert::{
     ConvertResult, ConvertTarget, PreflightResult, convert_target_for_record, preflight_message,
     run_volatile_preflight,
 };
-use workpot_core::{AppState, RepoRecord, SyncDirection, SyncFailure, run_repo_sync};
+use workpot_core::{
+    AppState, BranchListItem, BranchTracking, RepoRecord, SyncDirection, SyncFailure, run_repo_sync,
+};
 
 /// Longest accepted tag (mirrors the `workpot tag add` limit in the CLI).
 const MAX_TAG_CHARS: usize = 64;
@@ -30,8 +31,6 @@ const LOCK_CONTEXT_MENU: &str = "context menu repo";
 /// `convert_to` / convert-target wire values shared with the frontend.
 const CONVERT_TO_BARE: &str = "bare";
 const CONVERT_TO_LOCAL: &str = "local";
-/// Branch tip time used when a branch has no readable commit (sorts last).
-const NO_TIP_TIME: i64 = i64::MIN;
 /// Id of the tray icon created in `tray::setup_tray`.
 pub(crate) const TRAY_ID: &str = "main";
 /// Context-menu item ids; `lib.rs` matches them in the menu-event handler.
@@ -294,6 +293,29 @@ pub(crate) struct BranchListItemDto {
     ahead: Option<i64>,
     behind: Option<i64>,
     hidden: bool,
+}
+
+impl From<BranchTracking> for BranchTrackingDto {
+    fn from(tracking: BranchTracking) -> Self {
+        match tracking {
+            BranchTracking::LocalOnly => Self::LocalOnly,
+            BranchTracking::RemoteOnly => Self::RemoteOnly,
+            BranchTracking::LocalRemote => Self::LocalRemote,
+        }
+    }
+}
+
+impl From<BranchListItem> for BranchListItemDto {
+    fn from(item: BranchListItem) -> Self {
+        Self {
+            name: item.name,
+            checked_out: item.checked_out,
+            tracking: item.tracking.into(),
+            ahead: item.ahead,
+            behind: item.behind,
+            hidden: item.hidden,
+        }
+    }
 }
 
 fn repo_records_to_dtos(records: Vec<RepoRecord>, migration: &MigrationConfig) -> Vec<RepoDto> {
@@ -650,28 +672,13 @@ pub(crate) async fn list_branches(
     repo_path: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<BranchListItemDto>, String> {
-    state
-        .inner()
-        .catalog_launch_path(Path::new(&repo_path))
-        .map_err(|e| e.to_string())?;
-    let catalog_refs = state
-        .inner()
-        .list_location_branches(&repo_path)
-        .map_err(|e| e.to_string())?;
-    let hidden = state
-        .inner()
-        .list_hidden_branches(&repo_path)
-        .map_err(|e| e.to_string())?;
-    let hidden_set: HashSet<String> = hidden.into_iter().collect();
-    let mut items = tauri::async_runtime::spawn_blocking(move || {
-        list_branches_prefer_catalog(&repo_path, catalog_refs)
+    let state = state.inner().clone();
+    let branches = tauri::async_runtime::spawn_blocking(move || {
+        state.list_branches(&repo_path).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
-    for item in &mut items {
-        item.hidden = hidden_set.contains(&item.name);
-    }
-    Ok(items)
+    Ok(branches.into_iter().map(BranchListItemDto::from).collect())
 }
 
 #[tauri::command]
@@ -685,307 +692,6 @@ pub(crate) fn set_branch_hidden(
         .inner()
         .set_branch_hidden(&repo_path, &branch, hidden)
         .map_err(|e| e.to_string())
-}
-
-fn remote_branch_short_name(full_name: &str) -> Option<String> {
-    if full_name.ends_with("/HEAD") {
-        return None;
-    }
-    full_name
-        .split_once('/')
-        .map(|(_, short)| short.to_string())
-}
-
-fn ahead_behind_for_local_branch(
-    repo: &git2::Repository,
-    name: &str,
-) -> (Option<i64>, Option<i64>) {
-    let Ok(branch) = repo.find_branch(name, git2::BranchType::Local) else {
-        return (None, None);
-    };
-    let Ok(upstream) = branch.upstream() else {
-        return (None, None);
-    };
-    let Some(local_oid) = branch.get().target() else {
-        return (None, None);
-    };
-    let Some(upstream_oid) = upstream.get().target() else {
-        return (None, None);
-    };
-    let Ok((ahead, behind)) = repo.graph_ahead_behind(local_oid, upstream_oid) else {
-        return (None, None);
-    };
-    (
-        Some(i64::try_from(ahead).unwrap_or(i64::MAX)),
-        Some(i64::try_from(behind).unwrap_or(i64::MAX)),
-    )
-}
-
-struct LocalBranchNames {
-    names: Vec<String>,
-    with_upstream: HashSet<String>,
-    current: Option<String>,
-}
-
-fn collect_local_branch_names(repo: &git2::Repository) -> Result<LocalBranchNames, String> {
-    let current = current_branch_name(repo);
-
-    let mut names = Vec::new();
-    let mut with_upstream = HashSet::new();
-    for branch in repo
-        .branches(Some(git2::BranchType::Local))
-        .map_err(|e| e.to_string())?
-    {
-        let (branch, _) = branch.map_err(|e| e.to_string())?;
-        let Some(name) = branch.name().map_err(|e| e.to_string())? else {
-            continue;
-        };
-        let name = name.to_string();
-        if branch.upstream().is_ok() {
-            with_upstream.insert(name.clone());
-        }
-        names.push(name);
-    }
-
-    Ok(LocalBranchNames {
-        names,
-        with_upstream,
-        current,
-    })
-}
-
-fn collect_remote_branch_short_names(repo: &git2::Repository) -> HashSet<String> {
-    let mut remote_short_names = HashSet::new();
-    if let Ok(remotes) = repo.branches(Some(git2::BranchType::Remote)) {
-        for branch in remotes {
-            let Ok((branch, _)) = branch else {
-                continue;
-            };
-            let Some(full_name) = branch.name().ok().flatten() else {
-                continue;
-            };
-            if let Some(short) = remote_branch_short_name(full_name) {
-                remote_short_names.insert(short);
-            }
-        }
-    }
-    remote_short_names
-}
-
-fn branch_list_item(
-    repo: &git2::Repository,
-    name: String,
-    local: &LocalBranchNames,
-    remote_short_names: &HashSet<String>,
-) -> BranchListItemDto {
-    let is_local = local.names.iter().any(|n| n == &name);
-    let has_upstream = local.with_upstream.contains(&name);
-    let is_remote_only = remote_short_names.contains(&name) && !is_local;
-    let checked_out = local.current.as_ref() == Some(&name);
-
-    let tracking = if is_remote_only {
-        BranchTrackingDto::RemoteOnly
-    } else if has_upstream {
-        BranchTrackingDto::LocalRemote
-    } else {
-        BranchTrackingDto::LocalOnly
-    };
-
-    let (ahead, behind) = match tracking {
-        BranchTrackingDto::LocalRemote => ahead_behind_for_local_branch(repo, &name),
-        _ => (None, None),
-    };
-
-    BranchListItemDto {
-        name,
-        checked_out,
-        tracking,
-        ahead,
-        behind,
-        hidden: false,
-    }
-}
-
-fn tracking_sort_order(tracking: BranchTrackingDto) -> u8 {
-    match tracking {
-        BranchTrackingDto::LocalOnly => 0,
-        BranchTrackingDto::LocalRemote => 1,
-        BranchTrackingDto::RemoteOnly => 2,
-    }
-}
-
-fn commit_tip_time(repo: &git2::Repository, oid: git2::Oid) -> i64 {
-    repo.find_commit(oid)
-        .ok()
-        .map(|commit| commit.time().seconds())
-        .unwrap_or(NO_TIP_TIME)
-}
-
-fn local_branch_tip_time(repo: &git2::Repository, name: &str) -> i64 {
-    let Ok(branch) = repo.find_branch(name, git2::BranchType::Local) else {
-        return NO_TIP_TIME;
-    };
-    branch
-        .get()
-        .target()
-        .map(|oid| commit_tip_time(repo, oid))
-        .unwrap_or(NO_TIP_TIME)
-}
-
-fn remote_only_branch_tip_time(repo: &git2::Repository, short_name: &str) -> i64 {
-    let Ok(remotes) = repo.branches(Some(git2::BranchType::Remote)) else {
-        return NO_TIP_TIME;
-    };
-    let mut max_time = NO_TIP_TIME;
-    for branch in remotes {
-        let Ok((branch, _)) = branch else {
-            continue;
-        };
-        let Some(full_name) = branch.name().ok().flatten() else {
-            continue;
-        };
-        let Some(short) = remote_branch_short_name(full_name) else {
-            continue;
-        };
-        if short != short_name {
-            continue;
-        }
-        let Some(oid) = branch.get().target() else {
-            continue;
-        };
-        max_time = max_time.max(commit_tip_time(repo, oid));
-    }
-    max_time
-}
-
-fn branch_tip_time(repo: &git2::Repository, name: &str, tracking: BranchTrackingDto) -> i64 {
-    match tracking {
-        BranchTrackingDto::LocalOnly | BranchTrackingDto::LocalRemote => {
-            local_branch_tip_time(repo, name)
-        }
-        BranchTrackingDto::RemoteOnly => remote_only_branch_tip_time(repo, name),
-    }
-}
-
-/// Prefer catalog `branches` rows when present; otherwise enumerate via git2 (never synced).
-fn list_branches_prefer_catalog(
-    repo_path: &str,
-    catalog_refs: Vec<BranchRef>,
-) -> Result<Vec<BranchListItemDto>, String> {
-    if catalog_refs.is_empty() {
-        list_branches_sync(repo_path)
-    } else {
-        list_branches_from_catalog(repo_path, &catalog_refs)
-    }
-}
-
-fn catalog_tracking(is_local: bool, is_remote: bool) -> BranchTrackingDto {
-    match (is_local, is_remote) {
-        (false, true) => BranchTrackingDto::RemoteOnly,
-        (true, true) => BranchTrackingDto::LocalRemote,
-        _ => BranchTrackingDto::LocalOnly,
-    }
-}
-
-/// Build tray DTOs from persisted branch rows. Hybrid: ahead/behind + tip sort via git2 when openable.
-fn list_branches_from_catalog(
-    repo_path: &str,
-    refs: &[BranchRef],
-) -> Result<Vec<BranchListItemDto>, String> {
-    let (local_names, remote_names) = partition_catalog_names(refs);
-
-    let mut all_names: HashSet<String> = local_names.clone();
-    all_names.extend(remote_names.iter().cloned());
-
-    let repo = git2::Repository::open(repo_path).ok();
-    let current = repo.as_ref().and_then(current_branch_name);
-
-    let mut items: Vec<BranchListItemDto> = all_names
-        .into_iter()
-        .map(|name| {
-            let is_local = local_names.contains(&name);
-            let is_remote = remote_names.contains(&name);
-            let tracking = catalog_tracking(is_local, is_remote);
-            let checked_out = current.as_ref() == Some(&name);
-            let (ahead, behind) = match (&repo, tracking) {
-                (Some(repo), BranchTrackingDto::LocalRemote) => {
-                    ahead_behind_for_local_branch(repo, &name)
-                }
-                _ => (None, None),
-            };
-            BranchListItemDto {
-                name,
-                checked_out,
-                tracking,
-                ahead,
-                behind,
-                hidden: false,
-            }
-        })
-        .collect();
-
-    items.sort_by(|a, b| compare_branch_items(repo.as_ref(), a, b));
-
-    Ok(items)
-}
-
-/// Local and remote branch names of persisted catalog rows.
-fn partition_catalog_names(refs: &[BranchRef]) -> (HashSet<String>, HashSet<String>) {
-    let mut local_names = HashSet::new();
-    let mut remote_names = HashSet::new();
-    for branch in refs {
-        match branch.kind {
-            BranchKind::Local => {
-                local_names.insert(branch.name.clone());
-            }
-            BranchKind::Remote => {
-                remote_names.insert(branch.name.clone());
-            }
-        }
-    }
-    (local_names, remote_names)
-}
-
-/// Short name of the checked-out branch; `None` on a detached HEAD.
-fn current_branch_name(repo: &git2::Repository) -> Option<String> {
-    repo.head()
-        .ok()
-        .filter(|head| head.is_branch())
-        .and_then(|head| head.shorthand().ok().map(str::to_string))
-}
-
-/// Category first, then newest tip first (when `repo` is readable), then name.
-fn compare_branch_items(
-    repo: Option<&git2::Repository>,
-    a: &BranchListItemDto,
-    b: &BranchListItemDto,
-) -> std::cmp::Ordering {
-    tracking_sort_order(a.tracking)
-        .cmp(&tracking_sort_order(b.tracking))
-        .then_with(|| match repo {
-            Some(repo) => branch_tip_time(repo, &b.name, b.tracking)
-                .cmp(&branch_tip_time(repo, &a.name, a.tracking)),
-            None => std::cmp::Ordering::Equal,
-        })
-        .then_with(|| a.name.cmp(&b.name))
-}
-
-fn list_branches_sync(repo_path: &str) -> Result<Vec<BranchListItemDto>, String> {
-    let repo = git2::Repository::open(repo_path).map_err(|e| e.to_string())?;
-    let local = collect_local_branch_names(&repo)?;
-    let remote_short_names = collect_remote_branch_short_names(&repo);
-
-    let mut all_names: HashSet<String> = local.names.iter().cloned().collect();
-    all_names.extend(remote_short_names.iter().cloned());
-
-    let mut items: Vec<BranchListItemDto> = all_names
-        .into_iter()
-        .map(|name| branch_list_item(&repo, name, &local, &remote_short_names))
-        .collect();
-
-    items.sort_by(|a, b| compare_branch_items(Some(&repo), a, b));
-
-    Ok(items)
 }
 
 fn truncate_menu_reason(reason: &str, max_chars: usize) -> String {
@@ -1873,19 +1579,6 @@ mod tests {
         assert_eq!(dto.tags, vec!["rust"]);
     }
 
-    #[test]
-    fn remote_branch_short_name_strips_origin_and_rejects_head() {
-        assert_eq!(
-            remote_branch_short_name("origin/main").as_deref(),
-            Some("main")
-        );
-        assert_eq!(remote_branch_short_name("origin/HEAD"), None);
-        assert_eq!(
-            remote_branch_short_name("upstream/feature/x").as_deref(),
-            Some("feature/x")
-        );
-    }
-
     fn stale_dirty_dto(last_opened_at: Option<i64>) -> RepoDto {
         RepoDto {
             path: "/tmp/x".to_string(),
@@ -1961,24 +1654,6 @@ mod tests {
             dto.convert_block_reason.as_deref(),
             Some("already bare, cannot convert to bare")
         );
-    }
-
-    #[test]
-    fn branch_list_item_marks_checkout_branch() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = git2::Repository::init(dir.path()).expect("init");
-        let sig = git2::Signature::now("test", "test@example.com").expect("sig");
-        let tree_id = repo.index().expect("index").write_tree().expect("tree");
-        let tree = repo.find_tree(tree_id).expect("find tree");
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .expect("commit");
-        let local = collect_local_branch_names(&repo).expect("local branches");
-        let remote_short_names = collect_remote_branch_short_names(&repo);
-        let name = local.current.clone().expect("checkout branch");
-        let item = branch_list_item(&repo, name.clone(), &local, &remote_short_names);
-        assert_eq!(item.name, name);
-        assert!(item.checked_out);
-        assert_eq!(item.tracking, BranchTrackingDto::LocalOnly);
     }
 
     #[test]
@@ -2137,280 +1812,48 @@ mod tests {
     }
 
     #[test]
-    fn list_branches_sync_returns_checkout_for_init_repo() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo_path = dir.path().join("repo");
-        std::fs::create_dir_all(&repo_path).expect("mkdir");
-        let repo = git2::Repository::init(&repo_path).expect("init");
-        let sig = git2::Signature::now("test", "test@example.com").expect("sig");
-        let tree_id = repo.index().expect("index").write_tree().expect("tree");
-        let tree = repo.find_tree(tree_id).expect("find tree");
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .expect("commit");
-
-        let items = list_branches_sync(repo_path.to_str().expect("utf8 path")).expect("sync");
-        assert!(!items.is_empty());
-        let checked_out = items.iter().find(|i| i.checked_out).expect("checked out");
-        assert_eq!(checked_out.tracking, BranchTrackingDto::LocalOnly);
-        assert!(!checked_out.hidden);
-    }
-
-    fn commit_on_ref(
-        repo: &git2::Repository,
-        refname: &str,
-        message: &str,
-        time_secs: i64,
-    ) -> git2::Oid {
-        let sig = git2::Signature::new("test", "test@example.com", &git2::Time::new(time_secs, 0))
-            .expect("sig");
-        let tree_id = repo.index().expect("index").write_tree().expect("tree");
-        let tree = repo.find_tree(tree_id).expect("tree");
-        repo.commit(Some(refname), &sig, &sig, message, &tree, &[])
-            .expect("commit")
-    }
-
-    #[test]
-    fn list_branches_sync_sorts_by_category_then_tip_time_then_name() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo_path = dir.path().join("repo");
-        let repo = git2::Repository::init(&repo_path).expect("init");
-        repo.remote("origin", "/tmp/unused-remote")
-            .expect("add remote");
-
-        commit_on_ref(&repo, "HEAD", "main", 1_000);
-        commit_on_ref(&repo, "refs/heads/alpha", "alpha", 5_000);
-        commit_on_ref(&repo, "refs/heads/beta", "beta", 3_000);
-        let tracked_oid = commit_on_ref(&repo, "refs/heads/tracked", "tracked", 4_000);
-        repo.reference(
-            "refs/remotes/origin/tracked",
-            tracked_oid,
-            true,
-            "create remote tracked",
-        )
-        .expect("remote tracked");
-        let mut tracked = repo
-            .find_branch("tracked", git2::BranchType::Local)
-            .expect("tracked branch");
-        tracked
-            .set_upstream(Some("origin/tracked"))
-            .expect("set upstream");
-
-        let remote_only_oid = commit_on_ref(
-            &repo,
-            "refs/remotes/origin/remote-only",
-            "remote-only",
-            6_000,
-        );
-        let _ = remote_only_oid;
-
-        let default_branch = repo
-            .head()
-            .expect("head")
-            .shorthand()
-            .expect("default branch")
-            .to_string();
-
-        let items = list_branches_sync(repo_path.to_str().expect("utf8 path")).expect("sync");
-        let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "alpha",
-                "beta",
-                default_branch.as_str(),
-                "tracked",
-                "remote-only"
-            ]
-        );
-        assert_eq!(items[0].tracking, BranchTrackingDto::LocalOnly);
-        assert_eq!(items[3].tracking, BranchTrackingDto::LocalRemote);
-        assert_eq!(items[4].tracking, BranchTrackingDto::RemoteOnly);
-    }
-
-    #[test]
-    fn list_branches_hidden_flag_from_db() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config_path = dir.path().join("config.toml");
-        let db_path = dir.path().join("workpot.db");
-        std::fs::write(&config_path, "watch_roots = []\nexcludes = []\n").expect("config");
-        let ctx = AppState::open_with_paths(config_path, db_path).expect("open");
-        let repo_path = dir.path().join("sample");
-        std::fs::create_dir_all(&repo_path).expect("mkdir");
-        let repo = git2::Repository::init(&repo_path).expect("init");
-        let sig = git2::Signature::now("test", "test@example.com").expect("sig");
-        let tree_id = repo.index().expect("index").write_tree().expect("tree");
-        let tree = repo.find_tree(tree_id).expect("tree");
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .expect("commit");
-        commit_on_ref(&repo, "refs/heads/feature", "feature", 2_000);
-        let record = ctx.register_manual(&repo_path).expect("register");
-        let path_str = record.path.display().to_string();
-        ctx.set_branch_hidden(&path_str, "feature", true)
-            .expect("hide feature");
-
-        let hidden = ctx
-            .list_hidden_branches(&path_str)
-            .expect("list hidden")
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        let mut items = list_branches_sync(repo_path.to_str().expect("utf8 path")).expect("sync");
-        for item in &mut items {
-            item.hidden = hidden.contains(&item.name);
-        }
-
-        let feature = items.iter().find(|i| i.name == "feature").expect("feature");
-        assert!(feature.hidden);
-        let default_branch = items.iter().find(|i| i.checked_out).expect("default");
-        assert!(!default_branch.hidden);
-    }
-
-    #[test]
-    fn list_branches_prefer_catalog_falls_back_when_empty() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo_path = dir.path().join("repo");
-        let repo = git2::Repository::init(&repo_path).expect("init");
-        let sig = git2::Signature::now("test", "test@example.com").expect("sig");
-        let tree_id = repo.index().expect("index").write_tree().expect("tree");
-        let tree = repo.find_tree(tree_id).expect("tree");
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .expect("commit");
-
-        let path = repo_path.to_str().expect("utf8");
-        let from_git = list_branches_sync(path).expect("git");
-        let from_prefer = list_branches_prefer_catalog(path, Vec::new()).expect("prefer");
-        assert_eq!(from_prefer, from_git);
-    }
-
-    #[test]
-    fn list_branches_from_catalog_joins_local_and_remote() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo_path = dir.path().join("repo");
-        let repo = git2::Repository::init(&repo_path).expect("init");
-        repo.remote("origin", "/tmp/unused-remote")
-            .expect("add remote");
-
-        commit_on_ref(&repo, "HEAD", "main", 1_000);
-        commit_on_ref(&repo, "refs/heads/alpha", "alpha", 5_000);
-        let tracked_oid = commit_on_ref(&repo, "refs/heads/tracked", "tracked", 4_000);
-        repo.reference(
-            "refs/remotes/origin/tracked",
-            tracked_oid,
-            true,
-            "create remote tracked",
-        )
-        .expect("remote tracked");
-        let mut tracked = repo
-            .find_branch("tracked", git2::BranchType::Local)
-            .expect("tracked branch");
-        tracked
-            .set_upstream(Some("origin/tracked"))
-            .expect("set upstream");
-        commit_on_ref(
-            &repo,
-            "refs/remotes/origin/remote-only",
-            "remote-only",
-            6_000,
-        );
-
-        let default_branch = repo
-            .head()
-            .expect("head")
-            .shorthand()
-            .expect("default branch")
-            .to_string();
-
-        let refs = vec![
-            BranchRef {
-                name: default_branch.clone(),
-                kind: BranchKind::Local,
-                tip_oid: None,
-                remote_name: String::new(),
+    fn branch_list_item_dto_json_contract() {
+        let item = |name: &str, tracking| BranchListItem {
+            name: name.to_string(),
+            checked_out: false,
+            tracking,
+            ahead: None,
+            behind: None,
+            hidden: false,
+        };
+        let dtos: Vec<BranchListItemDto> = [
+            BranchListItem {
+                hidden: true,
+                ..item("alpha", BranchTracking::LocalOnly)
             },
-            BranchRef {
-                name: "alpha".into(),
-                kind: BranchKind::Local,
-                tip_oid: None,
-                remote_name: String::new(),
+            BranchListItem {
+                checked_out: true,
+                ahead: Some(2),
+                behind: Some(1),
+                ..item("main", BranchTracking::LocalRemote)
             },
-            BranchRef {
-                name: "tracked".into(),
-                kind: BranchKind::Local,
-                tip_oid: None,
-                remote_name: String::new(),
-            },
-            BranchRef {
-                name: "tracked".into(),
-                kind: BranchKind::Remote,
-                tip_oid: None,
-                remote_name: "origin".into(),
-            },
-            BranchRef {
-                name: "remote-only".into(),
-                kind: BranchKind::Remote,
-                tip_oid: None,
-                remote_name: "origin".into(),
-            },
-        ];
-
-        let path = repo_path.to_str().expect("utf8");
-        let items = list_branches_prefer_catalog(path, refs).expect("catalog");
-        let by_name: std::collections::HashMap<_, _> =
-            items.iter().map(|i| (i.name.as_str(), i)).collect();
+            item("feature/x", BranchTracking::RemoteOnly),
+        ]
+        .map(BranchListItemDto::from)
+        .into();
 
         assert_eq!(
-            by_name.get("alpha").expect("alpha").tracking,
-            BranchTrackingDto::LocalOnly
+            serde_json::to_value(&dtos).expect("json"),
+            serde_json::json!([
+                {
+                    "name": "alpha", "checked_out": false, "tracking": "local_only",
+                    "ahead": null, "behind": null, "hidden": true
+                },
+                {
+                    "name": "main", "checked_out": true, "tracking": "local_remote",
+                    "ahead": 2, "behind": 1, "hidden": false
+                },
+                {
+                    "name": "feature/x", "checked_out": false, "tracking": "remote_only",
+                    "ahead": null, "behind": null, "hidden": false
+                },
+            ])
         );
-        assert_eq!(
-            by_name.get("tracked").expect("tracked").tracking,
-            BranchTrackingDto::LocalRemote
-        );
-        assert_eq!(
-            by_name.get("remote-only").expect("remote-only").tracking,
-            BranchTrackingDto::RemoteOnly
-        );
-        assert!(
-            by_name
-                .get(default_branch.as_str())
-                .expect("default")
-                .checked_out
-        );
-
-        let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["alpha", default_branch.as_str(), "tracked", "remote-only"]
-        );
-    }
-
-    #[test]
-    fn list_location_branches_empty_until_synced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config_path = dir.path().join("config.toml");
-        let db_path = dir.path().join("workpot.db");
-        std::fs::write(&config_path, "watch_roots = []\nexcludes = []\n").expect("config");
-        let ctx = AppState::open_with_paths(config_path, db_path).expect("open");
-        let repo_path = dir.path().join("sample");
-        std::fs::create_dir_all(&repo_path).expect("mkdir");
-        let repo = git2::Repository::init(&repo_path).expect("init");
-        let sig = git2::Signature::now("test", "test@example.com").expect("sig");
-        let tree_id = repo.index().expect("index").write_tree().expect("tree");
-        let tree = repo.find_tree(tree_id).expect("tree");
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .expect("commit");
-        let record = ctx.register_manual(&repo_path).expect("register");
-        let path_str = record.path.display().to_string();
-
-        assert!(
-            ctx.list_location_branches(&path_str)
-                .expect("list")
-                .is_empty(),
-            "manual register does not populate branches — list_branches falls back to git2"
-        );
-
-        let git_items = list_branches_prefer_catalog(&path_str, Vec::new()).expect("fallback");
-        assert!(!git_items.is_empty());
-        assert!(git_items.iter().any(|i| i.checked_out));
     }
 
     #[test]

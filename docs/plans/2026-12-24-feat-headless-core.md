@@ -227,6 +227,8 @@ A CI job on `ubuntu-latest` that runs `cargo test -p workpot-core -p workpot-cli
 
 ### S3: Move branch listing into the core
 
+status: done
+
 #### Deliverable
 
 `workpot-core` lists branches with tracking kind, ahead/behind, checked-out and hidden flags, already sorted. The code moves out of `src-tauri/src/commands.rs`, from `remote_branch_short_name` to `list_branches_sync`, including `list_branches_prefer_catalog`, `list_branches_from_catalog` and `compare_branch_items`. The new entry point is `AppState::list_branches(path)`, which also applies the hidden flags that the tray command adds today. The tray command becomes a thin call that maps the result to its DTO, with the same JSON as before.
