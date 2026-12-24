@@ -551,9 +551,10 @@ fn shutdown_request_returns_when_everything_is_released() {
 
 /// Ends when both directions are full: the service is then stuck writing a response.
 fn send_without_reading(client: &mut RawClient) {
+    assert_eq!(client.ask(&hello(0))["id"], 0, "accepted");
     let stream = client.reader.get_mut();
     stream
-        .set_write_timeout(Some(Duration::from_millis(200)))
+        .set_write_timeout(Some(Duration::from_secs(1)))
         .expect("timeout");
     let requests = format!("{}\n", hello(1)).repeat(1000);
     while stream.write_all(requests.as_bytes()).is_ok() {}

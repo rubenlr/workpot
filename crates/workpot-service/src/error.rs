@@ -25,6 +25,13 @@ pub enum ServiceError {
     #[error("{0} is in use by another process; set WORKPOT_SOCKET to another path")]
     SocketInUse(PathBuf),
 
+    #[error(
+        "a service holds {} but does not answer on {}; check that WORKPOT_SOCKET is the same for both",
+        lock.display(),
+        socket.display()
+    )]
+    NoAnswer { socket: PathBuf, lock: PathBuf },
+
     #[error("{0} exists and is not a socket; remove it or set WORKPOT_SOCKET to another path")]
     NotASocket(PathBuf),
 }

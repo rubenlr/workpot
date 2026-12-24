@@ -328,9 +328,14 @@ fn simultaneous_stops_all_succeed() {
 /// Keeps a service busy with stopping: it waits for a client that does not read its answers.
 fn hold_up_shutdown(home: &Home) -> UnixStream {
     let mut deaf = UnixStream::connect(home.socket()).expect("connect");
-    deaf.set_write_timeout(Some(Duration::from_millis(200)))
+    deaf.set_read_timeout(Some(HANG)).expect("timeout");
+    deaf.set_write_timeout(Some(Duration::from_secs(1)))
         .expect("timeout");
-    let requests = "{\"protocol\":1,\"id\":1,\"method\":\"service.hello\"}\n".repeat(1000);
+    let hello = "{\"protocol\":1,\"id\":1,\"method\":\"service.hello\"}\n";
+    // An answer proves that the service has accepted this client.
+    deaf.write_all(hello.as_bytes()).expect("write");
+    assert_eq!(deaf.read(&mut [0]).expect("answer"), 1);
+    let requests = hello.repeat(1000);
     while deaf.write_all(requests.as_bytes()).is_ok() {}
     deaf
 }
