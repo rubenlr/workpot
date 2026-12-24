@@ -32,7 +32,7 @@ pub struct PathParams {
     pub path: PathBuf,
 }
 
-/// A repo as the user names it: path, alias, name, or a remote repo that is not cloned.
+/// A repo as the user names it: absolute path, alias, name, or a remote repo that is not cloned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoParams {
     pub repo: String,

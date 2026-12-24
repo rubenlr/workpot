@@ -1,3 +1,6 @@
+//! Runs the methods. Every handler takes the catalog for itself, because a sync and whatever must
+//! not run beside one first need their turn.
+
 mod failure;
 
 use crate::protocol::{
@@ -11,9 +14,8 @@ use crate::turns::{Scope, SyncRequest};
 use failure::Failure;
 use serde::Serialize;
 use serde_json::Value;
-use workpot_core::domain::config::RemoteSource;
-use workpot_core::services::launch::prepare_open;
-use workpot_core::{AppState, resolve_repo_identifier};
+use workpot_core::services::launch;
+use workpot_core::{AppState, WorkpotError, resolve_repo_identifier};
 
 type Outcome = Result<Value, ErrorBody>;
 
@@ -35,147 +37,42 @@ pub(crate) fn call(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
 
 fn dispatch(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
     match request.method.as_str() {
-        method::HELLO => reply(&Hello {
-            service_version: crate::version().to_string(),
-            protocol: PROTOCOL_VERSION,
-            pid: std::process::id(),
-            started_at: shared.started_at,
-        }),
-        method::SHUTDOWN => done(),
-        method::PATHS => {
-            let state = shared.state();
-            reply(&Paths {
-                config: state.config_path().to_path_buf(),
-                database: state.database_path().to_path_buf(),
-            })
-        }
+        method::HELLO => hello(shared),
+        method::SHUTDOWN => reply(&Empty {}),
+        method::PATHS => paths(shared),
         method::CONFIG_GET => reply(&shared.state().config_snapshot().or_fail()?),
 
-        method::REPOS_LIST => reply(&RepoList {
-            repos: shared.state().list_repos().or_fail()?,
-        }),
-        method::REPOS_LIST_UNCLONED => reply(&UnclonedRepoList {
-            repos: shared.state().list_remote_only().or_fail()?,
-        }),
-        method::REPOS_ADD => {
-            let params: PathParams = request.params()?;
-            reply(&shared.state().register_manual(&params.path).or_fail()?)
-        }
-        method::REPOS_REMOVE => {
-            let params: PathParams = request.params()?;
-            shared.state().remove_repo(&params.path).or_fail()?;
-            done()
-        }
-        method::REPOS_CONVERT => convert(shared, &request.params()?),
-        method::REPOS_RESOLVE => {
-            let params: RepoParams = request.params()?;
-            reply(&ResolvedRepo {
-                path: resolve(&shared.state(), &params.repo)?,
-            })
-        }
-        method::REPOS_CLONE => {
-            let params: RepoParams = request.params()?;
-            reply(&shared.state().clone_remote(&params.repo).or_fail()?)
-        }
-        method::REPOS_PREPARE_OPEN => {
-            let params: RepoParams = request.params()?;
-            let state = shared.state();
-            let path = resolve(&state, &params.repo)?;
-            let target = prepare_open(&state, &path)
-                .map_err(|reason| ErrorBody::new(error_code::OPEN_FAILED, reason))?;
-            reply(&target)
-        }
-        method::REPOS_MARK_OPENED => {
-            let params: PathParams = request.params()?;
-            shared
-                .state()
-                .touch_last_opened_at(&params.path)
-                .or_fail()?;
-            done()
-        }
+        method::REPOS_LIST => list_repos(shared),
+        method::REPOS_LIST_UNCLONED => list_uncloned_repos(shared),
+        method::REPOS_ADD => add_repo(shared, &request.params()?),
+        method::REPOS_REMOVE => remove_repo(shared, &request.params()?),
+        method::REPOS_CONVERT => convert_repo(shared, &request.params()?),
+        method::REPOS_RESOLVE => resolve_repo(shared, &request.params()?),
+        method::REPOS_CLONE => clone_repo(shared, &request.params()?),
+        method::REPOS_PREPARE_OPEN => prepare_open(shared, &request.params()?),
+        method::REPOS_MARK_OPENED => mark_opened(shared, &request.params()?),
 
         method::SYNC_FULL => sync(shared, Scope::Full),
         method::SYNC_LOCAL => sync(shared, Scope::Local),
         method::SYNC_REMOTE => sync(shared, Scope::Remote),
 
-        method::REMOTES_LIST => reply(&RemoteSourceList {
-            remotes: shared.state().remote_source_statuses().or_fail()?,
-        }),
-        method::REMOTES_ADD => {
-            let source: RemoteSource = request.params()?;
-            shared.state().remotes_add(source).or_fail()?;
-            done()
-        }
-        method::REMOTES_SET => {
-            let params: SetRemoteParams = request.params()?;
-            shared
-                .state()
-                .remotes_set(&params.name, params.changes)
-                .or_fail()?;
-            done()
-        }
-        method::REMOTES_REMOVE => {
-            let params: RemoteNameParams = request.params()?;
-            shared.state().remotes_remove(&params.name).or_fail()?;
-            done()
-        }
+        method::REMOTES_LIST => list_remotes(shared),
+        method::REMOTES_ADD => done(shared.state().remotes_add(request.params()?)),
+        method::REMOTES_SET => set_remote(shared, request.params()?),
+        method::REMOTES_REMOVE => remove_remote(shared, &request.params()?),
 
-        method::EXCLUDES_LIST => reply(&ExcludeList {
-            excludes: shared.state().excludes_list().or_fail()?,
-        }),
-        method::EXCLUDES_REMOVE => {
-            let params: ExcludeParams = request.params()?;
-            shared.state().excludes_remove(&params.glob).or_fail()?;
-            done()
-        }
+        method::EXCLUDES_LIST => list_excludes(shared),
+        method::EXCLUDES_REMOVE => remove_exclude(shared, &request.params()?),
 
-        method::ROOTS_LIST => reply(&RootList {
-            roots: shared.state().roots_list().or_fail()?,
-        }),
-        method::ROOTS_ADD => {
-            let params: PathParams = request.params()?;
-            // Scans the new root, which is a sync.
-            shared.turns.alone(|| {
-                shared.state().roots_add(&params.path).or_fail()?;
-                done()
-            })
-        }
-        method::ROOTS_REMOVE => {
-            let params: RemoveRootParams = request.params()?;
-            shared
-                .state()
-                .roots_remove(&params.path, params.skip_prune)
-                .or_fail()?;
-            done()
-        }
+        method::ROOTS_LIST => list_roots(shared),
+        method::ROOTS_ADD => add_root(shared, &request.params()?),
+        method::ROOTS_REMOVE => remove_root(shared, &request.params()?),
 
-        method::TAGS_LIST => {
-            let params: RepoParams = request.params()?;
-            let state = shared.state();
-            let path = resolve(&state, &params.repo)?;
-            reply(&TagList {
-                tags: state.list_tags_for_repo(&path).or_fail()?,
-            })
-        }
-        method::TAGS_ADD => {
-            let params: TagParams = request.params()?;
-            let state = shared.state();
-            let path = resolve(&state, &params.repo)?;
-            state.add_tag(&path, &params.tag).or_fail()?;
-            done()
-        }
-        method::TAGS_REMOVE => {
-            let params: TagParams = request.params()?;
-            let state = shared.state();
-            let path = resolve(&state, &params.repo)?;
-            state.remove_tag(&path, &params.tag).or_fail()?;
-            done()
-        }
+        method::TAGS_LIST => list_tags(shared, &request.params()?),
+        method::TAGS_ADD => add_tag(shared, &request.params()?),
+        method::TAGS_REMOVE => remove_tag(shared, &request.params()?),
 
-        // The turn first, so that listing stays possible while this waits for a sync.
-        method::DB_RESET => shared
-            .turns
-            .alone(|| reply(&shared.state_mut().reset_database().or_fail()?)),
+        method::DB_RESET => reset_database(shared),
 
         unknown => Err(ErrorBody::new(
             error_code::UNKNOWN_METHOD,
@@ -187,18 +84,46 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>) -> Outcome {
     }
 }
 
-fn resolve(state: &AppState, repo: &str) -> Result<String, ErrorBody> {
-    resolve_repo_identifier(state, repo).or_fail()
+fn hello(shared: &Shared) -> Outcome {
+    reply(&Hello {
+        service_version: crate::version().to_string(),
+        protocol: PROTOCOL_VERSION,
+        pid: std::process::id(),
+        started_at: shared.started_at,
+    })
 }
 
-fn convert(shared: &Shared, params: &ConvertParams) -> Outcome {
+fn paths(shared: &Shared) -> Outcome {
+    let state = shared.state();
+    reply(&Paths {
+        config: state.config_path().to_path_buf(),
+        database: state.database_path().to_path_buf(),
+    })
+}
+
+fn list_repos(shared: &Shared) -> Outcome {
+    let repos = shared.state().list_repos().or_fail()?;
+    reply(&RepoList { repos })
+}
+
+fn list_uncloned_repos(shared: &Shared) -> Outcome {
+    let repos = shared.state().list_remote_only().or_fail()?;
+    reply(&UnclonedRepoList { repos })
+}
+
+fn add_repo(shared: &Shared, params: &PathParams) -> Outcome {
+    reply(&shared.state().register_manual(&params.path).or_fail()?)
+}
+
+fn remove_repo(shared: &Shared, params: &PathParams) -> Outcome {
+    done(shared.state().remove_repo(&params.path))
+}
+
+fn convert_repo(shared: &Shared, params: &ConvertParams) -> Outcome {
     let convert = || {
-        reply(
-            &shared
-                .state()
-                .convert_repo(&params.path, params.to, params.dry_run)
-                .or_fail()?,
-        )
+        let state = shared.state();
+        let converted = state.convert_repo(&params.path, params.to, params.dry_run);
+        reply(&converted.or_fail()?)
     };
     if params.dry_run {
         convert()
@@ -206,6 +131,27 @@ fn convert(shared: &Shared, params: &ConvertParams) -> Outcome {
         // Moves the repo, which a sync would take for a deleted one.
         shared.turns.alone(convert)
     }
+}
+
+fn resolve_repo(shared: &Shared, params: &RepoParams) -> Outcome {
+    let path = resolve(&shared.state(), &params.repo)?;
+    reply(&ResolvedRepo { path })
+}
+
+fn clone_repo(shared: &Shared, params: &RepoParams) -> Outcome {
+    reply(&shared.state().clone_remote(&params.repo).or_fail()?)
+}
+
+fn prepare_open(shared: &Shared, params: &RepoParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    let target = launch::prepare_open(&state, &path)
+        .map_err(|reason| ErrorBody::new(error_code::OPEN_FAILED, reason))?;
+    reply(&target)
+}
+
+fn mark_opened(shared: &Shared, params: &PathParams) -> Outcome {
+    done(shared.state().touch_last_opened_at(&params.path))
 }
 
 fn sync(shared: &Shared, scope: Scope) -> Outcome {
@@ -220,11 +166,81 @@ fn sync(shared: &Shared, scope: Scope) -> Outcome {
     })
 }
 
+fn list_remotes(shared: &Shared) -> Outcome {
+    let remotes = shared.state().remote_source_statuses().or_fail()?;
+    reply(&RemoteSourceList { remotes })
+}
+
+fn set_remote(shared: &Shared, params: SetRemoteParams) -> Outcome {
+    done(shared.state().remotes_set(&params.name, params.changes))
+}
+
+fn remove_remote(shared: &Shared, params: &RemoteNameParams) -> Outcome {
+    done(shared.state().remotes_remove(&params.name))
+}
+
+fn list_excludes(shared: &Shared) -> Outcome {
+    let excludes = shared.state().excludes_list().or_fail()?;
+    reply(&ExcludeList { excludes })
+}
+
+fn remove_exclude(shared: &Shared, params: &ExcludeParams) -> Outcome {
+    done(shared.state().excludes_remove(&params.glob))
+}
+
+fn list_roots(shared: &Shared) -> Outcome {
+    let roots = shared.state().roots_list().or_fail()?;
+    reply(&RootList { roots })
+}
+
+fn add_root(shared: &Shared, params: &PathParams) -> Outcome {
+    // Scans the new root, which is a sync.
+    shared
+        .turns
+        .alone(|| done(shared.state().roots_add(&params.path)))
+}
+
+fn remove_root(shared: &Shared, params: &RemoveRootParams) -> Outcome {
+    let state = shared.state();
+    done(state.roots_remove(&params.path, params.skip_prune))
+}
+
+fn list_tags(shared: &Shared, params: &RepoParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    let tags = state.list_tags_for_repo(&path).or_fail()?;
+    reply(&TagList { tags })
+}
+
+fn add_tag(shared: &Shared, params: &TagParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    done(state.add_tag(&path, &params.tag))
+}
+
+fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    done(state.remove_tag(&path, &params.tag))
+}
+
+fn reset_database(shared: &Shared) -> Outcome {
+    // The turn first, so that listing stays possible while this waits for a sync.
+    shared
+        .turns
+        .alone(|| reply(&shared.state_mut().reset_database().or_fail()?))
+}
+
+fn resolve(state: &AppState, repo: &str) -> Result<String, ErrorBody> {
+    resolve_repo_identifier(state, repo).or_fail()
+}
+
+fn done(result: Result<(), WorkpotError>) -> Outcome {
+    result.or_fail()?;
+    reply(&Empty {})
+}
+
 fn reply(value: &impl Serialize) -> Outcome {
     serde_json::to_value(value)
         .map_err(|e| ErrorBody::new(error_code::INTERNAL, format!("cannot send the result: {e}")))
-}
-
-fn done() -> Outcome {
-    reply(&Empty {})
 }
