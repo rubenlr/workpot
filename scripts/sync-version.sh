@@ -41,10 +41,6 @@ read_json_version() {
   node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.stdout.write(j.version||'')" "$1"
 }
 
-read_tauri_version() {
-  node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.stdout.write(j.version||'')" "$1"
-}
-
 # Prints "<crate> <version>" for each dependency on another workspace crate.
 read_workspace_dep_versions() {
   sed -nE 's|^(workpot-[a-z]+) = \{ path = "[^"]*", version = "([^"]*)".*|\1 \2|p' "$1"

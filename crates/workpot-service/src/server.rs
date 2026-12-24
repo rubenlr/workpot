@@ -7,7 +7,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use std::io::ErrorKind;
 use std::net::Shutdown as Direction;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -53,7 +53,7 @@ impl Default for Limits {
 pub(crate) struct Shared {
     pub(crate) limits: Limits,
     pub(crate) started_at: i64,
-    pub(crate) shutdown: Arc<Shutdown>,
+    shutdown: Arc<Shutdown>,
     pub(crate) connections: Connections,
     stopping: AtomicBool,
     pub(crate) state: AppState,
@@ -133,19 +133,7 @@ fn accept_until_shutdown(
     workers: &mut Vec<JoinHandle<()>>,
 ) -> Result<(), ServiceError> {
     let listener = socket.listener();
-    loop {
-        let mut fds = [
-            shared.shutdown.poll_fd(),
-            PollFd::new(listener, PollFlags::IN),
-        ];
-        match poll(&mut fds, None) {
-            Ok(_) => {}
-            Err(Errno::INTR) => continue,
-            Err(e) => return Err(io_error("could not wait for clients")(e.into())),
-        }
-        if !fds[0].revents().is_empty() {
-            return Ok(());
-        }
+    while wait_for_client(&shared.shutdown, listener)? {
         match listener.accept() {
             Ok((stream, _)) => {
                 workers.retain(|worker| !worker.is_finished());
@@ -156,6 +144,19 @@ fn accept_until_shutdown(
                 log::error!("could not accept a connection: {e}");
                 thread::sleep(ACCEPT_RETRY);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Returns `false` once the shutdown is triggered.
+fn wait_for_client(shutdown: &Shutdown, listener: &UnixListener) -> Result<bool, ServiceError> {
+    loop {
+        let mut fds = [shutdown.poll_fd(), PollFd::new(listener, PollFlags::IN)];
+        match poll(&mut fds, None) {
+            Ok(_) => return Ok(fds[0].revents().is_empty()),
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(io_error("could not wait for clients")(e.into())),
         }
     }
 }

@@ -1,7 +1,6 @@
 use crate::error::SocketPathTooLong;
 use crate::protocol::{
-    ErrorBody, Hello, MAX_REQUEST_BYTES, Outcome, PROTOCOL_VERSION, RepoList, Request, Response,
-    error_code, method,
+    ErrorBody, Hello, Outcome, PROTOCOL_VERSION, RepoList, Request, Response, error_code, method,
 };
 use crate::socket::check_path;
 use crate::wire::{LineError, LineReader, write_all};
@@ -39,9 +38,6 @@ pub enum ClientError {
 
     #[error("workpot service closed the connection")]
     Disconnected,
-
-    #[error("request is longer than {MAX_REQUEST_BYTES} bytes")]
-    RequestTooLarge,
 
     #[error("unexpected answer from the workpot service: {0}")]
     InvalidResponse(String),
@@ -130,7 +126,11 @@ impl Client {
             method: method.to_string(),
             params: json!({}),
         })?;
+        let result = self.receive(id, timeout)?;
+        serde_json::from_value(result).map_err(invalid_response)
+    }
 
+    fn receive(&self, id: u64, timeout: Option<Duration>) -> Result<Value, ClientError> {
         let line = LineReader::new(&self.stream, usize::MAX)
             .next_line(timeout)?
             .ok_or(ClientError::Disconnected)?;
@@ -140,9 +140,7 @@ impl Client {
             Outcome::Error(error) if response.id.is_none_or(|answered| answered == id) => {
                 Err(ClientError::Service(error))
             }
-            Outcome::Result(result) if response.id == Some(id) => {
-                serde_json::from_value(result).map_err(invalid_response)
-            }
+            Outcome::Result(result) if response.id == Some(id) => Ok(result),
             _ => Err(ClientError::InvalidResponse(format!(
                 "answer to request {:?} instead of {id}",
                 response.id
@@ -152,9 +150,6 @@ impl Client {
 
     fn send(&self, request: &Request) -> Result<(), ClientError> {
         let mut line = serde_json::to_vec(request).map_err(io::Error::from)?;
-        if line.len() > MAX_REQUEST_BYTES {
-            return Err(ClientError::RequestTooLarge);
-        }
         line.push(b'\n');
         match write_all(&self.stream, &line, WRITE_STALL_TIMEOUT) {
             // The service may have said why before it closed; reading comes next.

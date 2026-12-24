@@ -2,7 +2,6 @@ use crate::protocol::{ErrorBody, Hello, PROTOCOL_VERSION, RepoList, error_code, 
 use crate::server::Shared;
 use serde::Serialize;
 use serde_json::{Value, json};
-use workpot_core::WorkpotError;
 
 /// Run one method. Stopping the service is up to the connection, after it has answered.
 pub(crate) fn call(shared: &Shared, name: &str) -> Result<Value, ErrorBody> {
@@ -15,7 +14,7 @@ pub(crate) fn call(shared: &Shared, name: &str) -> Result<Value, ErrorBody> {
         }),
         method::SHUTDOWN => Ok(json!({})),
         method::REPOS_LIST => to_result(&RepoList {
-            repos: shared.state.list_repos().map_err(core_error)?,
+            repos: shared.state.list_repos().map_err(|e| internal(&e))?,
         }),
         unknown => Err(ErrorBody::new(
             error_code::UNKNOWN_METHOD,
@@ -29,10 +28,6 @@ pub(crate) fn call(shared: &Shared, name: &str) -> Result<Value, ErrorBody> {
 
 fn to_result(value: &impl Serialize) -> Result<Value, ErrorBody> {
     serde_json::to_value(value).map_err(|e| internal(&e))
-}
-
-fn core_error(error: WorkpotError) -> ErrorBody {
-    internal(&error)
 }
 
 fn internal(error: &dyn std::error::Error) -> ErrorBody {
