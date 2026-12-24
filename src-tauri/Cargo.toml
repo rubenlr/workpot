@@ -60,6 +60,6 @@ name = "tray_menu_gui"
 harness = false
 
 [dev-dependencies]
-git2 = { version = "0.21", features = ["vendored-libgit2"] }
+git2 = { version = "0.22", features = ["vendored-libgit2"] }
 tempfile = "3"
 workpot-core = { path = "../crates/workpot-core", version = "0.0.9" }
