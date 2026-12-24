@@ -256,9 +256,15 @@ fn sync_shows_what_the_service_could_not_do() {
     git.arg("-C").arg(&repo).args(["remote", "add", "origin"]);
     let added = git.arg(home.path().join("no-remote")).status();
     assert!(added.expect("git").success());
-    for directory in ["root", "gone"] {
-        succeed(&home, &["roots", "add", directory]);
-    }
+    succeed(&home, &["roots", "add", "gone"]);
+    let mut add = home.command(&["roots", "add", "root"]);
+    add.current_dir(home.path());
+    let added = output(add);
+    assert_eq!(stdout(&added), "watch root added: root\n");
+    assert!(
+        stderr(&added).starts_with("warning: fetch failed for "),
+        "{added:?}"
+    );
     fs::remove_dir(&gone).expect("rmdir");
 
     for args in [&["sync"][..], &["sync", "local"]] {

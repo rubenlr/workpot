@@ -37,9 +37,8 @@ pub enum ClientError {
     #[error("{0} belongs to another user; set WORKPOT_SOCKET to a path in a private directory")]
     Untrusted(PathBuf),
 
-    /// A command that ran as root with the home directory of the user leaves such a service.
     #[error(
-        "the workpot service on {0} belongs to another user; if it was started with sudo, stop it with `sudo workpot serve --stop`"
+        "not allowed to use the workpot service on {0}; if it was started with sudo, stop it with `sudo -E workpot serve --stop`"
     )]
     NotPermitted(PathBuf),
 

@@ -150,8 +150,8 @@ impl Client {
         Ok(list.roots)
     }
 
-    pub fn add_root(&mut self, path: &Path) -> Result<()> {
-        self.run(method::ROOTS_ADD, &path_params(path))
+    pub fn add_root(&mut self, path: &Path) -> Result<LocalCatalogSyncSummary> {
+        self.request(method::ROOTS_ADD, &path_params(path))
     }
 
     pub fn remove_root(&mut self, path: &Path, skip_prune: bool) -> Result<()> {

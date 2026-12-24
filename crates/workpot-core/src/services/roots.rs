@@ -1,11 +1,13 @@
 use crate::AppState;
 use crate::domain::SOURCE_SCAN;
 use crate::error::{Result, WorkpotError};
+use crate::services::local_catalog_sync::LocalCatalogSyncSummary;
 use crate::services::paths;
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
-pub fn add_root(state: &AppState, path: &Path) -> Result<()> {
+/// Returns the summary of the sync that fills the catalog from the new root.
+pub fn add_root(state: &AppState, path: &Path) -> Result<LocalCatalogSyncSummary> {
     let canonical = canonicalize_watch_root(path)?;
 
     state.update_config(|config| {
@@ -28,16 +30,15 @@ pub fn add_root(state: &AppState, path: &Path) -> Result<()> {
         Ok(())
     })?;
 
-    if let Err(e) = state.run_local_catalog_sync() {
+    state.run_local_catalog_sync().or_else(|e| {
         // By value: another root may have been added while the sync ran.
         state.update_config(|config| {
             config.watch_roots.retain(|root| *root != canonical);
             Ok(())
         })?;
         prune_scan_repos_under_root(state, &canonical)?;
-        return Err(e);
-    }
-    Ok(())
+        Err(e)
+    })
 }
 
 pub fn list_roots(state: &AppState) -> Vec<PathBuf> {

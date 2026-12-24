@@ -206,9 +206,9 @@ fn list_roots(shared: &Shared) -> Outcome {
 
 fn add_root(shared: &Shared, params: &PathParams, wanted: Wanted<'_>) -> Outcome {
     // Scans the new root, which is a sync.
-    shared
-        .turns
-        .alone(wanted, || done(shared.state().roots_add(&params.path)))
+    shared.turns.alone(wanted, || {
+        reply(&shared.state().roots_add(&params.path).or_fail()?)
+    })
 }
 
 fn remove_root(shared: &Shared, params: &RemoveRootParams) -> Outcome {

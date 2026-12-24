@@ -158,7 +158,7 @@ fn relative_paths_are_refused_because_the_service_runs_elsewhere() {
         client.add_repo(relative).map(|_| ()),
         client.remove_repo(relative),
         client.mark_opened(relative),
-        client.add_root(relative),
+        client.add_root(relative).map(|_| ()),
         client.remove_root(relative, false),
         client
             .convert_repo(relative, ConvertTarget::Bare, true)

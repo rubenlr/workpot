@@ -46,6 +46,8 @@ impl Autostart {
     fn begin() -> anyhow::Result<Self> {
         let program = this_program().context("could not find the workpot program")?;
         let log_path = paths::service_log_file()?;
+        // Before the log exists, which would belong to root then.
+        workpot_service::check_owner(log_path.parent().unwrap_or(&log_path))?;
         let (log, output) = ServiceLog::open(&log_path)
             .with_context(|| format!("could not open {}", log_path.display()))?;
         let child = spawn_service(&program, output)

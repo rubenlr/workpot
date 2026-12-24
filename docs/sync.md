@@ -21,7 +21,7 @@ workpot sync remote  # remote catalog only (index, auto-clone, prune per source 
 
 Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Concurrent runs in the tray are guarded so overlapping triggers skip.
 
-`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. The command shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
+`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
 
 ## Local catalog sync (`sync-local-catalog`)
 

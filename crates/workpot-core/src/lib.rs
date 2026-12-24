@@ -306,7 +306,7 @@ impl AppState {
         roots::reload_config(self)
     }
 
-    pub fn roots_add(&self, path: &Path) -> Result<()> {
+    pub fn roots_add(&self, path: &Path) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
         roots::add_root(self, path)
     }
 

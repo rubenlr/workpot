@@ -89,7 +89,8 @@ pub mod method {
 
     /// Returns [`RootList`](super::RootList).
     pub const ROOTS_LIST: &str = "roots.list";
-    /// Add a watch root and scan it. [`PathParams`](super::PathParams).
+    /// Add a watch root and scan it. [`PathParams`](super::PathParams). Returns
+    /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
     pub const ROOTS_ADD: &str = "roots.add";
     /// [`RemoveRootParams`](super::RemoveRootParams).
     pub const ROOTS_REMOVE: &str = "roots.remove";

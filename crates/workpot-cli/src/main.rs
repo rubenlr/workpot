@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol, RemoteProvider, RemoteSource};
 use workpot_core::infra::paths;
 use workpot_core::services::launch::start_editor;
+use workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary;
 use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
@@ -547,6 +548,12 @@ fn print_remote_summary(summary: &workpot_core::services::remote_catalog_sync::R
     }
 }
 
+fn print_warnings(summary: &LocalCatalogSyncSummary) {
+    for warning in &summary.warnings {
+        eprintln!("warning: {warning}");
+    }
+}
+
 fn run_sync_cmd(scope: Option<SyncCommands>) -> anyhow::Result<()> {
     let mut client = connect()?;
     let (label, summary) = match scope {
@@ -569,9 +576,7 @@ fn run_sync_cmd(scope: Option<SyncCommands>) -> anyhow::Result<()> {
         "{label}: +{} -{} skipped {} / git: {} refreshed, {} errors",
         summary.added, summary.removed, summary.skipped, summary.git_refreshed, summary.git_errors
     );
-    for warning in &summary.warnings {
-        eprintln!("warning: {warning}");
-    }
+    print_warnings(&summary);
     Ok(())
 }
 
@@ -862,10 +867,11 @@ fn run_roots(sub: RootsCommands) -> anyhow::Result<()> {
     match sub {
         RootsCommands::Add { path } => {
             let path = PathArg::new(path)?;
-            connect()?
+            let summary = connect()?
                 .add_root(path.absolute())
                 .map_err(|e| map_roots_error(path.as_typed(e)))?;
             println!("watch root added: {}", path.typed().display());
+            print_warnings(&summary);
         }
         RootsCommands::List => {
             for root in connect()?.list_roots()? {
