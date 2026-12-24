@@ -189,6 +189,22 @@ mod tests {
     }
 
     #[test]
+    fn only_an_older_service_gets_the_hint_to_restart_it() {
+        let refused = |code| ClientError::Service(ErrorBody::new(code, "refused"));
+        for map in [
+            map_open_error,
+            map_tag_error,
+            map_pin_error,
+            map_input_error,
+            |e| map_git_error(e, "push"),
+        ] {
+            let older = hint(&map(refused(error_code::UNKNOWN_METHOD))).expect("hint");
+            assert!(older.contains("restart the service"), "{older}");
+            assert_eq!(hint(&map(refused(error_code::INVALID_INPUT))), None);
+        }
+    }
+
+    #[test]
     fn other_errors_keep_their_message() {
         let body = ErrorBody::new(error_code::INTERNAL, "disk full");
         assert_eq!(explain(ClientError::Service(body)).to_string(), "disk full");

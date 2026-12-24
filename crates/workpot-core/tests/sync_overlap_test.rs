@@ -16,7 +16,7 @@ use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInf
 use workpot_core::services::remote_prune;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
-use workpot_core::{AppContext, SyncDirection, run_repo_sync};
+use workpot_core::{AppContext, RepoTurn, SyncDirection, run_repo_sync};
 
 const HANG: Duration = Duration::from_secs(20);
 
@@ -155,6 +155,22 @@ fn no_scan_runs_while_a_clone_is_deleted() {
             true
         });
         assert_eq!(report.pruned, 1);
+    });
+    assert!(!web.exists());
+}
+
+/// Otherwise it could delete a clone in the middle of a pull or a branch switch.
+#[test]
+fn clone_is_not_deleted_while_somebody_works_on_it() {
+    let (env, web) = env_with_a_prunable_clone();
+    let turn = RepoTurn::wait(&web);
+
+    thread::scope(|scope| {
+        let sync = scope.spawn(|| env.ctx.run_remote_catalog_sync(true).expect("sync"));
+        thread::sleep(Duration::from_millis(300));
+        assert!(web.join(".git").is_dir(), "did not wait");
+        drop(turn);
+        assert_eq!(sync.join().expect("sync").pruned, 1);
     });
     assert!(!web.exists());
 }

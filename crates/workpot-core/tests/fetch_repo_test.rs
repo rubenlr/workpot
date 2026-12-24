@@ -24,6 +24,22 @@ fn invalid_template_errs_without_running() {
     );
 }
 
+#[test]
+fn password_in_a_url_is_not_part_of_the_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bare = dir.path().join("sample.git");
+    bare_with_url_only_origin(&bare);
+    let print = "echo https://me:s3cret@git.example.com/a.git";
+
+    for fetch_cmd in [
+        format!("sh -c '{print} >&2; exit 1' {{path}}"),
+        format!("sh -c '{print}; exit 1' {{path}}"),
+    ] {
+        let err = fetch_repo(&bare, &fetch_cmd).expect_err("exit 1");
+        assert!(err.contains("https://***@git.example.com/a.git"), "{err}");
+    }
+}
+
 fn bare_with_url_only_origin(bare: &std::path::Path) {
     let status = common::git_cmd()
         .args(["init", "--bare", "-q", "-b", "main"])
