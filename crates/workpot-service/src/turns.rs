@@ -1,6 +1,7 @@
 //! One sync at a time, whoever asks for it, and nothing else that must not run beside one.
 
-use crate::protocol::{ErrorBody, RunningSync, error_code};
+use crate::events::Events;
+use crate::protocol::{ErrorBody, Event, RunningSync, error_code, event};
 use crate::server::unix_now;
 use serde_json::Value;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -57,17 +58,46 @@ struct Queue {
 pub(crate) struct Turns {
     queue: Mutex<Queue>,
     changed: Condvar,
+    events: Arc<Events>,
 }
 
 /// Ends when dropped, also after a panic.
 struct Turn<'a> {
     turns: &'a Turns,
     run: Arc<Run>,
+    is_announced: bool,
+}
+
+impl Turn<'_> {
+    /// Whoever asks what runs, or waits for this turn, sees its end before `sync.finished`; the
+    /// next `sync.started` comes after it.
+    fn work(mut self, work: impl FnOnce() -> Outcome) -> Outcome {
+        if let Some(scope) = self.run.scope {
+            self.is_announced = true;
+            self.turns.events.publish(Event {
+                scope: Some(scope.as_str().to_string()),
+                ..Event::new(event::SYNC_STARTED)
+            });
+        }
+        let outcome = work();
+        self.run.outcome.get_or_init(|| outcome).clone()
+    }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        self.turns.queue().current = None;
+        let mut queue = self.turns.queue();
+        queue.current = None;
+        if self.is_announced {
+            let succeeded = matches!(self.run.outcome.get(), Some(Ok(_)));
+            // Under the lock of the queue, so that the next sync cannot be announced before.
+            self.turns.events.publish(Event {
+                scope: self.run.scope.map(|scope| scope.as_str().to_string()),
+                ok: Some(succeeded),
+                ..Event::new(event::SYNC_FINISHED)
+            });
+        }
+        drop(queue);
         self.turns.changed.notify_all();
     }
 }
@@ -79,14 +109,19 @@ enum Place<'a> {
 }
 
 impl Turns {
+    /// Tells the syncs to `events`.
+    pub(crate) fn new(events: Arc<Events>) -> Self {
+        Self {
+            events,
+            ..Self::default()
+        }
+    }
+
     /// Run `sync`, or wait for a running one that does the same and return its outcome.
     pub(crate) fn sync(&self, request: SyncRequest, sync: impl FnOnce() -> Outcome) -> Outcome {
         let scope = Some(request.scope);
         match self.join_or_start(Some(request), scope)? {
-            Place::Started(turn) => {
-                let outcome = sync();
-                turn.run.outcome.get_or_init(|| outcome).clone()
-            }
+            Place::Started(turn) => turn.work(sync),
             Place::Joined(run) => run.outcome.get().cloned().unwrap_or_else(|| {
                 Err(ErrorBody::new(
                     error_code::INTERNAL,
@@ -104,11 +139,10 @@ impl Turns {
         wanted: &dyn Fn() -> bool,
         work: impl FnOnce() -> Outcome,
     ) -> Outcome {
-        let _turn = self.join_or_start(None, scope)?;
-        if !wanted() {
-            return Err(ErrorBody::cancelled());
+        match self.join_or_start(None, scope)? {
+            Place::Started(turn) if wanted() => turn.work(work),
+            _ => Err(ErrorBody::cancelled()),
         }
-        work()
     }
 
     /// The sync that has the turn. Does not wait for it.
@@ -164,7 +198,11 @@ impl Turns {
             outcome: OnceLock::new(),
         });
         queue.current = Some(Arc::clone(&run));
-        Ok(Place::Started(Turn { turns: self, run }))
+        Ok(Place::Started(Turn {
+            turns: self,
+            run,
+            is_announced: false,
+        }))
     }
 
     fn wait_for_end(&self, mut queue: MutexGuard<'_, Queue>, run: &Arc<Run>) {
@@ -349,5 +387,77 @@ mod tests {
             end.send(()).expect("still running");
             assert_eq!(running.join().expect("running"), Ok(Value::Null));
         });
+    }
+
+    /// Other threads start the next sync as soon as they can.
+    #[test]
+    fn syncs_are_told_one_after_the_other_with_their_outcome() {
+        const SYNCS: usize = 40;
+        let events = Arc::new(Events::default());
+        let (stream, _client) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let subscription = events
+            .subscribe(&Arc::new(stream), 1, usize::MAX)
+            .expect("subscribe");
+        let turns = &Turns::new(events);
+        thread::scope(|scope| {
+            for number in 0..SYNCS {
+                scope.spawn(move || {
+                    let kind = [Scope::Local, Scope::Remote][number % 2];
+                    let wanted = &|| true;
+                    match number % 4 {
+                        0 | 1 => turns.alone(Some(kind), wanted, || Ok(Value::Null)),
+                        2 => turns.alone(Some(kind), wanted, || Err(ErrorBody::stopping())),
+                        _ => turns.alone(None, wanted, || Ok(Value::Null)),
+                    }
+                });
+            }
+        });
+        let unwanted = turns.alone(Some(Scope::Local), &|| false, || panic!("must not start"));
+        unwanted.expect_err("not wanted");
+
+        let next = || match subscription.next(Duration::ZERO) {
+            crate::events::Next::Send { line, .. } => {
+                Some(serde_json::from_slice::<Event>(&line).expect("event"))
+            }
+            _ => None,
+        };
+        let mut outcomes = Vec::new();
+        while let Some(started) = next() {
+            let finished = next().expect("every sync ends");
+            assert_eq!(started.event, event::SYNC_STARTED);
+            assert_eq!(finished.event, event::SYNC_FINISHED);
+            assert_eq!(started.scope, finished.scope);
+            outcomes.push((started.scope.expect("scope"), finished.ok.expect("ok")));
+        }
+        for expected in [("local", true), ("remote", true), ("local", false)] {
+            let count = outcomes
+                .iter()
+                .filter(|(scope, ok)| (scope.as_str(), *ok) == expected)
+                .count();
+            assert_eq!(count, SYNCS / 4, "{expected:?}");
+        }
+        assert_eq!(outcomes.len(), 3 * SYNCS / 4);
+    }
+
+    #[test]
+    fn sync_that_panics_is_told_as_failed() {
+        let events = Arc::new(Events::default());
+        let (stream, _client) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let subscription = events
+            .subscribe(&Arc::new(stream), 1, usize::MAX)
+            .expect("subscribe");
+        let turns = Turns::new(events);
+
+        joined_outcomes(&turns, || panic!("on purpose"));
+
+        let mut last = None;
+        while let crate::events::Next::Send { line, .. } = subscription.next(Duration::ZERO) {
+            last = Some(serde_json::from_slice::<Event>(&line).expect("event"));
+        }
+        let last = last.expect("events");
+        assert_eq!(
+            (last.event.as_str(), last.ok),
+            (event::SYNC_FINISHED, Some(false))
+        );
     }
 }

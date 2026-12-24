@@ -1,3 +1,4 @@
+pub mod changes;
 pub mod config_doc;
 pub mod db;
 pub mod git;

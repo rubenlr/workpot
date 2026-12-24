@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::AppState;
-use workpot_service::protocol::{MAX_REQUEST_BYTES, PROTOCOL_VERSION, error_code};
+use workpot_service::protocol::{MAX_REQUEST_BYTES, PROTOCOL_VERSION, error_code, method};
 use workpot_service::{Client, ClientError, Limits, Server, ServiceError, ServiceLock, Shutdown};
 
 fn hello(id: u64) -> String {
@@ -167,6 +167,23 @@ fn unknown_method_is_an_error_and_keeps_the_connection() {
 
     assert_eq!(response["error"]["code"], error_code::UNKNOWN_METHOD);
     assert_eq!(client.ask(&hello(2))["id"], 2);
+}
+
+/// `ALL` is what the documentation is compared with, so it must be what the service knows.
+#[test]
+fn every_listed_method_exists() {
+    let workspace = Workspace::new();
+    let service = workspace.start();
+    for name in method::ALL.iter().filter(|name| **name != method::SHUTDOWN) {
+        // Without parameters, most of them refuse to do anything.
+        let request = json!({"protocol": PROTOCOL_VERSION, "id": 1, "method": name});
+        let response = service.raw().ask(&request.to_string());
+        assert_ne!(
+            response["error"]["code"],
+            error_code::UNKNOWN_METHOD,
+            "{name}"
+        );
+    }
 }
 
 #[test]

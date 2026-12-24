@@ -1,4 +1,6 @@
+use crate::domain::Change;
 use crate::error::{Result, WorkpotError};
+use crate::infra::changes::{self, ChangeFeed, ChangeListener};
 use crate::infra::migrations;
 use crate::infra::store::{DatabaseReset, reset_database};
 use rusqlite::{Connection, OpenFlags};
@@ -18,30 +20,37 @@ pub struct DbPool {
     read: Slot,
     write: Slot,
     folders: Mutex<()>,
+    changes: ChangeFeed,
 }
 
 impl DbPool {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let mut write = Connection::open(path)?;
-        configure_connection(&mut write)?;
-        migrations::apply_migrations(&mut write)?;
-
-        let read = open_read_only(path)?;
-
+        let (read, write) = open_connections(path)?;
         Ok(Self {
             read: Mutex::new(Some(read)),
             write: Mutex::new(Some(write)),
             folders: Mutex::new(()),
+            changes: ChangeFeed::default(),
         })
+    }
+
+    /// From now on, tell `listener` what [`Self::with_write`] and [`Self::reset`] change.
+    pub(crate) fn set_change_listener(&mut self, listener: ChangeListener) {
+        self.changes.set_listener(listener);
     }
 
     /// Delete the database at `path`, which must be the one that this pool has open, and open a
     /// fresh one.
     pub(crate) fn reset(&mut self, path: &Path) -> Result<DatabaseReset> {
+        let reset = self.replace_database(path);
+        // Also after a failure, which may have deleted a part of the files.
+        if self.changes.put(vec![Change::Catalog]) {
+            self.changes.deliver();
+        }
+        reset
+    }
+
+    fn replace_database(&mut self, path: &Path) -> Result<DatabaseReset> {
         // Before deleting: the last connection to close deletes the WAL file by name, which would
         // be the one of the new database.
         for slot in [&mut self.read, &mut self.write] {
@@ -49,7 +58,9 @@ impl DbPool {
         }
         let reset = reset_database(path);
         // Also when a file could not be deleted: the old catalog is better than none.
-        *self = Self::open(path)?;
+        let (read, write) = open_connections(path)?;
+        self.read = Mutex::new(Some(read));
+        self.write = Mutex::new(Some(write));
         reset
     }
 
@@ -68,12 +79,38 @@ impl DbPool {
         with_connection(&self.read, f)
     }
 
+    /// Tells the listener of the changes what `f` has committed, after letting go of the
+    /// connection.
     pub fn with_write<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
-        with_connection(&self.write, f)
+        let mut has_changed = false;
+        let result = with_connection(&self.write, |conn| {
+            let result = f(conn);
+            // Also after an error: a part of the work may be committed.
+            has_changed = self.changes.put(changes::take(conn));
+            result
+        });
+        if has_changed {
+            self.changes.deliver();
+        }
+        result
     }
+}
+
+/// The one for reading and the one for writing.
+fn open_connections(path: &Path) -> Result<(Connection, Connection)> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut write = Connection::open(path)?;
+    configure_connection(&mut write)?;
+    migrations::apply_migrations(&mut write)?;
+    changes::watch(&write)?;
+
+    Ok((open_read_only(path)?, write))
 }
 
 /// A connection of its own for the database of an open [`DbPool`]. The one of the pool can be

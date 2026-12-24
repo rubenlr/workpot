@@ -4,7 +4,7 @@ use crate::domain::{
 };
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
-use crate::infra::git::{self, resolve_git_common_dir};
+use crate::infra::git::{self, BranchRef, resolve_git_common_dir};
 use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, discovery, git_state, paths};
 use globset::GlobSet;
@@ -1171,52 +1171,111 @@ pub(crate) fn refresh_location_git_graph(conn: &Connection, location_path: &str)
 }
 
 fn persist_location_git_graph(tx: &Transaction<'_>) -> Result<()> {
-    let paths = load_location_paths(tx)?;
-    for (path_key, _) in paths {
-        if let Err(e) = replace_worktrees(tx, &path_key) {
+    let locations: Vec<(String, Vec<WorktreeRow>)> = load_location_paths(tx)?
+        .into_iter()
+        .map(|(path_key, _)| {
+            let worktrees = worktrees_on_disk(&path_key);
+            (path_key, worktrees)
+        })
+        .collect();
+    // First for all of them: a worktree may have moved from one location to another.
+    for (path_key, worktrees) in &locations {
+        if let Err(e) = delete_stale_worktrees(tx, path_key, worktrees) {
+            log::warn!("delete stale worktrees of {path_key}: {e}");
+        }
+    }
+    for (path_key, worktrees) in &locations {
+        if let Err(e) = upsert_worktrees(tx, path_key, worktrees) {
             log::warn!("replace worktrees for {path_key}: {e}");
         }
-        if let Err(e) = replace_branches(tx, &path_key) {
+        if let Err(e) = replace_branches(tx, path_key) {
             log::warn!("replace branches for {path_key}: {e}");
         }
     }
     Ok(())
 }
 
-fn replace_worktrees(tx: &Transaction<'_>, location_path: &str) -> Result<()> {
-    tx.execute(
-        "DELETE FROM worktrees WHERE location_path = ?1",
-        params![location_path],
-    )?;
-    let rows = match git::list_worktree_rows(Path::new(location_path)) {
-        Ok(rows) => rows,
+/// Path and checked-out branch.
+type WorktreeRow = (String, Option<String>);
+
+/// None when the repo cannot be read.
+fn worktrees_on_disk(location_path: &str) -> Vec<WorktreeRow> {
+    match git::list_worktree_rows(Path::new(location_path)) {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|(path, head_branch)| (path.display().to_string(), head_branch))
+            .collect(),
         Err(e) => {
             log::warn!("list_worktree_rows {location_path}: {e}");
-            return Ok(());
+            Vec::new()
         }
-    };
-    for (wt_path, head_branch) in rows {
+    }
+}
+
+fn replace_worktrees(tx: &Transaction<'_>, location_path: &str) -> Result<()> {
+    let worktrees = worktrees_on_disk(location_path);
+    delete_stale_worktrees(tx, location_path, &worktrees)?;
+    upsert_worktrees(tx, location_path, &worktrees)
+}
+
+fn delete_stale_worktrees(
+    tx: &Transaction<'_>,
+    location_path: &str,
+    worktrees: &[WorktreeRow],
+) -> Result<()> {
+    let stored = tx
+        .prepare_cached("SELECT path FROM worktrees WHERE location_path = ?1")?
+        .query_map(params![location_path], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for path in stored {
+        if !worktrees.iter().any(|(kept, _)| *kept == path) {
+            tx.execute("DELETE FROM worktrees WHERE path = ?1", params![path])?;
+        }
+    }
+    Ok(())
+}
+
+/// A repo and its linked worktree can both be in the catalog, and git lists the same worktrees for
+/// each. A row stays with the location that has it, or it would go back and forth on every sync.
+fn upsert_worktrees(
+    tx: &Transaction<'_>,
+    location_path: &str,
+    worktrees: &[WorktreeRow],
+) -> Result<()> {
+    for (path, head_branch) in worktrees {
         tx.execute(
-            "INSERT OR REPLACE INTO worktrees (path, location_path, head_branch) VALUES (?1, ?2, ?3)",
-            params![wt_path.display().to_string(), location_path, head_branch],
+            "INSERT INTO worktrees (path, location_path, head_branch) VALUES (?1, ?2, ?3)
+             ON CONFLICT (path) DO UPDATE SET head_branch = excluded.head_branch
+             WHERE head_branch IS NOT excluded.head_branch",
+            params![path, location_path, head_branch],
         )?;
     }
     Ok(())
 }
 
+/// Writes only what differs, so that a refresh without news changes nothing.
 fn replace_branches(tx: &Transaction<'_>, location_path: &str) -> Result<()> {
-    tx.execute(
-        "DELETE FROM branches WHERE location_path = ?1",
-        params![location_path],
-    )?;
-    let refs = match git::list_branch_refs(Path::new(location_path)) {
-        Ok(refs) => refs,
-        Err(e) => {
-            log::warn!("list_branch_refs {location_path}: {e}");
-            return Ok(());
-        }
-    };
-    for branch in refs {
+    let refs = git::list_branch_refs(Path::new(location_path)).unwrap_or_else(|e| {
+        log::warn!("list_branch_refs {location_path}: {e}");
+        Vec::new()
+    });
+    let stored: HashSet<BranchRef> = catalog::list_location_branches(tx, location_path)?
+        .into_iter()
+        .collect();
+    let current: HashSet<&BranchRef> = refs.iter().collect();
+    for branch in stored.iter().filter(|branch| !current.contains(branch)) {
+        tx.execute(
+            "DELETE FROM branches
+             WHERE location_path = ?1 AND kind = ?2 AND name = ?3 AND remote_name = ?4",
+            params![
+                location_path,
+                branch.kind.as_str(),
+                branch.name,
+                branch.remote_name,
+            ],
+        )?;
+    }
+    for branch in refs.iter().filter(|branch| !stored.contains(branch)) {
         tx.execute(
             "INSERT OR IGNORE INTO branches (location_path, name, kind, tip_oid, remote_name)
              VALUES (?1, ?2, ?3, ?4, ?5)",

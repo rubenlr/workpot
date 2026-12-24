@@ -48,6 +48,7 @@ A local service does the work of the CLI and answers its requests on a Unix sock
 - Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
 - Pull, push, branch switch and conversion take turns on the same repo; different repos do not wait for each other. A sync does not wait: it neither fetches nor deletes a repo that is just being changed, and the next sync does. The tray does this among its own actions only, because it does not use the service yet.
 - A service that stops waits a few seconds for what is under way. A pull or push that takes longer goes on without it.
+- Your own programs can use the socket as well, and get an event when something in the catalog changes; [docs/api.md](api.md) describes the protocol. What the tray app changes gives no event yet.
 
 ### Tray menu and icon
 

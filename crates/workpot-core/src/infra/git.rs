@@ -682,7 +682,7 @@ pub fn ensure_repo_fetch_refspecs(path: &Path) -> Result<usize> {
 }
 
 /// Kind of branch ref for catalog persistence (`branches.kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BranchKind {
     Local,
     Remote,
@@ -707,7 +707,7 @@ impl BranchKind {
 }
 
 /// A local or remote branch tip suitable for the `branches` catalog table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BranchRef {
     pub name: String,
     pub kind: BranchKind,

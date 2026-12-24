@@ -3,6 +3,8 @@
 //! Request: `{"protocol":1,"id":1,"method":"repos.list","params":{}}`
 //! Response: `{"id":1,"result":…}` or `{"id":1,"error":{"code":"…","message":"…"}}`
 //!
+//! Event: `{"event":"repo.changed","seq":7,"time":1766650000,"path":"/…"}`
+//!
 //! A connection answers its requests in order; use another connection to run requests side by
 //! side. New optional fields do not change [`PROTOCOL_VERSION`]; anything breaking does. Two
 //! things stay the same in every version: this envelope, and `service.shutdown`.
@@ -13,185 +15,226 @@ pub use messages::{
     BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, Hello,
     HideBranchParams, Nullable, PathParams, Paths, Problem, RemoteNameParams, RemoteSourceList,
     RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, RunningSync, SetAliasParams,
-    SetNotesParams, SetPinnedParams, SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams,
-    SyncStatus, TagList, TagParams, UnclonedRepoList,
+    SetNotesParams, SetPinnedParams, SetRemoteParams, Status, Subscribed, SwitchedWorktree,
+    SyncBranchParams, SyncStatus, TagList, TagParams, UnclonedRepoList,
 };
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
+use std::path::PathBuf;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Longest request line, without its newline.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
+/// Constants for names that clients see, and `ALL` of them, to check that the documentation
+/// describes each one.
+macro_rules! names {
+    ($($(#[$doc:meta])* $name:ident = $text:literal;)*) => {
+        $($(#[$doc])* pub const $name: &str = $text;)*
+        pub const ALL: &[&str] = &[$($name),*];
+    };
+}
+
 /// Method names, with their parameters and result. Without a note, both are [`Empty`].
 ///
 /// Methods that take paths want them absolute.
 pub mod method {
-    /// Returns [`Hello`](super::Hello).
-    pub const HELLO: &str = "service.hello";
-    pub const SHUTDOWN: &str = "service.shutdown";
-    /// Returns [`Paths`](super::Paths).
-    pub const PATHS: &str = "service.paths";
-    /// Answers at once, also while a sync runs. Returns [`Status`](super::Status).
-    pub const STATUS: &str = "service.status";
+    names! {
+        /// Returns [`Hello`](super::Hello).
+        HELLO = "service.hello";
+        SHUTDOWN = "service.shutdown";
+        /// Returns [`Paths`](super::Paths).
+        PATHS = "service.paths";
+        /// Answers at once, also while a sync runs. Returns [`Status`](super::Status).
+        STATUS = "service.status";
 
-    /// Returns [`Config`](workpot_core::domain::Config).
-    pub const CONFIG_GET: &str = "config.get";
+        /// Returns [`Config`](workpot_core::domain::Config).
+        CONFIG_GET = "config.get";
 
-    /// Returns [`RepoList`](super::RepoList).
-    pub const REPOS_LIST: &str = "repos.list";
-    /// Indexed remote repos that are not cloned. Returns
-    /// [`UnclonedRepoList`](super::UnclonedRepoList).
-    pub const REPOS_LIST_UNCLONED: &str = "repos.list_uncloned";
-    /// [`PathParams`](super::PathParams); returns [`RepoRecord`](workpot_core::RepoRecord).
-    pub const REPOS_ADD: &str = "repos.add";
-    /// [`PathParams`](super::PathParams).
-    pub const REPOS_REMOVE: &str = "repos.remove";
-    /// [`ConvertParams`](super::ConvertParams); returns
-    /// [`ConvertResult`](workpot_core::services::repo_convert::ConvertResult).
-    pub const REPOS_CONVERT: &str = "repos.convert";
-    /// [`RepoParams`](super::RepoParams); returns [`ResolvedRepo`](super::ResolvedRepo).
-    pub const REPOS_RESOLVE: &str = "repos.resolve";
-    /// Clone an indexed remote repo. [`RepoParams`](super::RepoParams), without `path`; returns
-    /// [`CloneOutcome`](workpot_core::services::remote_clone::CloneOutcome).
-    pub const REPOS_CLONE: &str = "repos.clone";
-    /// Resolve a repo, clone it when its source policy allows that, and say what to open.
-    /// [`RepoParams`](super::RepoParams); returns
-    /// [`OpenTarget`](workpot_core::services::launch::OpenTarget).
-    pub const REPOS_PREPARE_OPEN: &str = "repos.prepare_open";
-    /// Record that a repo was opened. [`PathParams`](super::PathParams), with the `path` that
-    /// [`REPOS_PREPARE_OPEN`] returned.
-    pub const REPOS_MARK_OPENED: &str = "repos.mark_opened";
-    /// [`SetPinnedParams`](super::SetPinnedParams).
-    pub const REPOS_SET_PINNED: &str = "repos.set_pinned";
-    /// [`SetAliasParams`](super::SetAliasParams).
-    pub const REPOS_SET_ALIAS: &str = "repos.set_alias";
-    /// [`SetNotesParams`](super::SetNotesParams).
-    pub const REPOS_SET_NOTES: &str = "repos.set_notes";
-    /// Pull a branch where it is checked out. Waits, like [`REPOS_PUSH`], [`BRANCHES_SWITCH`],
-    /// [`REPOS_CONVERT`] and the fetch of a sync, until none of them runs on this repo.
-    /// [`SyncBranchParams`](super::SyncBranchParams); returns
-    /// [`SyncedBranch`](workpot_core::SyncedBranch).
-    pub const REPOS_PULL: &str = "repos.pull";
-    /// Push a local branch. Takes turns like [`REPOS_PULL`].
-    /// [`SyncBranchParams`](super::SyncBranchParams); returns
-    /// [`SyncedBranch`](workpot_core::SyncedBranch).
-    pub const REPOS_PUSH: &str = "repos.push";
+        /// Returns [`RepoList`](super::RepoList).
+        REPOS_LIST = "repos.list";
+        /// Indexed remote repos that are not cloned. Returns
+        /// [`UnclonedRepoList`](super::UnclonedRepoList).
+        REPOS_LIST_UNCLONED = "repos.list_uncloned";
+        /// [`PathParams`](super::PathParams); returns [`RepoRecord`](workpot_core::RepoRecord).
+        REPOS_ADD = "repos.add";
+        /// [`PathParams`](super::PathParams).
+        REPOS_REMOVE = "repos.remove";
+        /// [`ConvertParams`](super::ConvertParams); returns
+        /// [`ConvertResult`](workpot_core::services::repo_convert::ConvertResult).
+        REPOS_CONVERT = "repos.convert";
+        /// [`RepoParams`](super::RepoParams); returns [`ResolvedRepo`](super::ResolvedRepo).
+        REPOS_RESOLVE = "repos.resolve";
+        /// Clone an indexed remote repo. [`RepoParams`](super::RepoParams), without `path`; returns
+        /// [`CloneOutcome`](workpot_core::services::remote_clone::CloneOutcome).
+        REPOS_CLONE = "repos.clone";
+        /// Resolve a repo, clone it when its source policy allows that, and say what to open.
+        /// [`RepoParams`](super::RepoParams); returns
+        /// [`OpenTarget`](workpot_core::services::launch::OpenTarget).
+        REPOS_PREPARE_OPEN = "repos.prepare_open";
+        /// Record that a repo was opened. [`PathParams`](super::PathParams), with the `path` that
+        /// [`REPOS_PREPARE_OPEN`] returned.
+        REPOS_MARK_OPENED = "repos.mark_opened";
+        /// [`SetPinnedParams`](super::SetPinnedParams).
+        REPOS_SET_PINNED = "repos.set_pinned";
+        /// [`SetAliasParams`](super::SetAliasParams).
+        REPOS_SET_ALIAS = "repos.set_alias";
+        /// [`SetNotesParams`](super::SetNotesParams).
+        REPOS_SET_NOTES = "repos.set_notes";
+        /// Pull a branch where it is checked out. Waits, like [`REPOS_PUSH`], [`BRANCHES_SWITCH`],
+        /// [`REPOS_CONVERT`] and the fetch of a sync, until none of them runs on this repo.
+        /// [`SyncBranchParams`](super::SyncBranchParams); returns
+        /// [`SyncedBranch`](workpot_core::SyncedBranch).
+        REPOS_PULL = "repos.pull";
+        /// Push a local branch. Takes turns like [`REPOS_PULL`].
+        /// [`SyncBranchParams`](super::SyncBranchParams); returns
+        /// [`SyncedBranch`](workpot_core::SyncedBranch).
+        REPOS_PUSH = "repos.push";
 
-    /// [`RepoParams`](super::RepoParams); returns [`BranchList`](super::BranchList), with the
-    /// hidden branches.
-    pub const BRANCHES_LIST: &str = "branches.list";
-    /// [`HideBranchParams`](super::HideBranchParams).
-    pub const BRANCHES_SET_HIDDEN: &str = "branches.set_hidden";
-    /// Takes turns like [`REPOS_PULL`]. [`BranchParams`](super::BranchParams); returns
-    /// [`SwitchedWorktree`](super::SwitchedWorktree).
-    pub const BRANCHES_SWITCH: &str = "branches.switch";
+        /// [`RepoParams`](super::RepoParams); returns [`BranchList`](super::BranchList), with the
+        /// hidden branches.
+        BRANCHES_LIST = "branches.list";
+        /// [`HideBranchParams`](super::HideBranchParams).
+        BRANCHES_SET_HIDDEN = "branches.set_hidden";
+        /// Takes turns like [`REPOS_PULL`]. [`BranchParams`](super::BranchParams); returns
+        /// [`SwitchedWorktree`](super::SwitchedWorktree).
+        BRANCHES_SWITCH = "branches.switch";
 
-    /// Remote sources, then the local catalog. Returns
-    /// [`FullSyncSummary`](workpot_core::services::sync::FullSyncSummary).
-    pub const SYNC_FULL: &str = "sync.full";
-    /// Returns
-    /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
-    pub const SYNC_LOCAL: &str = "sync.local";
-    /// Returns
-    /// [`RemoteSyncSummary`](workpot_core::services::remote_catalog_sync::RemoteSyncSummary).
-    pub const SYNC_REMOTE: &str = "sync.remote";
+        /// Remote sources, then the local catalog. Returns
+        /// [`FullSyncSummary`](workpot_core::services::sync::FullSyncSummary).
+        SYNC_FULL = "sync.full";
+        /// Returns
+        /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
+        SYNC_LOCAL = "sync.local";
+        /// Returns
+        /// [`RemoteSyncSummary`](workpot_core::services::remote_catalog_sync::RemoteSyncSummary).
+        SYNC_REMOTE = "sync.remote";
 
-    /// Returns [`RemoteSourceList`](super::RemoteSourceList).
-    pub const REMOTES_LIST: &str = "remotes.list";
-    /// [`RemoteSource`](workpot_core::domain::config::RemoteSource).
-    pub const REMOTES_ADD: &str = "remotes.add";
-    /// [`SetRemoteParams`](super::SetRemoteParams).
-    pub const REMOTES_SET: &str = "remotes.set";
-    /// [`RemoteNameParams`](super::RemoteNameParams).
-    pub const REMOTES_REMOVE: &str = "remotes.remove";
+        /// Returns [`RemoteSourceList`](super::RemoteSourceList).
+        REMOTES_LIST = "remotes.list";
+        /// [`RemoteSource`](workpot_core::domain::config::RemoteSource).
+        REMOTES_ADD = "remotes.add";
+        /// [`SetRemoteParams`](super::SetRemoteParams).
+        REMOTES_SET = "remotes.set";
+        /// [`RemoteNameParams`](super::RemoteNameParams).
+        REMOTES_REMOVE = "remotes.remove";
 
-    /// Returns [`ExcludeList`](super::ExcludeList).
-    pub const EXCLUDES_LIST: &str = "excludes.list";
-    /// [`ExcludeParams`](super::ExcludeParams).
-    pub const EXCLUDES_REMOVE: &str = "excludes.remove";
+        /// Returns [`ExcludeList`](super::ExcludeList).
+        EXCLUDES_LIST = "excludes.list";
+        /// [`ExcludeParams`](super::ExcludeParams).
+        EXCLUDES_REMOVE = "excludes.remove";
 
-    /// Returns [`RootList`](super::RootList).
-    pub const ROOTS_LIST: &str = "roots.list";
-    /// Add a watch root and scan it. [`PathParams`](super::PathParams). Returns
-    /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
-    pub const ROOTS_ADD: &str = "roots.add";
-    /// [`RemoveRootParams`](super::RemoveRootParams).
-    pub const ROOTS_REMOVE: &str = "roots.remove";
+        /// Returns [`RootList`](super::RootList).
+        ROOTS_LIST = "roots.list";
+        /// Add a watch root and scan it. [`PathParams`](super::PathParams). Returns
+        /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
+        ROOTS_ADD = "roots.add";
+        /// [`RemoveRootParams`](super::RemoveRootParams).
+        ROOTS_REMOVE = "roots.remove";
 
-    /// [`RepoParams`](super::RepoParams); returns [`TagList`](super::TagList).
-    pub const TAGS_LIST: &str = "tags.list";
-    /// [`TagParams`](super::TagParams).
-    pub const TAGS_ADD: &str = "tags.add";
-    /// [`TagParams`](super::TagParams).
-    pub const TAGS_REMOVE: &str = "tags.remove";
+        /// [`RepoParams`](super::RepoParams); returns [`TagList`](super::TagList).
+        TAGS_LIST = "tags.list";
+        /// [`TagParams`](super::TagParams).
+        TAGS_ADD = "tags.add";
+        /// [`TagParams`](super::TagParams).
+        TAGS_REMOVE = "tags.remove";
 
-    /// Delete the catalog and start with an empty one. The configuration stays. Waits for running
-    /// requests, such as a clone; others go on until then. Returns
-    /// [`DatabaseReset`](workpot_core::infra::store::DatabaseReset).
-    pub const DB_RESET: &str = "db.reset";
+        /// Turn the connection into a stream of [`Event`](super::Event)s. The service answers no
+        /// further request on it. Returns [`Subscribed`](super::Subscribed).
+        EVENTS_SUBSCRIBE = "events.subscribe";
+
+        /// Delete the catalog and start with an empty one. The configuration stays. Waits for running
+        /// requests, such as a clone; others go on until then. Returns
+        /// [`DatabaseReset`](workpot_core::infra::store::DatabaseReset).
+        DB_RESET = "db.reset";
+    }
 }
 
 /// Stable values of [`ErrorBody::code`]. Strings, so that a client can meet a newer one.
 pub mod error_code {
-    /// Not one JSON object with `protocol`, `id` and `method`. The service then disconnects.
-    pub const MALFORMED_REQUEST: &str = "malformed_request";
-    /// Longer than [`super::MAX_REQUEST_BYTES`]. The service then disconnects.
-    pub const REQUEST_TOO_LARGE: &str = "request_too_large";
-    /// The body also carries `service_version` and `protocol`.
-    pub const UNSUPPORTED_PROTOCOL: &str = "unsupported_protocol";
-    pub const UNKNOWN_METHOD: &str = "unknown_method";
-    /// The parameters do not fit the method.
-    pub const INVALID_PARAMS: &str = "invalid_params";
-    /// The service then disconnects; try again later.
-    pub const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
-    /// The service is stopping and does not start this request any more.
-    pub const STOPPING: &str = "stopping";
-    /// The client disconnected before its request could begin.
-    pub const CANCELLED: &str = "cancelled";
-    /// Nothing that the caller can change, for example a database error.
-    pub const INTERNAL: &str = "internal";
+    names! {
+        /// Not one JSON object with `protocol`, `id` and `method`. The service then disconnects.
+        MALFORMED_REQUEST = "malformed_request";
+        /// Longer than [`super::MAX_REQUEST_BYTES`]. The service then disconnects.
+        REQUEST_TOO_LARGE = "request_too_large";
+        /// The body also carries `service_version` and `protocol`.
+        UNSUPPORTED_PROTOCOL = "unsupported_protocol";
+        UNKNOWN_METHOD = "unknown_method";
+        /// The parameters do not fit the method.
+        INVALID_PARAMS = "invalid_params";
+        /// The service then disconnects; try again later.
+        TOO_MANY_CONNECTIONS = "too_many_connections";
+        /// The connection can still be used for other requests.
+        TOO_MANY_SUBSCRIBERS = "too_many_subscribers";
+        /// The service is stopping and does not start this request any more.
+        STOPPING = "stopping";
+        /// The client disconnected before its request could begin.
+        CANCELLED = "cancelled";
+        /// Nothing that the caller can change, for example a database error.
+        INTERNAL = "internal";
 
-    /// No such repo, exclude or remote source.
-    pub const NOT_FOUND: &str = "not_found";
-    /// Also when a repo name is ambiguous; the message then lists the matches.
-    pub const INVALID_INPUT: &str = "invalid_input";
-    pub const INVALID_PATH: &str = "invalid_path";
-    pub const NOT_A_GIT_REPO: &str = "not_a_git_repo";
-    pub const ALREADY_REGISTERED: &str = "already_registered";
-    pub const WATCH_ROOT_NOT_FOUND: &str = "watch_root_not_found";
-    pub const WATCH_ROOT_ALREADY_EXISTS: &str = "watch_root_already_exists";
-    pub const LIMITS_EXCEEDED: &str = "limits_exceeded";
-    pub const PIN_CAP_EXCEEDED: &str = "pin_cap_exceeded";
-    pub const SYNC_CAP_EXCEEDED: &str = "sync_cap_exceeded";
-    pub const CONVERSION_PREFLIGHT: &str = "conversion_preflight";
-    pub const CONVERSION_FAILED: &str = "conversion_failed";
-    pub const CLONE_FAILED: &str = "clone_failed";
-    /// Switching the branch could lose work, or is not possible now.
-    pub const SWITCH_REFUSED: &str = "switch_refused";
-    /// A pull or push ran and failed. The detail is what it printed.
-    pub const GIT_FAILED: &str = "git_failed";
-    /// The repo was found but cannot be opened: not cloned, or cloning it failed.
-    pub const OPEN_FAILED: &str = "open_failed";
-    /// The change would make the configuration invalid.
-    pub const INVALID_CONFIG: &str = "invalid_config";
+        /// No such repo, exclude or remote source.
+        NOT_FOUND = "not_found";
+        /// Also when a repo name is ambiguous; the message then lists the matches.
+        INVALID_INPUT = "invalid_input";
+        INVALID_PATH = "invalid_path";
+        NOT_A_GIT_REPO = "not_a_git_repo";
+        ALREADY_REGISTERED = "already_registered";
+        WATCH_ROOT_NOT_FOUND = "watch_root_not_found";
+        WATCH_ROOT_ALREADY_EXISTS = "watch_root_already_exists";
+        LIMITS_EXCEEDED = "limits_exceeded";
+        PIN_CAP_EXCEEDED = "pin_cap_exceeded";
+        SYNC_CAP_EXCEEDED = "sync_cap_exceeded";
+        CONVERSION_PREFLIGHT = "conversion_preflight";
+        CONVERSION_FAILED = "conversion_failed";
+        CLONE_FAILED = "clone_failed";
+        /// Switching the branch could lose work, or is not possible now.
+        SWITCH_REFUSED = "switch_refused";
+        /// A pull or push ran and failed. The detail is what it printed.
+        GIT_FAILED = "git_failed";
+        /// The repo was found but cannot be opened: not cloned, or cloning it failed.
+        OPEN_FAILED = "open_failed";
+        /// The change would make the configuration invalid.
+        INVALID_CONFIG = "invalid_config";
+    }
+}
+
+/// Stable values of [`Event::event`]. Strings, so that a client can meet a newer one, which it
+/// ignores.
+///
+/// An event says what to read again. It is sent after the change can be read.
+pub mod event {
+    names! {
+        /// A repo came into the catalog. Stands for everything about it.
+        REPO_ADDED = "repo.added";
+        /// A repo left the catalog. Stands for everything about it.
+        REPO_REMOVED = "repo.removed";
+        /// A field of the repo in the answer to `repos.list` changed, except `git_refreshed_at`.
+        REPO_CHANGED = "repo.changed";
+        /// Branches of the repo came, went, moved to another commit, or were hidden or shown.
+        BRANCH_CHANGED = "branch.changed";
+        /// Worktrees of the repo came or went, or have another branch checked out.
+        WORKTREE_CHANGED = "worktree.changed";
+        /// Anything in the catalog may have changed, for example because of `db.reset`.
+        CATALOG_CHANGED = "catalog.changed";
+        /// Carries [`Event::scope`](super::Event::scope).
+        SYNC_STARTED = "sync.started";
+        /// Carries [`Event::scope`](super::Event::scope) and [`Event::ok`](super::Event::ok).
+        SYNC_FINISHED = "sync.finished";
+        /// The client did not keep up. All events up to and including this number may be missing.
+        LOST = "events.lost";
+        /// Nothing happened for a while. Repeats the number of the event before.
+        HEARTBEAT = "events.heartbeat";
+    }
 }
 
 /// Stable values of [`Problem::code`]. Strings, so that a client can meet a newer one.
 pub mod problem_code {
-    macro_rules! codes {
-        ($($(#[$doc:meta])* $name:ident = $code:literal;)*) => {
-            $($(#[$doc])* pub const $name: &str = $code;)*
-            /// Every code, to check that `docs/json-output.md` describes them all.
-            pub const ALL: &[&str] = &[$($name),*];
-        };
-    }
-
-    codes! {
+    names! {
         /// The last local sync failed.
         LOCAL_SYNC_FAILED = "local_sync_failed";
         /// The last sync of a remote source failed. One problem for each source.
@@ -283,6 +326,43 @@ impl ErrorBody {
                      restart the service so that it runs the installed version"
                 ),
             )
+        }
+    }
+}
+
+/// A line of the stream that [`method::EVENTS_SUBSCRIBE`] starts. Fields that do not belong to the
+/// event are left out.
+///
+/// Carries no texts, because those of `git` and of a host can contain credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// See [`event`].
+    pub event: String,
+    /// Counts up by one with every event of this service process.
+    pub seq: u64,
+    /// Unix seconds.
+    pub time: i64,
+    /// The repo, by its path in the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// `full`, `local` or `remote`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Whether the sync ended without an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+}
+
+impl Event {
+    /// The service sets the number and the time when it sends the event.
+    pub(crate) fn new(event: &str) -> Self {
+        Self {
+            event: event.to_string(),
+            seq: 0,
+            time: 0,
+            path: None,
+            scope: None,
+            ok: None,
         }
     }
 }

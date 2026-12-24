@@ -262,6 +262,13 @@ pub struct RunningSync {
     pub started_at: i64,
 }
 
+/// The answer that starts the stream of events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subscribed {
+    /// Number of the last event before the stream. The first one in it has the next number.
+    pub seq: u64,
+}
+
 /// Something that the user should know about, and may have to do something about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {

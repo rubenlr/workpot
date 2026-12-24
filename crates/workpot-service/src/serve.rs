@@ -145,6 +145,9 @@ fn stop_service(
             Ok(client) => match client.shut_down() {
                 // Somebody else is stopping it, or it had no resources to serve us.
                 Err(ClientError::Disconnected) => was_cut_off = true,
+                // Its places for clients like this one become free again soon.
+                Err(ClientError::Service(e))
+                    if e.code == error_code::TOO_MANY_CONNECTIONS && Instant::now() < deadline => {}
                 stopped => return Ok(stopped.map(|()| StopOutcome::Stopped)?),
             },
             Err(ClientError::Disconnected) => was_cut_off = true,
@@ -227,6 +230,7 @@ fn means_no_service(error: &ClientError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::Limits;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -386,5 +390,32 @@ mod tests {
         assert_eq!(stopped.expect("stopped"), StopOutcome::Stopped);
         let request = service.join().expect("service");
         assert!(request.contains("service.shutdown"), "{request}");
+    }
+
+    /// More clients than there are places, and all of them only stay connected.
+    #[test]
+    fn stop_waits_for_a_place_when_even_the_spare_ones_are_taken() {
+        let files = files();
+        let config = files.lock.with_file_name("config.toml");
+        fs::write(&config, "").expect("config");
+        let state = AppState::open_with_paths(config, files.database.clone()).expect("state");
+        let lock = ServiceLock::try_acquire(&files.lock).expect("lock");
+        let shutdown = Arc::new(Shutdown::new().expect("shutdown"));
+        let server = Server::bind(&files.socket, state, lock.expect("free"), shutdown)
+            .expect("bind")
+            .with_limits(Limits {
+                max_connections: 1,
+                ..Limits::default()
+            });
+        let service = thread::spawn(move || server.run());
+        let idle: Vec<UnixStream> = (0..20)
+            .map(|_| UnixStream::connect(&files.socket).expect("connect"))
+            .collect();
+
+        let stopped = stop_service(&files.socket, &files.lock, TRANSITION_TIMEOUT);
+
+        assert_eq!(stopped.expect("stopped"), StopOutcome::Stopped);
+        service.join().expect("service").expect("clean stop");
+        drop(idle);
     }
 }
