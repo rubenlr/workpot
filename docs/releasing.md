@@ -13,7 +13,7 @@ just version          # write/sync
 just version-check    # verify only (CI uses this via release-check)
 ```
 
-Updates: `crates/workpot-cli/Cargo.toml`, `crates/workpot-core/Cargo.toml`, `src-tauri/Cargo.toml` (including `workpot-core` path deps), `package.json`, `src-tauri/tauri.conf.json`, and `Cargo.lock`.
+Updates: `crates/workpot-core/Cargo.toml`, `crates/workpot-service/Cargo.toml`, `crates/workpot-cli/Cargo.toml`, `src-tauri/Cargo.toml` (including the path dependencies between them), `package.json`, `src-tauri/tauri.conf.json`, and `Cargo.lock`. In `Cargo.lock` only the workspace's own versions change; other crates are not upgraded.
 
 ## Ship checklist
 

@@ -28,6 +28,14 @@ Everything is local: the catalog lives in SQLite on disk and config is a TOML fi
 
 Both read and write the same catalog, so a repo you tag in the tray shows its tags in `workpot list`.
 
+### Service (preview)
+
+`workpot serve` runs a local service that answers requests about the catalog on a Unix socket. It is the base for the headless version of Workpot; the CLI and the tray do not use it yet.
+
+- The socket is `workpot.sock` beside the database, and only you can open it. Set `WORKPOT_SOCKET` to use another path, for example when your home path is too long for a socket (about 100 bytes). Pick a directory that only you can write to, and another path for each catalog.
+- One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.
+- `workpot serve --stop`, Ctrl-C or SIGTERM stops it.
+
 ### Tray menu and icon
 
 The tray context menu has **Sync**, **Preferences…**, **About Workpot** and **Quit Workpot**. The icon changes state:

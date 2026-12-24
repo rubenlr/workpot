@@ -13,22 +13,22 @@ Rust 1.96 is required (pinned in `rust-toolchain.toml`).
 
 ## Platform
 
-v1 is **macOS-only** for the menu-bar tray (`workpot-tray`, `src-tauri`). The CLI (`workpot` / `workpot-core`) builds on Linux and macOS.
+v1 is **macOS-only** for the menu-bar tray (`workpot-tray`, `src-tauri`). The CLI (`workpot`, with `workpot-core` and `workpot-service`) builds on Linux and macOS.
 
-| Recipe                        | macOS                                                        | Linux                                                              |
-| ----------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------ |
-| `just launch`                 | Tray dev (`tauri dev`)                                       | N/A                                                                |
-| `just build`                  | CLI release + `Workpot.app`                                  | CLI only: `cargo build --release -p workpot-cli`                   |
-| `just test` / `just try`      | Full local CI (`test-macos`: cargo + vitest + `tauri:build`) | Partial: `cargo test -p workpot-core -p workpot-cli` + `pnpm test` |
-| `just fmt-check`              | Yes                                                          | Yes (Ubuntu `code-quality` job)                                    |
-| `just pre` / `just precommit` | Yes                                                          | No (`build` needs macOS tray)                                      |
+| Recipe                        | macOS                                                        | Linux                                                 |
+| ----------------------------- | ------------------------------------------------------------ | ----------------------------------------------------- |
+| `just launch`                 | Tray dev (`tauri dev`)                                       | N/A                                                   |
+| `just build`                  | CLI release + `Workpot.app`                                  | CLI only: `cargo build --release -p workpot-cli`      |
+| `just test` / `just try`      | Full local CI (`test-macos`: cargo + vitest + `tauri:build`) | Partial: the `cargo test` command below + `pnpm test` |
+| `just fmt-check`              | Yes                                                          | Yes (Ubuntu `code-quality` job)                       |
+| `just pre` / `just precommit` | Yes                                                          | No (`build` needs macOS tray)                         |
 
-CI splits this: Ubuntu runs `code-quality` (fmt, clippy on core+cli) and `test-linux` (core+cli tests); macOS runs `test-macos` (full suite + bundle smoke).
+CI splits this: Ubuntu runs `code-quality` (fmt, clippy on core+service+cli) and `test-linux` (core+service+cli tests); macOS runs `test-macos` (full suite + bundle smoke).
 
-`workpot-core` and `workpot-cli` tests must pass on both systems. To run what `test-linux` runs:
+`workpot-core`, `workpot-service` and `workpot-cli` tests must pass on both systems. To run what `test-linux` runs:
 
 ```bash
-cargo test -p workpot-core -p workpot-cli --all-targets
+cargo test -p workpot-core -p workpot-service -p workpot-cli --all-targets
 ```
 
 Use `#[cfg(target_os = "macos")]` on a test only when the behaviour itself is macOS-only, and say why in a comment.
@@ -65,7 +65,7 @@ pnpm test
 Rust style config at the repo / crate root:
 
 - `rustfmt.toml` — edition 2024; import grouping uses unstable rustfmt options (`unstable_features = true`; needs `cargo +nightly fmt` for full effect on stable you may see warnings only).
-- `crates/workpot-core/clippy.toml` — MSRV and `disallowed-methods` for `unwrap`/`expect` in **library** code; integration tests allow those via crate attribute. `workpot-cli` and `workpot-tray` are not restricted.
+- `crates/workpot-core/clippy.toml` and `crates/workpot-service/clippy.toml` — MSRV and `disallowed-methods` for `unwrap`/`expect` in **library** code; integration tests allow those via crate attribute. `workpot-cli` and `workpot-tray` are not restricted.
 
 Install optional policy tools (for manual runs while gates are disabled):
 

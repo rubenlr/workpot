@@ -1,0 +1,31 @@
+//! Workpot service: a versioned API on a Unix socket that only the user can open.
+//!
+//! [`serve`] runs the service, [`Client`] talks to it, [`protocol`] is what they agree on.
+
+#![deny(clippy::disallowed_methods)]
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
+mod client;
+mod connection;
+mod error;
+mod lock;
+mod methods;
+mod peer;
+pub mod protocol;
+mod serve;
+mod server;
+mod shutdown;
+mod socket;
+mod wire;
+
+pub use client::{Client, ClientError};
+pub use error::ServiceError;
+pub use lock::ServiceLock;
+pub use serve::{StopOutcome, WhenLocked, serve, stop};
+pub use server::{Limits, Server};
+pub use shutdown::Shutdown;
+
+/// Version of the running service, as reported by `service.hello`.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
