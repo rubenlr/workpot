@@ -234,8 +234,11 @@ fn command_that_cannot_wait_for_an_earlier_service_says_what_to_do() {
     assert!(message.contains("did not start within 5"), "{message}");
     assert!(message.contains("still stopping, try again"), "{message}");
     drop(stopping);
-    // The service of the first command has waited and serves the next one.
+    // The service of that command has gone on waiting, and serves the next one.
+    wait_for("the service to take over", || home.hello().is_ok());
+    let pid = serving_pid(&home);
     succeed(&home, &["list"]);
+    assert_eq!(serving_pid(&home), pid);
 }
 
 #[test]
