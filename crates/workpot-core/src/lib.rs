@@ -391,7 +391,7 @@ impl AppState {
     /// the catalog. Returns the worktree that was switched, which for a bare repo is one of its
     /// linked worktrees.
     ///
-    /// Take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the repo first.
+    /// Take the [`RepoTurn`] of the repo first.
     pub fn checkout_repo_branch(&self, catalog_path: &Path, branch: &str) -> Result<PathBuf> {
         let launch_path = self.catalog_launch_path(catalog_path)?;
         crate::services::branch_checkout::checkout_repo_branch(&launch_path, branch)?;
@@ -506,7 +506,7 @@ impl AppState {
         Ok(current.iter().any(|branch| branch.name == name))
     }
 
-    /// Unless it is a `dry_run`, take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the
+    /// Unless it is a `dry_run`, take the [`RepoTurn`] of the
     /// repo first.
     pub fn convert_repo(
         &self,

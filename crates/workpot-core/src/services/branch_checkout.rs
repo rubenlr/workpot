@@ -30,7 +30,7 @@ impl<'repo> Target<'repo> {
 /// rebase, with commits on a detached HEAD that no branch has, and when a file that git does not
 /// track is in the way. Submodules stay as they are.
 ///
-/// Take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the repo first.
+/// Take the [`RepoTurn`](crate::RepoTurn) of the repo first.
 pub fn checkout_repo_branch(repo_path: &Path, branch: &str) -> Result<()> {
     let branch = branch.trim();
     git::check_branch_name(branch)?;
@@ -91,7 +91,7 @@ fn find_work_at_risk(
             "there are uncommitted changes to tracked files; commit or stash them first".into(),
         ));
     }
-    if is_only_way_to_commits(repo).map_err(unreadable)? {
+    if has_commits_on_no_branch(repo).map_err(unreadable)? {
         return Ok(Some(
             "HEAD is detached and has commits that are on no branch; keep them with \
              `git branch <name>` first"
@@ -119,7 +119,7 @@ fn has_uncommitted_changes(worktree: &Path) -> Result<bool> {
 }
 
 /// Whether HEAD is detached at commits that no branch and no tag leads to.
-fn is_only_way_to_commits(repo: &Repository) -> std::result::Result<bool, git2::Error> {
+fn has_commits_on_no_branch(repo: &Repository) -> std::result::Result<bool, git2::Error> {
     if !repo.head_detached()? {
         return Ok(false);
     }

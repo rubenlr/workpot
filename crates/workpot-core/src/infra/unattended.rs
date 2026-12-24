@@ -1,6 +1,6 @@
 //! Runs commands, mostly git, where nobody can answer a question. They fail instead of waiting.
 
-use crate::infra::git::{prepare_git_command, scrub_git_env};
+use crate::infra::git::prepare_git_command;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
@@ -27,7 +27,6 @@ pub(crate) fn git_in(folder: &Path) -> Command {
 
 /// Take away every way to ask the user something, except programs that git is configured to use.
 pub(crate) fn forbid_questions(command: &mut Command) {
-    scrub_git_env(command);
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")

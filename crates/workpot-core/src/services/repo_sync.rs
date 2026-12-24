@@ -135,7 +135,7 @@ pub fn run_repo_sync(
 /// Pull or push `branch` of a cataloged repo, or else the branch that is checked out, then
 /// refresh the repo in the catalog.
 ///
-/// Take the [`RepoTurn`](crate::infra::repo_turn::RepoTurn) of the repo first.
+/// Take the [`RepoTurn`](crate::RepoTurn) of the repo first.
 pub fn sync_branch(
     ctx: &AppState,
     catalog_path: &Path,
@@ -199,12 +199,15 @@ fn worktree_to_pull(worktree: &Path, branch: Option<&str>) -> Result<(PathBuf, S
 }
 
 fn current_branch(worktree: &Path) -> Result<String> {
-    checked_out_branch(worktree)?.ok_or_else(|| {
+    let branch = checked_out_branch(worktree)?.ok_or_else(|| {
         WorkpotError::InvalidInput(format!(
             "no branch is checked out in {} (detached HEAD)",
             worktree.display()
         ))
-    })
+    })?;
+    // Git can have a branch `+main` checked out, and pushing that would force `main`.
+    git::check_branch_name(&branch)?;
+    Ok(branch)
 }
 
 fn sync_command(

@@ -4,6 +4,6 @@ pub mod git;
 pub mod migrations;
 pub mod paths;
 pub mod remote_provider;
-pub mod repo_turn;
+pub(crate) mod repo_turn;
 pub mod store;
 pub(crate) mod unattended;

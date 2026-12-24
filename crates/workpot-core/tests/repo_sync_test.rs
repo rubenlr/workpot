@@ -353,6 +353,11 @@ fn names_that_would_force_delete_or_redirect_a_push_are_refused() {
             );
         }
     }
+    // Nor as the current branch.
+    let head = ["symbolic-ref", "HEAD", "refs/heads/+main"];
+    git_in(&fixture.work, &head);
+    let error = fixture.push(None).expect_err("+main");
+    assert!(error.contains("not a usable branch name"), "{error}");
     assert_eq!(fixture.tip("origin.git", "main"), theirs);
 }
 
@@ -440,6 +445,20 @@ fn failing_hook_shows_its_own_message_and_stops_the_push() {
 
     assert!(error.contains("workpot-no-such-tool"), "{error}");
     assert_eq!(fixture.tip("origin.git", "main"), before);
+}
+
+#[test]
+fn commands_are_told_that_nobody_can_answer() {
+    let print = "sh -c 'echo prompt=$GIT_TERMINAL_PROMPT askpass=$SSH_ASKPASS_REQUIRE'";
+    let config = format!(
+        "push_cmd = \"{print} {{path}} {{branch}}\"\npull_cmd = \"{print} {{path}} {{branch}}\"\n"
+    );
+    let fixture = Fixture::new(&config);
+
+    for direction in [SyncDirection::Push, SyncDirection::Pull] {
+        let output = fixture.sync(None, direction).expect("sync").output;
+        assert_eq!(output, "prompt=0 askpass=never");
+    }
 }
 
 #[test]
