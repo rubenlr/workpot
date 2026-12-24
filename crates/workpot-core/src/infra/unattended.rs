@@ -16,12 +16,17 @@ pub(crate) struct Finished {
     pub printed: String,
 }
 
-/// `git -C <folder>` with no terminal, no editor and no prompt.
-pub(crate) fn git_in(folder: &Path) -> Command {
+/// `git` with no terminal, no editor and no prompt.
+pub(crate) fn git() -> Command {
     let mut command = Command::new("git");
     prepare_git_command(&mut command, "git");
-    command.arg("-C").arg(folder);
     forbid_questions(&mut command);
+    command
+}
+
+pub(crate) fn git_in(folder: &Path) -> Command {
+    let mut command = git();
+    command.arg("-C").arg(folder);
     command
 }
 
@@ -157,7 +162,15 @@ fn user_part_end(url: &str) -> Option<usize> {
 }
 
 fn redact_parameters(url: &str) -> String {
-    const SECRETS: [&str; 4] = ["token", "password", "secret", "api_key"];
+    const SECRETS: [&str; 7] = [
+        "token",
+        "passw",
+        "secret",
+        "key",
+        "sig",
+        "auth",
+        "credential",
+    ];
     let Some((address, query)) = url.split_once('?') else {
         return url.to_string();
     };
@@ -219,8 +232,8 @@ mod tests {
                 "https://git.example.com:8443/a",
             ),
             (
-                "https://h/a?private_token=s3cret&b=1&API_KEY=x c",
-                "https://h/a?private_token=***&b=1&API_KEY=*** c",
+                "https://h/a?private_token=s3cret&b=1&API_KEY=x&passwd=y c",
+                "https://h/a?private_token=***&b=1&API_KEY=***&passwd=*** c",
             ),
             ("https://a:b@c,https://d:e@f", "https://***@c,https://***@f"),
             ("https://h/new?branch=main", "https://h/new?branch=main"),
@@ -229,6 +242,15 @@ mod tests {
         ] {
             assert_eq!(redact_urls(text), expected);
         }
+    }
+
+    #[test]
+    fn git_does_not_ask() {
+        let git = git();
+        let value = |name: &str| git.get_envs().find(|(key, _)| *key == name).map(|(_, v)| v);
+        assert_eq!(value("GIT_TERMINAL_PROMPT"), Some(Some("0".as_ref())));
+        assert_eq!(value("SSH_ASKPASS_REQUIRE"), Some(Some("never".as_ref())));
+        assert_eq!(value("GIT_ASKPASS"), Some(None), "taken away");
     }
 
     #[test]

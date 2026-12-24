@@ -37,7 +37,7 @@ impl RepoTurn {
     }
 
     /// `None` while somebody else has it.
-    pub(crate) fn take_if_free(repo: &Path) -> Option<Self> {
+    pub fn take_if_free(repo: &Path) -> Option<Self> {
         let keys = keys_of(repo);
         let mut busy = lock();
         if keys.iter().any(|key| busy.contains(key)) {

@@ -4,7 +4,6 @@ use crate::domain::Config;
 use crate::domain::config::{ClonePolicy, GitProtocol, RemoteSource};
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
-use crate::infra::git::prepare_git_command;
 use crate::infra::remote_provider::RemoteApi;
 use crate::infra::unattended;
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
@@ -15,7 +14,6 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 /// Synthetic path segment appended to a candidate path when testing exclude globs.
@@ -267,9 +265,7 @@ fn is_empty_dir(path: &Path) -> bool {
 }
 
 fn run_git_clone(url: &str, target: &Path) -> Result<()> {
-    let mut cmd = Command::new("git");
-    prepare_git_command(&mut cmd, "git");
-    unattended::forbid_questions(&mut cmd);
+    let mut cmd = unattended::git();
     cmd.env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");

@@ -150,11 +150,23 @@ fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> 
         reply(&converted.or_fail()?)
     };
     if params.dry_run {
-        convert()
-    } else {
-        // First the one of the repo: waiting for that while no sync can run would hold up others.
-        let _turn = repo_turn(shared, &params.path, wanted)?;
-        shared.turns.alone(wanted, convert)
+        return convert();
+    }
+    // Needs both turns, and holding one while it waits for the other would hold up others.
+    loop {
+        drop(repo_turn(shared, &params.path, wanted)?);
+        let mut is_busy = false;
+        let outcome = shared.turns.alone(wanted, || {
+            if let Some(_turn) = RepoTurn::take_if_free(&params.path) {
+                convert()
+            } else {
+                is_busy = true;
+                Err(ErrorBody::cancelled())
+            }
+        });
+        if !is_busy {
+            return outcome;
+        }
     }
 }
 

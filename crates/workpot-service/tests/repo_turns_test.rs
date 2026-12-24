@@ -237,6 +237,54 @@ fn conversion_that_waits_for_its_repo_holds_up_no_other() {
 }
 
 #[test]
+fn conversion_that_waits_for_a_sync_holds_up_nobody() {
+    let scene = Scene::new();
+    let sync = scene.start(Client::sync_local);
+    scene.wait_for("begin fetch held");
+    scene.wait_for("end fetch other");
+    let other = scene.repo("other");
+    let waiting = scene.start(move |c| refused_conversion(c, &other));
+    waiting.assert_waits();
+
+    scene.start(|c| c.push("other", None)).finish();
+
+    waiting.assert_waits();
+    scene.release();
+    sync.finish();
+    waiting.finish();
+}
+
+/// They share a turn, so one could pass over the other and save a state of before the fetch.
+#[test]
+fn sync_shows_the_fetched_state_in_every_worktree() {
+    let scene = Scene::new();
+    let (held, linked) = (scene.repo("held"), scene.workspace.path("linked"));
+    git_in(&held, &["remote", "add", "origin", "."]);
+    git_in(&held, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    let newer = git_out(&held, &["rev-parse", "main"]);
+    git_in(&held, &["reset", "-q", "--hard", "HEAD~1"]);
+    git_in(&held, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git_in(&held, &["branch", "-q", "-u", "origin/main", "main"]);
+    git_in(&held, &["branch", "-q", "-u", "origin/main", "next"]);
+    let folder = linked.to_str().expect("utf8");
+    git_in(&held, &["worktree", "add", "-q", folder, "next"]);
+    let mut client = scene.service().client();
+    client.add_repo(&linked).expect("add");
+
+    let sync = scene.start(Client::sync_local);
+    scene.wait_for("begin fetch held");
+    // Another repo or worktree has had time to be read before the fetch brings a commit.
+    thread::sleep(A_WHILE);
+    git_in(&held, &["update-ref", "refs/remotes/origin/main", &newer]);
+    scene.release();
+    sync.finish();
+
+    let repos = client.list_repos().expect("list");
+    let behind = |name: &str| repos.iter().find(|r| r.name == name).expect(name).behind;
+    assert_eq!((behind("held"), behind("linked")), (Some(1), Some(1)));
+}
+
+#[test]
 fn name_stands_for_the_repo_that_has_it_when_the_turn_comes() {
     let scene = Scene::new();
     let mut client = scene.service().client();

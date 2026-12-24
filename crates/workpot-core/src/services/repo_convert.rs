@@ -3,7 +3,7 @@ use crate::domain::{BRANCH_UNBORN, Config, RepoRecord};
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git::{self, SyncBlocker};
-use crate::infra::unattended::{forbid_questions, printable};
+use crate::infra::unattended::{self, printable};
 use crate::services::catalog::{self, is_bare_repo};
 use git2::Repository;
 use rusqlite::{Connection, params};
@@ -341,10 +341,7 @@ fn sync_blocker_in(paths: &[PathBuf]) -> Result<Option<PreflightResult>> {
 }
 
 fn git_cmd_clean() -> Command {
-    let mut cmd = Command::new("git");
-    crate::infra::git::prepare_git_command(&mut cmd, "git");
-    forbid_questions(&mut cmd);
-    cmd
+    unattended::git()
 }
 
 pub fn catalog_path_swap(

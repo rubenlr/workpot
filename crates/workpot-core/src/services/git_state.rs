@@ -1,9 +1,11 @@
 use crate::domain::GitState;
 use crate::error::Result;
+use crate::infra::git::resolve_git_common_dir;
 use crate::infra::repo_turn::RepoTurn;
 use rayon::prelude::*;
 use rusqlite::{Connection, params};
 use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -104,19 +106,25 @@ pub fn refresh_git_state(path: &Path) -> Result<GitState> {
 /// Never aborts on individual failure — embeds error string in GitState.error (D-16).
 /// Each rayon thread opens its own Repository via open_and_query (Repository is Send not Sync).
 /// When `fetch_cmd` is non-empty, runs [`crate::services::fetch_repo::fetch_repo`] before query.
+///
+/// Reads no state before the last fetch has ended. What a fetch or a pull has changed meanwhile
+/// would otherwise be overwritten with an older state when the results are saved.
 pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult> {
     let repo_count = paths.len();
     let batch_started = std::time::Instant::now();
     log::debug!("git refresh_all: batch start repos={repo_count}");
-    let fetch_cmd = fetch_cmd.to_string();
+    let mut fetch_errors = fetch_each_repo(&paths, fetch_cmd);
     let results: Vec<GitRefreshResult> = paths
-        .into_par_iter()
+        .into_iter()
         .map(|path| {
+            let fetch_error = fetch_errors.remove(&path);
+            (path, fetch_error)
+        })
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map(|(path, fetch_error)| {
             let path_key = path.display().to_string();
             let repo_started = std::time::Instant::now();
-            let fetch_error = fetch_unless_busy(&path, &fetch_cmd)
-                .inspect_err(|e| log::warn!("git fetch before refresh {path_key}: {e}"))
-                .err();
             let state = refresh_git_state(&path).unwrap_or_else(|e| {
                 log::debug!("git refresh {path_key}: error {e}");
                 GitState {
@@ -145,12 +153,31 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
     results
 }
 
+/// Fetch once for all worktrees of a repo. Returns why it failed, by the path it was tried in.
+fn fetch_each_repo(paths: &[PathBuf], fetch_cmd: &str) -> HashMap<PathBuf, String> {
+    if fetch_cmd.trim().is_empty() {
+        return HashMap::new();
+    }
+    let mut repos = BTreeMap::new();
+    for path in paths {
+        // Fails for a folder that is missing or broken; fetching there says why.
+        let shared = resolve_git_common_dir(path).unwrap_or_else(|_| path.clone());
+        repos.entry(shared).or_insert(path);
+    }
+    repos
+        .into_values()
+        .par_bridge()
+        .filter_map(|path| {
+            let error = fetch_unless_busy(path, fetch_cmd).err()?;
+            log::warn!("git fetch before refresh {}: {error}", path.display());
+            Some((path.clone(), error))
+        })
+        .collect()
+}
+
 /// Passes over a repo that is just pulled, pushed, switched or converted: waiting for that would
 /// hold up the whole sync. The next sync fetches it.
 fn fetch_unless_busy(path: &Path, fetch_cmd: &str) -> std::result::Result<(), String> {
-    if fetch_cmd.trim().is_empty() {
-        return Ok(());
-    }
     let Some(_turn) = RepoTurn::take_if_free(path) else {
         log::info!("not fetching {}, which is busy", path.display());
         return Ok(());

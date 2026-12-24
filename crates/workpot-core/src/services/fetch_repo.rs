@@ -32,7 +32,7 @@ pub fn fetch_repo(path: &Path, fetch_cmd: &str) -> Result<(), String> {
         return Ok(());
     }
     let detail = if finished.printed.is_empty() {
-        format!("exit status {}", finished.status)
+        finished.status.to_string()
     } else {
         finished.printed
     };
