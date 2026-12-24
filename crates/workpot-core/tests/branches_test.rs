@@ -212,6 +212,30 @@ fn branch_on_two_remotes_is_listed_once_by_its_newest_tip() {
     assert_eq!(names(&env.list()), ["main", "shared", "other"]);
 }
 
+/// A damaged clone can hold a remote ref without its commit.
+#[test]
+fn remote_branch_without_its_commit_is_listed_last() {
+    let env = Env::new();
+    commit(&env.repo, "refs/remotes/origin/zeta", 2_000, None);
+    let refs = env.repo.path().join("refs/remotes/origin");
+    std::fs::write(refs.join("dangling"), format!("{}\n", "1".repeat(40))).expect("dangling ref");
+
+    assert_eq!(names(&env.list()), ["main", "zeta", "dangling"]);
+}
+
+#[test]
+fn unreadable_remote_ref_does_not_hide_the_other_branches() {
+    let env = Env::new();
+    commit(&env.repo, "refs/remotes/origin/good", 2_000, None);
+    let refs = env.repo.path().join("refs/remotes/origin");
+    std::fs::write(refs.join("broken"), "not a ref\n").expect("broken ref");
+
+    let items = env.list();
+    let listed = names(&items);
+    assert!(listed.contains(&"main"), "{listed:?}");
+    assert!(listed.contains(&"good"), "{listed:?}");
+}
+
 #[test]
 fn ahead_and_behind_count_against_the_upstream() {
     let env = Env::new();
@@ -266,6 +290,21 @@ fn hidden_branches_are_flagged_and_stay_listed() {
 }
 
 #[test]
+fn only_the_head_branch_is_checked_out() {
+    let env = Env::new();
+    tracked_branch(&env.repo, "feature", 2_000);
+    env.repo.set_head("refs/heads/feature").expect("switch");
+
+    let checked_out = |items: &[BranchListItem]| -> Vec<String> {
+        let current = items.iter().filter(|i| i.checked_out);
+        current.map(|i| i.name.clone()).collect()
+    };
+    assert_eq!(checked_out(&env.list()), ["feature"], "from git");
+    env.sync();
+    assert_eq!(checked_out(&env.list()), ["feature"], "from the catalog");
+}
+
+#[test]
 fn detached_head_checks_out_no_branch() {
     let env = Env::new();
     let tip = env.repo.head().expect("head").target().expect("tip");
@@ -311,4 +350,33 @@ fn unknown_repo_is_an_error() {
         .list_branches("/nonexistent/repo")
         .expect_err("unknown repo");
     assert!(matches!(err, WorkpotError::NotFound(_)), "{err}");
+}
+
+#[test]
+fn repo_without_commits_has_no_branches() {
+    let env = Env::new();
+    let path = env.root.join("empty");
+    Repository::init(&path).expect("init");
+    let record = env.state.register_manual(&path).expect("register");
+
+    let items = env
+        .state
+        .list_branches(&record.path.display().to_string())
+        .expect("list branches");
+    assert_eq!(items, []);
+}
+
+/// There is no checkout to open for such a repo, so it is reported instead of listed.
+#[test]
+fn bare_repo_without_worktree_is_an_error() {
+    let env = Env::new();
+    let path = env.root.join("store.git");
+    Repository::init_bare(&path).expect("init bare");
+    let record = env.state.register_manual(&path).expect("register");
+
+    let err = env
+        .state
+        .list_branches(&record.path.display().to_string())
+        .expect_err("no worktree");
+    assert!(matches!(err, WorkpotError::GitUnavailable(_)), "{err}");
 }
