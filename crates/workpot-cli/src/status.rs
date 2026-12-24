@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::infra::paths;
+use workpot_core::printable;
 use workpot_service::protocol::{Hello, Problem, Status, error_code, problem_code};
 use workpot_service::report::{ServiceReport, ServiceState, StatusReport};
 use workpot_service::{Client, ClientError, ServiceLock};
@@ -17,6 +18,9 @@ use workpot_service::{Client, ClientError, ServiceLock};
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(20);
+
+/// With less time left, another try would only end in a timeout and hide the real reason.
+const SHORTEST_TRY: Duration = Duration::from_millis(200);
 
 /// There is a service, but it has not told its status.
 const EXIT_STATUS_UNKNOWN: u8 = 3;
@@ -60,7 +64,7 @@ fn ask(socket: &Path, lock: &Path, deadline: Instant) -> StatusReport {
                 }
             }
         }
-        if !may_pass(&error) || time_left().is_zero() {
+        if !may_pass(&error) || time_left() < SHORTEST_TRY {
             return not_told(socket, lock, hello.as_ref(), error);
         }
         thread::sleep(RETRY_INTERVAL);
@@ -78,9 +82,13 @@ fn may_pass(error: &ClientError) -> bool {
     }
 }
 
+fn is_other_version(hello: &Hello) -> bool {
+    hello.service_version != workpot_service::version()
+}
+
 fn told(socket: &Path, hello: &Hello, status: Status) -> StatusReport {
     let mut problems = status.problems;
-    if hello.service_version != workpot_service::version() {
+    if is_other_version(hello) {
         let message = other_version(&hello.service_version);
         problems.insert(
             0,
@@ -100,7 +108,17 @@ fn not_told(socket: &Path, lock: &Path, hello: Option<&Hello>, error: ClientErro
         ClientError::Service(e) if e.code == error_code::UNSUPPORTED_PROTOCOL => Some(e.clone()),
         _ => None,
     };
-    let (state, problem) = diagnose(error, socket, lock);
+    let (state, problem) = match (&error, hello) {
+        // It has answered, but in a form that only its own version understands.
+        (ClientError::InvalidResponse(reason), Some(hello)) if is_other_version(hello) => {
+            let message = format!("{} ({reason})", other_version(&hello.service_version));
+            (
+                ServiceState::Running,
+                Problem::new(problem_code::SERVICE_VERSION_DIFFERS, message),
+            )
+        }
+        _ => diagnose(error, socket, lock),
+    };
     let mut service = service(socket, state, hello);
     if let Some(refused) = refusal {
         service.version = refused.service_version;
@@ -114,7 +132,7 @@ fn diagnose(error: ClientError, socket: &Path, lock: &Path) -> (ServiceState, Pr
         ClientError::NotRunning(_) => not_listening(socket, lock),
         ClientError::Service(e) => match e.code.as_str() {
             error_code::STOPPING => not_listening(socket, lock),
-            error_code::TOO_MANY_CONNECTIONS => unresponsive(&e.message),
+            error_code::TOO_MANY_CONNECTIONS => unresponsive(&printable(&e.message)),
             error_code::UNSUPPORTED_PROTOCOL => (
                 ServiceState::Running,
                 Problem::new(problem_code::SERVICE_INCOMPATIBLE, other_protocol(&e)),
@@ -127,7 +145,10 @@ fn diagnose(error: ClientError, socket: &Path, lock: &Path) -> (ServiceState, Pr
                 ServiceState::Running,
                 Problem::new(
                     problem_code::STATUS_FAILED,
-                    format!("the service could not tell its status: {}", e.message),
+                    format!(
+                        "the service could not tell its status: {}",
+                        printable(&e.message)
+                    ),
                 ),
             ),
         },
@@ -143,8 +164,8 @@ fn diagnose(error: ClientError, socket: &Path, lock: &Path) -> (ServiceState, Pr
 
 fn not_listening(socket: &Path, lock: &Path) -> (ServiceState, Problem) {
     let message = format!(
-        "a service holds {} but does not listen on {}: it is starting or stopping, or was started \
-         with another WORKPOT_SOCKET",
+        "a service holds {} but does not listen on {}: it is starting or stopping, it is \
+         suspended, or it was started with another WORKPOT_SOCKET",
         lock.display(),
         socket.display()
     );

@@ -223,9 +223,16 @@ pub fn write_script(path: &Path, script: &str) {
 /// A service that gives each connection its answers, one for each request, and then hangs up.
 pub fn answer_clients(home: &Home, clients: Vec<Vec<&'static str>>) -> JoinHandle<()> {
     let listener = UnixListener::bind(home.socket()).expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
     std::thread::spawn(move || {
         for answers in clients {
-            let (mut client, _) = listener.accept().expect("accept");
+            let mut accepted = None;
+            wait_for("a client", || {
+                accepted = listener.accept().ok();
+                accepted.is_some()
+            });
+            let (mut client, _) = accepted.expect("client");
+            client.set_nonblocking(false).expect("blocking");
             let mut requests = BufReader::new(client.try_clone().expect("clone"));
             for answer in answers {
                 requests.read_line(&mut String::new()).expect("request");

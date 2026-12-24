@@ -132,7 +132,7 @@ fn last_local_sync(conn: &Connection) -> Result<Option<LocalSyncRun>> {
     let run = conn
         .query_row(
             "SELECT status, started_at, finished_at, message FROM local_catalog_sync_runs
-             WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+             WHERE finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 1",
             [],
             |row| {
                 Ok(LocalSyncRun {

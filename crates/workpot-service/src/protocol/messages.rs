@@ -239,7 +239,8 @@ pub struct Hello {
 /// What the service knows about itself and the catalog. Nothing here is read from a repo.
 ///
 /// `workpot status --json` prints these fields as they are, so `docs/json-output.md` describes
-/// them, and the rules there apply.
+/// them, and the rules there apply. A field added later needs `#[serde(default)]`: after an
+/// upgrade, the service that still runs does not send it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub sync: SyncStatus,

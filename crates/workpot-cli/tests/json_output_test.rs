@@ -536,7 +536,12 @@ fn service_that_cannot_read_its_catalog_is_running_with_a_problem() {
 
 #[test]
 fn service_without_a_proper_answer_is_unresponsive() {
-    for answers in [vec!["not json"], vec![HELLO, "not json"]] {
+    let hello = concat!(
+        r#"{"id":1,"result":{"protocol":1,"pid":7,"started_at":1,"service_version":""#,
+        env!("CARGO_PKG_VERSION"),
+        r#""}}"#
+    );
+    for answers in [vec!["not json"], vec![hello, "not json"]] {
         let home = Home::new();
         let service = answer_clients(&home, vec![answers; 2]);
         unknown_status(&home, "unresponsive", problem_code::SERVICE_UNRESPONSIVE);
@@ -553,6 +558,8 @@ fn service_that_stays_busy_is_unresponsive() {
     let report = status(&home, "unresponsive", 3);
 
     assert_eq!(codes(&report), [problem_code::SERVICE_UNRESPONSIVE]);
+    let message = report["problems"][0]["message"].as_str().expect("message");
+    assert!(message.starts_with("busy"), "hides the reason: {message}");
 }
 
 #[test]
@@ -616,6 +623,20 @@ fn service_of_another_version_tells_its_status_with_a_problem() {
         codes(&report),
         [problem_code::SERVICE_VERSION_DIFFERS, "from_the_future"]
     );
+}
+
+#[test]
+fn status_in_the_form_of_another_version_is_no_hung_service() {
+    let home = Home::new();
+    let told = r#"{"id":2,"result":{"sync":"in another form"}}"#;
+    let service = answer_clients(&home, vec![vec![HELLO, told]; 2]);
+
+    let report = unknown_status(&home, "running", problem_code::SERVICE_VERSION_DIFFERS);
+
+    service.join().expect("service");
+    assert_eq!(report["service"]["version"], "0.0.1");
+    let message = report["problems"][0]["message"].as_str().expect("message");
+    assert!(message.contains("workpot serve --stop"), "{message}");
 }
 
 #[test]

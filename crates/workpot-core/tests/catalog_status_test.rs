@@ -5,6 +5,7 @@
 mod common;
 
 use common::gitlab_source;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use workpot_core::AppState;
 use workpot_core::services::catalog_status::{
@@ -133,6 +134,55 @@ fn local_sync_has_ended_once_the_git_state_is_stored() {
         })
         .expect("runs");
     assert_eq!(left_open, 1, "nobody knows when the interrupted one ended");
+}
+
+/// The tray opens the catalog itself, so its sync can overlap one of the service.
+#[test]
+fn overlapping_sync_of_another_process_keeps_its_own_row() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = open(&directory);
+    let path = |name: &str| directory.path().join(name);
+    let repo = path("code/repo");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    common::git_in(&repo, &["init", "-q"]);
+    // The fetch of a repo is a moment in the middle of a sync.
+    let script =
+        "touch \"$1/fetching\"\nwhile [ -d \"$1\" ] && [ ! -e \"$1/open\" ]; do sleep 0.02; done\n";
+    std::fs::write(path("fetch.sh"), script).expect("script");
+    {
+        let mut config = state.config_mut().expect("config");
+        config.watch_roots = vec![path("code")];
+        config.fetch = format!(
+            "/bin/sh {} {} {{path}}",
+            path("fetch.sh").display(),
+            directory.path().display()
+        );
+    }
+
+    std::thread::scope(|scope| {
+        let sync = scope.spawn(|| state.run_local_catalog_sync());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !path("fetching").exists() {
+            assert!(Instant::now() < deadline, "the sync does not fetch");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let other = "INSERT INTO local_catalog_sync_runs (started_at, finished_at, status, message)
+                     VALUES (5, 6, 'error', 'boom'), (7, NULL, 'ok', NULL);";
+        seed(&state, other);
+        std::fs::write(path("open"), "").expect("open the gate");
+        sync.join().expect("thread").expect("sync");
+    });
+
+    let last = state.catalog_status().expect("status").last_local_sync;
+    assert_eq!(last.expect("a run").status, SyncResult::Ok);
+    let open_since = state.db().with_read(|conn| {
+        Ok(conn.query_row(
+            "SELECT started_at FROM local_catalog_sync_runs WHERE finished_at IS NULL",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?)
+    });
+    assert_eq!(open_since.expect("one open run"), 7);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Text of `workpot status`.
 
 use crate::format_ago;
+use workpot_core::printable;
 use workpot_core::services::catalog_status::{RepoCounts, SyncResult};
 use workpot_service::protocol::SyncStatus;
 use workpot_service::report::{ServiceReport, ServiceState, StatusReport};
@@ -21,9 +22,10 @@ pub fn format_status(report: &StatusReport, now: i64) -> String {
     lines.join("\n") + "\n"
 }
 
-/// A line of a list. Further lines of `text` do not look like items of their own.
+/// A line of a list. Further lines of `text` do not look like items of their own, and what a
+/// folder name holds does not reach the terminal as an escape sequence.
 fn item(text: &str) -> String {
-    format!("  {}", text.replace('\n', "\n    "))
+    format!("  {}", printable(text).replace('\n', "\n    "))
 }
 
 fn format_service(service: &ServiceReport) -> String {
@@ -184,7 +186,7 @@ mod tests {
             ahead: 2,
             behind: 4,
             git_errors: vec![RepoGitError {
-                path: "/code/a".to_string(),
+                path: "/code/\u{1b}[31ma".to_string(),
                 name: "a".to_string(),
                 message: "one\ntwo".to_string(),
             }],
