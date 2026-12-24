@@ -53,7 +53,7 @@ fmt-check:
     {{pnpm}} exec svelte-check --tsconfig ./tsconfig.json --threshold error
     {{cargo}} clippy --workspace --fix --allow-dirty --allow-staged --all-targets -- -D warnings
 
-# CI test-macos job — cargo/vitest/coverage/bundle only (`fmt-check` covers format/lint/svelte-check).
+# Full tests on a Mac (CI has no macOS runner) — cargo/vitest/coverage/bundle only (`fmt-check` covers format/lint/svelte-check).
 # macOS only — ends with `tauri:build` (tray bundle smoke). Linux: `cargo test` + `pnpm test` only.
 # Opt-in AppKit tray regression test (puts a real icon in the menu bar briefly; macOS only)
 test-gui:
@@ -66,7 +66,7 @@ test:
     {{pnpm}} run test:coverage -- --reporter=dot
     CI=true {{pnpm}} run tauri:build
 
-# macOS only — alias for `test` (local CI test-macos parity).
+# macOS only — alias for `test`.
 alias try := test
 
 fix: fmt-fix
@@ -82,7 +82,7 @@ coverage:
     {{cargo}} llvm-cov test -q -p workpot-core -p workpot-service -p workpot-cli --all-targets --lcov --output-path lcov-core-cli.info
     {{cargo}} llvm-cov test -q -p workpot-tray --all-targets --lcov --output-path lcov-tray.info
 
-# Pre-push: release build + fmt/clippy (CI `code-quality` on Ubuntu). Tests: `just test` (CI `test-macos` on macOS).
+# Pre-push: release build + fmt/clippy (CI `code-quality` on Ubuntu). Tests: `just test` (CI does not test macOS).
 # macOS only — `build` includes `tauri:build`. No cargo deny/audit until Tauri 3 — see CONTRIBUTING.md.
 pre: build fix fmt-check
     ./target/release/workpot --version

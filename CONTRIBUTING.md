@@ -15,15 +15,15 @@ Rust 1.96 is required (pinned in `rust-toolchain.toml`).
 
 v1 is **macOS-only** for the menu-bar tray (`workpot-tray`, `src-tauri`). The CLI (`workpot`, with `workpot-core` and `workpot-service`) builds on Linux and macOS.
 
-| Recipe                        | macOS                                                        | Linux                                                 |
-| ----------------------------- | ------------------------------------------------------------ | ----------------------------------------------------- |
-| `just launch`                 | Tray dev (`tauri dev`)                                       | N/A                                                   |
-| `just build`                  | CLI release + `Workpot.app`                                  | CLI only: `cargo build --release -p workpot-cli`      |
-| `just test` / `just try`      | Full local CI (`test-macos`: cargo + vitest + `tauri:build`) | Partial: the `cargo test` command below + `pnpm test` |
-| `just fmt-check`              | Yes                                                          | Yes (Ubuntu `code-quality` job)                       |
-| `just pre` / `just precommit` | Yes                                                          | No (`build` needs macOS tray)                         |
+| Recipe                        | macOS                                            | Linux                                                 |
+| ----------------------------- | ------------------------------------------------ | ----------------------------------------------------- |
+| `just launch`                 | Tray dev (`tauri dev`)                           | N/A                                                   |
+| `just build`                  | CLI release + `Workpot.app`                      | CLI only: `cargo build --release -p workpot-cli`      |
+| `just test` / `just try`      | Full local tests: cargo + vitest + `tauri:build` | Partial: the `cargo test` command below + `pnpm test` |
+| `just fmt-check`              | Yes                                              | Yes (Ubuntu `code-quality` job)                       |
+| `just pre` / `just precommit` | Yes                                              | No (`build` needs macOS tray)                         |
 
-CI splits this: Ubuntu runs `code-quality` (fmt, clippy on core+service+cli) and `test-linux` (core+service+cli tests); macOS runs `test-macos` (full suite + bundle smoke).
+CI runs on Ubuntu only: `code-quality` (fmt, clippy on core+service+cli), `test-linux` (core+service+cli tests), `frontend` (format, lint, svelte-check, vitest) and `coverage`. Nothing in CI tests macOS or `workpot-tray`, so run `just test` on a Mac before you open a pull request.
 
 `workpot-core`, `workpot-service` and `workpot-cli` tests must pass on both systems. To run what `test-linux` runs:
 
@@ -40,7 +40,7 @@ CI enforces the checks in `.github/workflows/ci.yml`. Locally:
 ```bash
 just precommit   # macOS only: build (CLI release + tray bundle) + fmt-check (+ auto-fix via fix)
 just try         # macOS only: alias for `just test`
-just test        # macOS only: CI test-macos (cargo test, vitest coverage, tauri:build)
+just test        # macOS only: cargo test, vitest coverage, tauri:build; CI does not run these on macOS
 ```
 
 Or step by step:
@@ -52,7 +52,7 @@ just test        # macOS only: cargo test + vitest coverage + CI bundle smoke (a
 just build       # macOS only: release CLI + `pnpm run tauri:build`
 ```
 
-Frontend formatting and lint (also run in CI on macOS):
+Frontend formatting and lint (also run in CI):
 
 ```bash
 pnpm run format      # Prettier (Svelte + Tailwind plugins)
@@ -80,7 +80,7 @@ just coverage-tools
 # installs llvm-tools-preview + cargo-llvm-cov (not the nonexistent `llvm-cov` crate)
 ```
 
-Produces `lcov-core-cli.info` and `lcov-tray.info` (not a single `lcov.info`).
+Produces `lcov-core-cli.info` and `lcov-tray.info` (not a single `lcov.info`). CI measures core, service and CLI only, in `lcov-rust.info`.
 
 ### Dependency audits (disabled until Tauri 3)
 
