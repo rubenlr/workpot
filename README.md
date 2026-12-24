@@ -18,7 +18,10 @@ brew install rubenlr/workpot/workpot
 workpot roots add ~/code   # scan a directory for repos
 workpot search api         # fuzzy-find a repo
 workpot open my-api        # open it in your editor (Cursor by default)
+workpot status             # service, syncs, dirty repos and problems at a glance
 ```
+
+`list`, `search` and `status` print JSON for scripts with `--json`.
 
 Click the menu-bar icon to open the finder panel. Cursor is the default editor; set `launch_cmd` in `config.toml` to use any editor or IDE: VS Code, Zed, JetBrains, Sublime Text, or anything that can open a folder from a command (see [SETTINGS.md](SETTINGS.md#launch-settings)). macOS only for now.
 
@@ -26,14 +29,15 @@ Built with Rust (shared `workpot-core` crate, `git2`, SQLite), Tauri 2 and Svelt
 
 ## Documentation
 
-| Doc                                  | What's in it                                              |
-| ------------------------------------ | --------------------------------------------------------- |
-| [docs/FEATURES.md](docs/FEATURES.md) | Feature overview for the tray and the CLI                 |
-| [INSTALL.md](INSTALL.md)             | Install, update, uninstall, PATH troubleshooting          |
-| [SETTINGS.md](SETTINGS.md)           | Every `config.toml` key                                   |
-| [docs/sync.md](docs/sync.md)         | How catalog sync, remote sources, fetch and projects work |
-| [CONTRIBUTING.md](CONTRIBUTING.md)   | PR gates and semver policy                                |
-| [CHANGELOG.md](CHANGELOG.md)         | Release history                                           |
+| Doc                                        | What's in it                                              |
+| ------------------------------------------ | --------------------------------------------------------- |
+| [docs/FEATURES.md](docs/FEATURES.md)       | Feature overview for the tray and the CLI                 |
+| [INSTALL.md](INSTALL.md)                   | Install, update, uninstall, PATH troubleshooting          |
+| [SETTINGS.md](SETTINGS.md)                 | Every `config.toml` key                                   |
+| [docs/sync.md](docs/sync.md)               | How catalog sync, remote sources, fetch and projects work |
+| [docs/json-output.md](docs/json-output.md) | What `--json` prints, for scripts                         |
+| [CONTRIBUTING.md](CONTRIBUTING.md)         | PR gates and semver policy                                |
+| [CHANGELOG.md](CHANGELOG.md)               | Release history                                           |
 
 ## Installing Workpot
 

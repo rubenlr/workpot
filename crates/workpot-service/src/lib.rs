@@ -12,6 +12,7 @@ mod lock;
 mod methods;
 mod peer;
 pub mod protocol;
+pub mod report;
 mod serve;
 mod server;
 mod shutdown;

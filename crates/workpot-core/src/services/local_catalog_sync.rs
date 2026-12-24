@@ -57,6 +57,14 @@ pub struct DiscoveryPlan {
     warnings: Vec<String>,
 }
 
+/// A run whose discovery is merged and that goes on with the git state.
+#[derive(Debug)]
+pub struct MergedRun {
+    /// Its row in `local_catalog_sync_runs`. The tray may sync at the same time and has its own.
+    run_id: i64,
+    pub summary: LocalCatalogSyncSummary,
+}
+
 /// What the watch roots hold on disk.
 struct DiskScan {
     started_at: i64,
@@ -183,7 +191,7 @@ pub fn merge_catalog_phase(
     conn: &Connection,
     config: &Config,
     plan: DiscoveryPlan,
-) -> Result<LocalCatalogSyncSummary> {
+) -> Result<MergedRun> {
     ensure_within_repo_cap(conn, &plan, config.limits.max_repos)?;
 
     let mut summary = LocalCatalogSyncSummary {
@@ -205,9 +213,9 @@ pub fn merge_catalog_phase(
     sync_project_identity(&tx)?;
 
     persist_changelog(&tx, run_id, &changelog)?;
-    finish_sync_run(&tx, run_id, &summary)?;
+    record_merge_counts(&tx, run_id, &summary)?;
     tx.commit()?;
-    Ok(summary)
+    Ok(MergedRun { run_id, summary })
 }
 
 /// Reject a plan whose result would exceed `max_repos`, after recording an audit row.
@@ -359,10 +367,8 @@ pub(crate) fn run_phased(
             run_local_catalog_sync_pipeline(
                 || scan_and_merge(pool, current_config),
                 || pool.with_read(local_catalog_git_paths),
-                |config, summary, git_results| {
-                    pool.with_write(|conn| {
-                        persist_local_catalog_git_phase(conn, config, summary, git_results)
-                    })
+                |config, run, git_results| {
+                    pool.with_write(|conn| finish_run(conn, config, run, git_results))
                 },
             )
         },
@@ -374,10 +380,7 @@ pub(crate) fn run_phased(
 /// back a repo or watch root that the user has just removed.
 ///
 /// Returns the configuration that the merge followed.
-fn scan_and_merge(
-    pool: &DbPool,
-    current_config: CurrentConfig<'_>,
-) -> Result<(Config, LocalCatalogSyncSummary)> {
+fn scan_and_merge(pool: &DbPool, current_config: CurrentConfig<'_>) -> Result<(Config, MergedRun)> {
     let mut config = current_config()?;
     loop {
         let _folders = pool.lock_folders();
@@ -393,8 +396,8 @@ fn scan_and_merge(
             }
             merge_catalog_phase(conn, &config, plan).map(Some)
         })?;
-        if let Some(summary) = merged {
-            return Ok((config, summary));
+        if let Some(run) = merged {
+            return Ok((config, run));
         }
         log::debug!("local catalog sync: configuration changed during the scan; scanning again");
     }
@@ -420,9 +423,7 @@ pub fn run_full_connection(conn: &Connection, config: &Config) -> Result<LocalCa
                     Ok((config.clone(), merge_catalog_phase(conn, config, plan)?))
                 },
                 || local_catalog_git_paths(conn),
-                |config, summary, git_results| {
-                    persist_local_catalog_git_phase(conn, config, summary, git_results)
-                },
+                |config, run, git_results| finish_run(conn, config, run, git_results),
             )
         },
         |e| record_error_run(conn, started_at, e),
@@ -458,21 +459,27 @@ fn run_local_catalog_sync_with_audit(
 }
 
 fn run_local_catalog_sync_pipeline(
-    scan_and_merge: impl FnOnce() -> Result<(Config, LocalCatalogSyncSummary)>,
+    scan_and_merge: impl FnOnce() -> Result<(Config, MergedRun)>,
     git_paths: impl FnOnce() -> Result<Vec<PathBuf>>,
-    persist: impl FnOnce(
-        &Config,
-        &mut LocalCatalogSyncSummary,
-        Vec<git_state::GitRefreshResult>,
-    ) -> Result<()>,
+    finish: impl FnOnce(&Config, &mut MergedRun, Vec<git_state::GitRefreshResult>) -> Result<()>,
 ) -> Result<LocalCatalogSyncSummary> {
     test_local_catalog_sync_delay();
-    let (config, mut summary) = scan_and_merge()?;
+    let (config, mut run) = scan_and_merge()?;
     let all_paths = git_paths()?;
     let git_results = refresh_git_states(all_paths, &config.fetch);
     test_local_catalog_sync_delay();
-    persist(&config, &mut summary, git_results)?;
-    Ok(summary)
+    finish(&config, &mut run, git_results)?;
+    Ok(run.summary)
+}
+
+fn finish_run(
+    conn: &Connection,
+    config: &Config,
+    run: &mut MergedRun,
+    git_results: Vec<git_state::GitRefreshResult>,
+) -> Result<()> {
+    persist_local_catalog_git_phase(conn, config, &mut run.summary, git_results)?;
+    close_sync_run(conn, run.run_id)
 }
 
 fn refresh_git_states(
@@ -689,23 +696,25 @@ fn insert_sync_run(tx: &Transaction<'_>, started_at: i64) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
-/// Close the run row opened by `insert_sync_run` as successful.
-fn finish_sync_run(
+/// Record what the merge has changed. The run goes on with the git state, so it has not finished.
+fn record_merge_counts(
     tx: &Transaction<'_>,
     run_id: i64,
     summary: &LocalCatalogSyncSummary,
 ) -> Result<()> {
-    let finished_at = git_state::unix_now_secs();
     tx.execute(
-        "UPDATE local_catalog_sync_runs SET finished_at = ?1, status = 'ok', added_count = ?2, removed_count = ?3, skipped_count = ?4, message = NULL
-         WHERE id = ?5",
-        params![
-            finished_at,
-            summary.added,
-            summary.removed,
-            summary.skipped,
-            run_id,
-        ],
+        "UPDATE local_catalog_sync_runs SET added_count = ?1, removed_count = ?2, skipped_count = ?3
+         WHERE id = ?4",
+        params![summary.added, summary.removed, summary.skipped, run_id],
+    )?;
+    Ok(())
+}
+
+/// Close the row opened by `insert_sync_run`. That of an interrupted run stays open.
+fn close_sync_run(conn: &Connection, run_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE local_catalog_sync_runs SET finished_at = ?1 WHERE id = ?2",
+        params![git_state::unix_now_secs(), run_id],
     )?;
     Ok(())
 }

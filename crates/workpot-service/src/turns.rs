@@ -1,6 +1,7 @@
 //! One sync at a time, whoever asks for it, and nothing else that must not run beside one.
 
-use crate::protocol::{ErrorBody, error_code};
+use crate::protocol::{ErrorBody, RunningSync, error_code};
+use crate::server::unix_now;
 use serde_json::Value;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use workpot_core::domain::Config;
@@ -12,6 +13,16 @@ pub(crate) enum Scope {
     Full,
     Local,
     Remote,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Local => "local",
+            Self::Remote => "remote",
+        }
+    }
 }
 
 /// Two syncs do the same work when both are equal. A sync that started before the user added a
@@ -26,6 +37,9 @@ pub(crate) struct SyncRequest {
 struct Run {
     /// `None` for work that nobody can join.
     sync: Option<SyncRequest>,
+    /// `None` when it is no sync.
+    scope: Option<Scope>,
+    started_at: i64,
     /// Still empty at the end of the turn when the work panicked.
     outcome: OnceLock<Outcome>,
 }
@@ -67,7 +81,8 @@ enum Place<'a> {
 impl Turns {
     /// Run `sync`, or wait for a running one that does the same and return its outcome.
     pub(crate) fn sync(&self, request: SyncRequest, sync: impl FnOnce() -> Outcome) -> Outcome {
-        match self.join_or_start(Some(request))? {
+        let scope = Some(request.scope);
+        match self.join_or_start(Some(request), scope)? {
             Place::Started(turn) => {
                 let outcome = sync();
                 turn.run.outcome.get_or_init(|| outcome).clone()
@@ -82,16 +97,28 @@ impl Turns {
     }
 
     /// Run `work` while no sync runs, unless it is not `wanted` any more when its turn comes.
+    /// Work that syncs as a part of it says so with `scope`.
     pub(crate) fn alone(
         &self,
+        scope: Option<Scope>,
         wanted: &dyn Fn() -> bool,
         work: impl FnOnce() -> Outcome,
     ) -> Outcome {
-        let _turn = self.join_or_start(None)?;
+        let _turn = self.join_or_start(None, scope)?;
         if !wanted() {
             return Err(ErrorBody::cancelled());
         }
         work()
+    }
+
+    /// The sync that has the turn. Does not wait for it.
+    pub(crate) fn running_sync(&self) -> Option<RunningSync> {
+        let queue = self.queue();
+        let run = queue.current.as_ref()?;
+        Some(RunningSync {
+            scope: run.scope?.as_str().to_string(),
+            started_at: run.started_at,
+        })
     }
 
     /// Whoever still waits for a turn gets an error instead. Running work goes on.
@@ -110,7 +137,11 @@ impl Turns {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn join_or_start(&self, sync: Option<SyncRequest>) -> Result<Place<'_>, ErrorBody> {
+    fn join_or_start(
+        &self,
+        sync: Option<SyncRequest>,
+        scope: Option<Scope>,
+    ) -> Result<Place<'_>, ErrorBody> {
         let mut queue = self.queue();
         loop {
             if queue.closed {
@@ -128,6 +159,8 @@ impl Turns {
         }
         let run = Arc::new(Run {
             sync,
+            scope,
+            started_at: unix_now(),
             outcome: OnceLock::new(),
         });
         queue.current = Some(Arc::clone(&run));
@@ -255,7 +288,7 @@ mod tests {
             };
             scope.spawn(|| turns.sync(after_a_change, work));
             for _ in 0..2 {
-                scope.spawn(|| turns.alone(&|| true, work));
+                scope.spawn(|| turns.alone(None, &|| true, work));
             }
         });
 
@@ -266,10 +299,30 @@ mod tests {
     fn work_that_nobody_wants_any_more_does_not_start() {
         let turns = Turns::default();
 
-        let outcome = turns.alone(&|| false, || panic!("must not start"));
+        let outcome = turns.alone(None, &|| false, || panic!("must not start"));
 
         assert_eq!(outcome.expect_err("no result").code, error_code::CANCELLED);
-        assert_eq!(turns.alone(&|| true, || Ok(json!(1))), Ok(json!(1)));
+        assert_eq!(turns.alone(None, &|| true, || Ok(json!(1))), Ok(json!(1)));
+    }
+
+    #[test]
+    fn only_work_that_syncs_shows_as_a_running_sync() {
+        let turns = Turns::default();
+        let look = || Ok(json!(turns.running_sync().map(|run| run.scope)));
+        let wanted = &|| true;
+
+        assert_eq!(turns.running_sync(), None);
+        for (scope, name) in [
+            (Scope::Full, "full"),
+            (Scope::Local, "local"),
+            (Scope::Remote, "remote"),
+        ] {
+            assert_eq!(turns.sync(request(scope), look), Ok(json!(name)));
+        }
+        let adds_a_root = turns.alone(Some(Scope::Local), wanted, look);
+        assert_eq!(adds_a_root, Ok(json!("local")));
+        assert_eq!(turns.alone(None, wanted, look), Ok(Value::Null));
+        assert_eq!(turns.running_sync(), None);
     }
 
     #[test]
@@ -280,14 +333,14 @@ mod tests {
         thread::scope(|scope| {
             let turns = &turns;
             let running = scope.spawn(move || {
-                turns.alone(&|| true, || {
+                turns.alone(None, &|| true, || {
                     started.send(()).expect("started");
                     wait_for_end.recv().expect("end");
                     Ok(Value::Null)
                 })
             });
             wait_for_start.recv().expect("start");
-            let waiting = scope.spawn(|| turns.alone(&|| true, || panic!("must not start")));
+            let waiting = scope.spawn(|| turns.alone(None, &|| true, || panic!("must not start")));
 
             turns.close();
 

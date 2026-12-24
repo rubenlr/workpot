@@ -202,9 +202,9 @@ Git-ignored files (build output, a local `.env`) are deleted together with the c
 
 Run `workpot paths` for the resolved locations on your machine. Settings live in `config.toml`; the catalog is SQLite. Details and defaults are in [SETTINGS.md](../SETTINGS.md).
 
-Remote listings keep an audit row per source in `remote_sync_runs` (status, counts, error); `workpot remotes list` and the tray show the last result.
+Remote listings keep an audit row per source in `remote_sync_runs` (status, counts, error); `workpot remotes list`, `workpot status` and the tray show the last result.
 
-Each successful (and many failed) local catalog sync runs leave an audit trail in the database (`local_catalog_sync_runs` and per-path `local_catalog_sync_changes`) so you can see what a run added, removed, or skipped without inspecting the schema yourself.
+Each successful (and many failed) local catalog sync runs leave an audit trail in the database (`local_catalog_sync_runs` and per-path `local_catalog_sync_changes`) so you can see what a run added, removed, or skipped without inspecting the schema yourself. `workpot status` shows when the last one ended and why it failed.
 
 ### Database wipe (schema bootstrap)
 

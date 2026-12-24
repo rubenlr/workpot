@@ -2,9 +2,12 @@
 #![allow(dead_code, reason = "each test file uses a part of this")]
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use workpot_service::protocol::Hello;
@@ -209,6 +212,34 @@ pub fn output(mut command: Command) -> Output {
         stdout,
         stderr,
     }
+}
+
+pub fn write_script(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(path, script).expect("script");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// A service that gives each connection its answers, one for each request, and then hangs up.
+pub fn answer_clients(home: &Home, clients: Vec<Vec<&'static str>>) -> JoinHandle<()> {
+    let listener = UnixListener::bind(home.socket()).expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    std::thread::spawn(move || {
+        for answers in clients {
+            let mut accepted = None;
+            wait_for("a client", || {
+                accepted = listener.accept().ok();
+                accepted.is_some()
+            });
+            let (mut client, _) = accepted.expect("client");
+            client.set_nonblocking(false).expect("blocking");
+            let mut requests = BufReader::new(client.try_clone().expect("clone"));
+            for answer in answers {
+                requests.read_line(&mut String::new()).expect("request");
+                writeln!(client, "{answer}").expect("answer");
+            }
+        }
+    })
 }
 
 pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {

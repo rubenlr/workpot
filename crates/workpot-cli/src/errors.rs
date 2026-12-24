@@ -37,15 +37,25 @@ pub fn hint(error: &anyhow::Error) -> Option<String> {
         Some(ClientError::Service(refused)) => Some(refused),
         _ => None,
     })?;
-    (refused.code == error_code::UNKNOWN_METHOD).then(|| {
-        format!(
-            "the running service is an older build than this workpot {}; {RESTART_SERVICE}",
-            workpot_service::version()
-        )
-    })
+    (refused.code == error_code::UNKNOWN_METHOD).then(older_build)
 }
 
-fn other_protocol(error: &ErrorBody) -> String {
+pub fn older_build() -> String {
+    format!(
+        "the running service is an older build than this workpot {}; {RESTART_SERVICE}",
+        workpot_service::version()
+    )
+}
+
+/// For a service that still understands this program.
+pub fn other_version(running: &str) -> String {
+    format!(
+        "the running service is workpot {running}, but this is workpot {}; {RESTART_SERVICE}",
+        workpot_service::version()
+    )
+}
+
+pub fn other_protocol(error: &ErrorBody) -> String {
     let version = error.service_version.as_deref().unwrap_or("(unknown)");
     let spoken = error.protocol.map_or_else(
         || "another protocol".to_string(),

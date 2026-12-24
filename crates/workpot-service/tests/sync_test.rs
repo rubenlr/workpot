@@ -17,9 +17,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::thread;
 use std::time::{Duration, Instant};
+use workpot_core::services::catalog_status::SyncResult;
 use workpot_core::services::remote_clone::CloneOutcome;
 use workpot_core::services::repo_convert::ConvertTarget;
-use workpot_service::protocol::error_code;
+use workpot_service::protocol::{Status, error_code};
 use workpot_service::{Client, ClientError, Limits};
 
 /// Long enough to see that something waits. A wrong answer here cannot fail a correct service.
@@ -200,6 +201,44 @@ fn listing_and_a_config_write_finish_while_a_sync_runs() {
     assert_eq!(scene.client().list_excludes().expect("excludes"), nothing);
     let reopened = scene.workspace.open_state();
     assert_eq!(reopened.excludes_list().expect("excludes"), nothing);
+}
+
+#[test]
+fn status_names_the_running_sync_and_does_not_wait_for_it() {
+    let scene = Scene::new();
+    let status = |scene: &Scene| scene.start(|client| client.status(HANG)).finish();
+    let scope = |status: &Status| status.sync.running.as_ref().map(|run| run.scope.clone());
+    assert_eq!(scope(&status(&scene)), None);
+
+    let sync = scene.start_held_sync(Client::sync_full);
+    let during = status(&scene);
+    sync.assert_waits();
+    scene.release();
+    sync.finish();
+
+    assert_eq!(scope(&during).as_deref(), Some("full"));
+    assert_eq!(during.sync.last_local, None, "has not ended yet");
+    let after = status(&scene);
+    assert_eq!(scope(&after), None);
+    let last = after.sync.last_local.expect("the sync");
+    assert_eq!((last.status, last.error), (SyncResult::Ok, None));
+    assert_eq!(after.catalog.repos, 1);
+}
+
+#[test]
+fn adding_a_root_counts_as_a_local_sync() {
+    let scene = Scene::new();
+    let more = scene.workspace.path("more");
+    git_repo(&more.join("other"));
+
+    let add_root = scene.start_held_sync(move |client| client.add_root(&more));
+    let status = scene.start(|client| client.status(HANG)).finish();
+    scene.release();
+    add_root.finish();
+
+    let running = status.sync.running.expect("a running sync");
+    assert_eq!(running.scope, "local");
+    assert!(running.started_at > 0);
 }
 
 #[test]

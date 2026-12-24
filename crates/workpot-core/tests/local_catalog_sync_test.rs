@@ -439,7 +439,8 @@ fn merge_catalog_phase_applies_discovery_plan() {
         .to_string();
 
     let plan = local_catalog_sync::discover_phase(&conn, &config).expect("discover");
-    let summary = local_catalog_sync::merge_catalog_phase(&conn, &config, plan).expect("merge");
+    let run = local_catalog_sync::merge_catalog_phase(&conn, &config, plan).expect("merge");
+    let summary = run.summary;
     assert_eq!(summary.added, 1);
 
     let count: i64 = conn

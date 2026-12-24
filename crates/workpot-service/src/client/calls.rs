@@ -3,11 +3,13 @@
 use super::{Client, ClientError};
 use crate::protocol::{
     BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, HideBranchParams,
-    PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams, RepoList, RepoParams,
-    ResolvedRepo, RootList, SetAliasParams, SetNotesParams, SetPinnedParams, SetRemoteParams,
-    SwitchedWorktree, SyncBranchParams, TagList, TagParams, UnclonedRepoList, method,
+    PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams,
+    RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams, SetPinnedParams,
+    SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams, TagList, TagParams,
+    UnclonedRepoList, method,
 };
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use workpot_core::domain::Config;
 use workpot_core::domain::config::RemoteSource;
 use workpot_core::infra::store::DatabaseReset;
@@ -48,6 +50,11 @@ fn sync_branch_params(repo: RepoParams, branch: Option<&str>) -> SyncBranchParam
 impl Client {
     pub fn paths(&mut self) -> Result<Paths> {
         self.request(method::PATHS, &Empty {})
+    }
+
+    /// The one call with a time limit: it is for services that may be in trouble.
+    pub fn status(&mut self, timeout: Duration) -> Result<Status> {
+        self.call(method::STATUS, &Empty {}, PROTOCOL_VERSION, Some(timeout))
     }
 
     pub fn config(&mut self) -> Result<Config> {

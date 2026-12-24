@@ -301,14 +301,7 @@ fn source_status(conn: &Connection, source: &RemoteSource) -> Result<RemoteSourc
         conn.query_row(&counts_sql, params![source.name], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
-    let last: Option<(String, Option<i64>, Option<String>)> = conn
-        .query_row(
-            "SELECT status, COALESCE(finished_at, started_at), message
-             FROM remote_sync_runs WHERE source_id = ?1 ORDER BY id DESC LIMIT 1",
-            params![source.name],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
+    let last = last_run(conn, &source.name)?;
     let to_u32 = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
     Ok(RemoteSourceStatus {
         name: source.name.clone(),
@@ -321,8 +314,32 @@ fn source_status(conn: &Connection, source: &RemoteSource) -> Result<RemoteSourc
         repo_count: to_u32(repo_count),
         cloned_count: to_u32(cloned_count),
         gone_count: to_u32(gone_count),
-        last_run_status: last.as_ref().map(|l| l.0.clone()),
-        last_run_at: last.as_ref().and_then(|l| l.1),
-        last_run_message: last.and_then(|l| l.2),
+        last_run_status: last.as_ref().map(|run| run.status.clone()),
+        last_run_at: last.as_ref().and_then(|run| run.at),
+        last_run_message: last.and_then(|run| run.message),
     })
+}
+
+pub(crate) struct LastRun {
+    /// `ok` or `error`.
+    pub(crate) status: String,
+    pub(crate) at: Option<i64>,
+    pub(crate) message: Option<String>,
+}
+
+pub(crate) fn last_run(conn: &Connection, source_id: &str) -> Result<Option<LastRun>> {
+    conn.query_row(
+        "SELECT status, COALESCE(finished_at, started_at), message
+         FROM remote_sync_runs WHERE source_id = ?1 ORDER BY id DESC LIMIT 1",
+        params![source_id],
+        |row| {
+            Ok(LastRun {
+                status: row.get(0)?,
+                at: row.get(1)?,
+                message: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(WorkpotError::Database)
 }

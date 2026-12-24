@@ -5,10 +5,11 @@ mod failure;
 
 use crate::protocol::{
     BranchList, BranchParams, ConvertParams, Empty, ErrorBody, ExcludeList, ExcludeParams, Hello,
-    HideBranchParams, IncomingRequest, PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams,
-    RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList,
-    SetAliasParams, SetNotesParams, SetPinnedParams, SetRemoteParams, SwitchedWorktree,
-    SyncBranchParams, TagList, TagParams, UnclonedRepoList, error_code, method,
+    HideBranchParams, IncomingRequest, PROTOCOL_VERSION, PathParams, Paths, Problem,
+    RemoteNameParams, RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo,
+    RootList, SetAliasParams, SetNotesParams, SetPinnedParams, SetRemoteParams, Status,
+    SwitchedWorktree, SyncBranchParams, SyncStatus, TagList, TagParams, UnclonedRepoList,
+    error_code, method, problem_code,
 };
 use crate::server::Shared;
 use crate::turns::{Scope, SyncRequest};
@@ -16,6 +17,7 @@ use failure::Failure;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
+use workpot_core::services::catalog_status::{CatalogStatus, SyncResult};
 use workpot_core::services::launch;
 use workpot_core::{
     AppState, RepoTurn, SyncDirection, WorkpotError, resolve_repo_identifier, sync_branch,
@@ -55,6 +57,7 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) 
         method::HELLO => hello(shared),
         method::SHUTDOWN => reply(&Empty {}),
         method::PATHS => paths(shared),
+        method::STATUS => status(shared),
         method::CONFIG_GET => reply(&shared.state().config_snapshot().or_fail()?),
 
         method::REPOS_LIST => list_repos(shared),
@@ -125,6 +128,46 @@ fn paths(shared: &Shared) -> Outcome {
     })
 }
 
+fn status(shared: &Shared) -> Outcome {
+    // First: a sync that ends in between shows twice then, and not nowhere.
+    let running = shared.turns.running_sync();
+    let catalog = shared.state().catalog_status().or_fail()?;
+    reply(&Status {
+        problems: sync_problems(&catalog),
+        sync: SyncStatus {
+            running,
+            last_local: catalog.last_local_sync,
+            last_remote: catalog.last_remote_syncs,
+        },
+        catalog: catalog.repos,
+    })
+}
+
+fn sync_problems(catalog: &CatalogStatus) -> Vec<Problem> {
+    let local = catalog
+        .last_local_sync
+        .iter()
+        .filter(|run| run.status == SyncResult::Error)
+        .map(|run| {
+            let message = format!("the last local sync failed: {}", reason(&run.error));
+            Problem::new(problem_code::LOCAL_SYNC_FAILED, message)
+        });
+    let remote = catalog
+        .last_remote_syncs
+        .iter()
+        .filter(|run| run.status == Some(SyncResult::Error))
+        .map(|run| {
+            let (remote, reason) = (&run.remote, reason(&run.error));
+            let message = format!("the last sync of remote {remote} failed: {reason}");
+            Problem::new(problem_code::REMOTE_SYNC_FAILED, message)
+        });
+    local.chain(remote).collect()
+}
+
+fn reason(error: &Option<String>) -> &str {
+    error.as_deref().unwrap_or("no reason recorded")
+}
+
 fn list_repos(shared: &Shared) -> Outcome {
     let repos = shared.state().list_repos().or_fail()?;
     reply(&RepoList { repos })
@@ -156,7 +199,7 @@ fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> 
     loop {
         drop(repo_turn(shared, &params.path, wanted)?);
         let mut is_busy = false;
-        let outcome = shared.turns.alone(wanted, || {
+        let outcome = shared.turns.alone(None, wanted, || {
             if let Some(_turn) = RepoTurn::take_if_free(&params.path) {
                 convert()
             } else {
@@ -312,7 +355,7 @@ fn list_roots(shared: &Shared) -> Outcome {
 
 fn add_root(shared: &Shared, params: &PathParams, wanted: Wanted<'_>) -> Outcome {
     // Scans the new root, which is a sync.
-    shared.turns.alone(wanted, || {
+    shared.turns.alone(Some(Scope::Local), wanted, || {
         reply(&shared.state().roots_add(&params.path).or_fail()?)
     })
 }
@@ -342,7 +385,7 @@ fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
 }
 
 fn reset_database(shared: &Shared, wanted: Wanted<'_>) -> Outcome {
-    shared.turns.alone(wanted, || {
+    shared.turns.alone(None, wanted, || {
         reply(&shared.state_mut(wanted)?.reset_database().or_fail()?)
     })
 }
