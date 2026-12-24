@@ -186,9 +186,9 @@ fn release_yml_bundle_and_tap_update_wired() {
 }
 
 #[test]
-fn release_yml_pr_smoke_asserts_tarball_contract() {
+fn release_yml_smoke_asserts_tarball_contract() {
     let release = workflow_text("release.yml");
-    assert!(release.contains("pull_request:"));
+    assert!(release.contains("dry_run:"));
     assert!(release.contains("v0.0.0-smoke"));
     assert!(release.contains("Validate aarch64-only artifact contract"));
     assert!(release.contains("unexpected artifact in smoke output"));
@@ -197,8 +197,15 @@ fn release_yml_pr_smoke_asserts_tarball_contract() {
         !PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.github/workflows/release-smoke.yml")
             .exists(),
-        "release-smoke.yml wrapper removed; PR smoke lives in release.yml"
+        "release-smoke.yml wrapper removed; the smoke build lives in release.yml"
     );
+}
+
+/// macOS runners are often unavailable, so nothing that runs on a pull request may need one.
+#[test]
+fn pull_request_workflows_use_no_macos_runner() {
+    assert!(!workflow_text("ci.yml").contains("runs-on: macos"));
+    assert!(!workflow_text("release.yml").contains("pull_request:"));
 }
 
 /// release-publish chains canonical `release.yml` after tagging (GITHUB_TOKEN releases do not fire release:published).
