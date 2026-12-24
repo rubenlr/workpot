@@ -55,6 +55,8 @@ impl PathArg {
 /// A repo by path, alias, name or remote identifier. Which one it is depends on the catalog, so
 /// the service gets the argument as typed and, when it may be a relative path, where that leads.
 pub fn repo_argument(typed: &str) -> RepoParams {
+    // As the service does.
+    let typed = typed.trim();
     let may_be_relative = typed.contains(MAIN_SEPARATOR) && Path::new(typed).is_relative();
     let path = may_be_relative
         .then(|| std::path::absolute(typed))
@@ -91,9 +93,11 @@ mod tests {
             ("repo", None),
             (".", None),
             ("/srv/repo", None),
+            (" ./repo ", Some(here().join("repo"))),
+            (" /srv/repo", None),
         ] {
             let params = repo_argument(typed);
-            assert_eq!(params.repo, typed);
+            assert_eq!(params.repo, typed.trim());
             assert_eq!(params.path, path, "{typed}");
         }
     }

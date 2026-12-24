@@ -19,6 +19,9 @@ const TRANSITION_TIMEOUT: Duration = Duration::from_secs(10);
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(20);
 
+/// A service that listens answers at once, unless it is suspended.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// What to do when another service already serves the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhenLocked {
@@ -105,9 +108,11 @@ fn take_over_unless_running(
 }
 
 fn answers(socket_path: &Path) -> bool {
-    let hello = Client::connect(socket_path).and_then(|mut client| client.hello());
     // An error from the service, such as another protocol, is an answer too.
-    matches!(hello, Ok(_) | Err(ClientError::Service(_)))
+    matches!(
+        Client::greet(socket_path, HELLO_TIMEOUT),
+        Ok(_) | Err(ClientError::Service(_))
+    )
 }
 
 /// Stop the service of the user's catalog and wait until it has released the database.
@@ -163,9 +168,8 @@ fn stop_service(
 }
 
 fn started_since(socket_path: &Path, unix_seconds: i64) -> bool {
-    Client::connect(socket_path)
-        .and_then(|mut client| client.hello())
-        .is_ok_and(|hello| hello.started_at >= unix_seconds)
+    Client::greet(socket_path, HELLO_TIMEOUT)
+        .is_ok_and(|(_, hello)| hello.started_at >= unix_seconds)
 }
 
 /// Delete the catalog of the user: through the service when one answers, else directly.
@@ -188,10 +192,8 @@ fn reset(
 ) -> Result<DatabaseReset, ServiceError> {
     let deadline = Instant::now() + timeout;
     loop {
-        let reset = Client::connect(socket_path).and_then(|mut client| {
-            client.hello()?;
-            client.reset_database()
-        });
+        let reset = Client::greet(socket_path, HELLO_TIMEOUT)
+            .and_then(|(mut client, _)| client.reset_database());
         match reset {
             Err(e) if means_no_service(&e) => {}
             reset => return Ok(reset?),

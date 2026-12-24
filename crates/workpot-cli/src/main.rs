@@ -1,12 +1,12 @@
 mod arguments;
 mod autostart;
 mod client;
+mod errors;
 mod git_display;
 mod list_display;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol, RemoteProvider, RemoteSource};
@@ -17,14 +17,15 @@ use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::services::repo_fuzzy::fuzzy_match;
 use workpot_core::{RepoRecord, WorkpotError, annotate_config_comments, init_config_file};
-use workpot_service::protocol::{ErrorBody, error_code};
-use workpot_service::{
-    Client, ClientError, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop,
-};
+use workpot_service::{Client, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop};
 
 use arguments::{PathArg, repo_argument};
 use autostart::SERVICE_FAILED;
-use client::{connect, explain};
+use client::connect;
+use errors::{
+    LaunchFailed, explain, map_clone_error, map_convert_error, map_open_error, map_remote_error,
+    map_roots_error, map_tag_error,
+};
 use git_display::format_git_state;
 
 #[derive(Parser)]
@@ -350,18 +351,6 @@ enum RootsCommands {
         skip_prune: bool,
     },
 }
-
-/// IDE launch failure (exit 2), distinct from repo-not-found (exit 1 via anyhow).
-#[derive(Debug)]
-struct LaunchFailed(String);
-
-impl fmt::Display for LaunchFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "launch failed: {}", self.0)
-    }
-}
-
-impl std::error::Error for LaunchFailed {}
 
 /// `workpot serve` has no other output, so what the service does shows by default.
 const LOG_FILTER: &str = "warn,workpot_service=info";
@@ -713,40 +702,10 @@ fn format_ago(secs: i64) -> String {
     }
 }
 
-/// The error of a request, where `reword` may have a message for it from its code and detail.
-fn map_error(
-    error: ClientError,
-    reword: impl FnOnce(&str, &str) -> Option<String>,
-) -> anyhow::Error {
-    let reworded = match &error {
-        ClientError::Service(ErrorBody {
-            code,
-            detail: Some(detail),
-            ..
-        }) => reword(code, detail),
-        _ => None,
-    };
-    reworded.map_or_else(|| error.into(), anyhow::Error::msg)
-}
-
-fn map_remote_error(error: ClientError) -> anyhow::Error {
-    map_error(error, |code, detail| match code {
-        error_code::INVALID_CONFIG | error_code::INVALID_INPUT => Some(format!("error: {detail}")),
-        error_code::NOT_FOUND => Some(format!("error: not found: {detail}")),
-        _ => None,
-    })
-}
-
 fn run_clone(identifier: &str) -> anyhow::Result<()> {
-    let outcome = connect()?.clone_repo(identifier).map_err(|e| {
-        map_error(e, |code, _| {
-            (code == error_code::NOT_FOUND).then(|| {
-                format!(
-                    "remote repo not found: {identifier} (run `workpot sync remote` to refresh the index)"
-                )
-            })
-        })
-    })?;
+    let outcome = connect()?
+        .clone_repo(identifier)
+        .map_err(|e| map_clone_error(e, identifier))?;
     if outcome.already_cloned {
         println!("already cloned: {}", outcome.local_path.display());
     } else {
@@ -955,46 +914,6 @@ fn run_open(identifier: &str) -> anyhow::Result<()> {
         .map_err(map_open_error)?;
     start_editor(&target).map_err(LaunchFailed)?;
     client.mark_opened(&target.path).map_err(map_open_error)
-}
-
-/// What the service refuses after it has found the repo counts as a failed launch.
-fn map_open_error(error: ClientError) -> anyhow::Error {
-    match error {
-        ClientError::Service(e) => LaunchFailed(e.message).into(),
-        other => other.into(),
-    }
-}
-
-fn map_tag_error(error: ClientError) -> anyhow::Error {
-    map_error(error, |code, detail| {
-        let rule = if code != error_code::INVALID_INPUT {
-            return None;
-        } else if detail.contains("must not contain '#'") {
-            "tag may not contain '#'"
-        } else if detail.contains("exceeds 64 characters") {
-            "tag too long (max 64 chars)"
-        } else if detail.contains("must not be empty") {
-            "tag cannot be empty"
-        } else {
-            return None;
-        };
-        Some(rule.to_string())
-    })
-}
-
-fn map_convert_error(error: ClientError) -> anyhow::Error {
-    map_error(error, |code, detail| match code {
-        error_code::CONVERSION_PREFLIGHT => Some(format!("preflight failed: {detail}")),
-        error_code::CONVERSION_FAILED => Some(format!("conversion failed: {detail}")),
-        _ => None,
-    })
-}
-
-fn map_roots_error(error: ClientError) -> anyhow::Error {
-    map_error(error, |code, detail| match code {
-        error_code::LIMITS_EXCEEDED | error_code::WATCH_ROOT_NOT_FOUND => Some(detail.to_string()),
-        _ => None,
-    })
 }
 
 #[cfg(test)]

@@ -33,25 +33,22 @@ pub struct Autostart {
 }
 
 impl Autostart {
-    pub fn begin() -> anyhow::Result<Self> {
+    /// Wait on for `started`, or begin another one when there is no point in that.
+    pub fn keep_or_begin(started: Option<Self>) -> anyhow::Result<Self> {
+        if let Some(mut started) = started
+            && started.is_promising()?
+        {
+            return Ok(started);
+        }
+        Self::begin()
+    }
+
+    fn begin() -> anyhow::Result<Self> {
         let program = this_program().context("could not find the workpot program")?;
         let log_path = paths::service_log_file()?;
         let (log, output) = ServiceLog::open(&log_path)
             .with_context(|| format!("could not open {}", log_path.display()))?;
-        let child = output
-            .try_clone()
-            .and_then(|errors| {
-                let mut command = Command::new(&program);
-                command
-                    .args(["serve", "--autostart"])
-                    .stdin(Stdio::null())
-                    .stdout(output)
-                    .stderr(errors);
-                // Set inside git hooks, about one repo; the service works on all of them.
-                scrub_git_env(&mut command);
-                detach(&mut command)?;
-                command.spawn()
-            })
+        let child = spawn_service(&program, output)
             .with_context(|| format!("could not start {}", program.display()))?;
         Ok(Self {
             child,
@@ -60,9 +57,9 @@ impl Autostart {
         })
     }
 
-    /// Whether to wait on. `false` when it gave way to another service, which should answer by
-    /// now; an error when it failed.
-    pub fn is_promising(&mut self) -> anyhow::Result<bool> {
+    /// Whether it may still answer. `false` when it gave way to another service, which should
+    /// answer by now; an error when it failed.
+    fn is_promising(&mut self) -> anyhow::Result<bool> {
         match self.child.try_wait() {
             Ok(None) => Ok(true),
             Ok(Some(status)) if status.success() => Ok(self.begun.elapsed() < ANOTHER_ONE_COMES),
@@ -90,6 +87,19 @@ impl Autostart {
     pub fn failure(&self, reason: &str) -> anyhow::Error {
         anyhow!("{reason}\nservice log: {}", self.log.path.display())
     }
+}
+
+fn spawn_service(program: &Path, output: File) -> io::Result<Child> {
+    let mut command = Command::new(program);
+    command
+        .args(["serve", "--autostart"])
+        .stdin(Stdio::null())
+        .stderr(output.try_clone()?)
+        .stdout(output);
+    // Set inside git hooks, about one repo; the service works on all of them.
+    scrub_git_env(&mut command);
+    detach(&mut command)?;
+    command.spawn()
 }
 
 /// Let the service live on when the terminal or the script of this command ends.
