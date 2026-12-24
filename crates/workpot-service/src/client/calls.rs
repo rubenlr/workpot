@@ -41,7 +41,7 @@ fn sync_branch_params(repo: RepoParams, branch: Option<&str>) -> SyncBranchParam
     SyncBranchParams {
         repo: repo.repo,
         path: repo.path,
-        branch: branch.map(str::to_string),
+        branch: branch.into(),
     }
 }
 
@@ -115,7 +115,7 @@ impl Client {
     /// `None` clears the alias.
     pub fn set_alias(&mut self, repo: impl Into<RepoParams>, alias: Option<&str>) -> Result<()> {
         let RepoParams { repo, path } = repo.into();
-        let alias = alias.map(str::to_string);
+        let alias = alias.into();
         let params = SetAliasParams { repo, path, alias };
         self.run(method::REPOS_SET_ALIAS, &params)
     }
@@ -123,7 +123,7 @@ impl Client {
     /// `None` clears the notes.
     pub fn set_notes(&mut self, repo: impl Into<RepoParams>, notes: Option<&str>) -> Result<()> {
         let RepoParams { repo, path } = repo.into();
-        let notes = notes.map(str::to_string);
+        let notes = notes.into();
         let params = SetNotesParams { repo, path, notes };
         self.run(method::REPOS_SET_NOTES, &params)
     }

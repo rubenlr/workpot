@@ -16,7 +16,7 @@ use std::sync::Arc;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget, PreflightResult};
-use workpot_service::protocol::{ErrorBody, RepoParams, error_code};
+use workpot_service::protocol::{ErrorBody, RepoParams, SetAliasParams, error_code};
 use workpot_service::{ClientError, Limits};
 
 const TRUE_LAUNCH_CMD: &str = "/usr/bin/true {path}";
@@ -742,6 +742,62 @@ fn misspelled_parameters_change_nothing() {
         let request = json!({"protocol": 1, "id": 1, "method": method, "params": params});
         let answer = client.ask(&request.to_string());
         assert_eq!(answer["error"]["code"], "invalid_params", "{answer}");
+    }
+}
+
+/// Otherwise a client that forgets the field would clear what the user has written.
+#[test]
+fn left_out_value_is_an_error_and_null_clears() {
+    let workspace = Workspace::new();
+    let repo = workspace.path("sample");
+    git_repo(&repo);
+    let service = workspace.start();
+    let mut client = service.client();
+    client.add_repo(&repo).expect("add");
+    client.set_alias("sample", Some("web")).expect("alias");
+    client.set_notes("sample", Some("call Zoe")).expect("notes");
+    let mut raw = service.raw();
+    let mut ask = |method: &str, params: serde_json::Value| {
+        let request = json!({"protocol": 1, "id": 1, "method": method, "params": params});
+        raw.ask(&request.to_string())
+    };
+    let mut stored = || {
+        let repo = client.list_repos().expect("list").remove(0);
+        (repo.alias, repo.notes)
+    };
+
+    for method in [
+        "repos.set_alias",
+        "repos.set_notes",
+        "repos.pull",
+        "repos.push",
+    ] {
+        let answer = ask(method, json!({"repo": "sample"}));
+        assert_eq!(answer["error"]["code"], "invalid_params", "{answer}");
+    }
+    assert_eq!(stored(), (Some("web".into()), Some("call Zoe".into())));
+
+    for (method, field) in [("repos.set_alias", "alias"), ("repos.set_notes", "notes")] {
+        let answer = ask(method, json!({"repo": "sample", field: null}));
+        assert_eq!(answer["error"], json!(null), "{answer}");
+    }
+    assert_eq!(stored(), (None, None));
+}
+
+#[test]
+fn nullable_values_are_plain_text_or_null_on_the_wire() {
+    let params = |alias: Option<&str>| SetAliasParams {
+        repo: "sample".into(),
+        path: None,
+        alias: alias.into(),
+    };
+    for (alias, json) in [
+        (Some("web"), json!({"repo": "sample", "alias": "web"})),
+        (None, json!({"repo": "sample", "alias": null})),
+    ] {
+        assert_eq!(serde_json::to_value(params(alias)).expect("json"), json);
+        let read: SetAliasParams = serde_json::from_value(json).expect("params");
+        assert_eq!(read, params(alias));
     }
 }
 

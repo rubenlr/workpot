@@ -39,10 +39,21 @@ fn require_absolute<E: Error>(path: &Path) -> Result<(), E> {
     }
 }
 
-/// `null` is a value here. A field that is left out or misspelled is an error, so that it does not
-/// pass for one.
-fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    Option::deserialize(deserializer)
+/// A text or `null`, as `Option`. But a field of this type that is left out or misspelled is an
+/// error, so that it does not pass for `null`. (`serde(transparent)` would make it one.)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nullable(pub Option<String>);
+
+impl Nullable {
+    pub fn as_deref(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+impl From<Option<&str>> for Nullable {
+    fn from(text: Option<&str>) -> Self {
+        Self(text.map(str::to_string))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,8 +134,7 @@ pub struct SetAliasParams {
     )]
     pub path: Option<PathBuf>,
     /// `null` clears the alias.
-    #[serde(deserialize_with = "nullable")]
-    pub alias: Option<String>,
+    pub alias: Nullable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,8 +149,7 @@ pub struct SetNotesParams {
     )]
     pub path: Option<PathBuf>,
     /// `null` clears the notes.
-    #[serde(deserialize_with = "nullable")]
-    pub notes: Option<String>,
+    pub notes: Nullable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,8 +193,7 @@ pub struct SyncBranchParams {
     )]
     pub path: Option<PathBuf>,
     /// `null` stands for the branch that is checked out.
-    #[serde(deserialize_with = "nullable")]
-    pub branch: Option<String>,
+    pub branch: Nullable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

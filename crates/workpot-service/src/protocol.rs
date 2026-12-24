@@ -11,9 +11,10 @@ mod messages;
 
 pub use messages::{
     BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, Hello,
-    HideBranchParams, PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams,
-    RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams, SetPinnedParams,
-    SetRemoteParams, SwitchedWorktree, SyncBranchParams, TagList, TagParams, UnclonedRepoList,
+    HideBranchParams, Nullable, PathParams, Paths, RemoteNameParams, RemoteSourceList,
+    RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams,
+    SetPinnedParams, SetRemoteParams, SwitchedWorktree, SyncBranchParams, TagList, TagParams,
+    UnclonedRepoList,
 };
 
 use serde::de::DeserializeOwned;
