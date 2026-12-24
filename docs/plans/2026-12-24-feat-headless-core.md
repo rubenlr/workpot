@@ -171,7 +171,7 @@ Chosen during planning; the user can still change them before the step starts:
 - **Homebrew cask to formula.** The Homebrew docs do not describe moving a cask to a formula of the same name inside one tap. S12 documents a manual switch; check whether `brew upgrade` can do it.
 - **Homebrew services on Linux.** How `keep_alive` maps to systemd was not confirmed.
 - **CodeQL and SonarCloud settings.** Once JavaScript is gone (S13), the CodeQL setup or the SonarCloud project may need a change that only the repo admin can make.
-- **Hooks and SSH from a background service.** A `git push` run by the service uses the service's `PATH` and SSH agent. Repos whose hooks need tools outside that `PATH` may fail; decide in S7 whether documentation is enough.
+- **Hooks and SSH from a background service.** A `git push` run by the service uses the service's `PATH` and SSH agent. Repos whose hooks need tools outside that `PATH` may fail. Decided in S7: documentation is enough, because git, hooks and `ssh` fail at once with their own message and the CLI adds a hint.
 - **Linux arm64 binaries** are not built in S12. Add them if the user needs them.
 
 ### S1: Release 0.0.9 as the last tray version
@@ -380,6 +380,8 @@ Test harness: the smoke tests run the real binary with a temporary `HOME`. Give 
 - Moving the tray to the API. It is removed in S13 and may keep opening the database until then.
 
 ### S7: Give the CLI the actions that only the tray has
+
+status: done
 
 #### Deliverable
 

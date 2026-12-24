@@ -7,10 +7,10 @@
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
-use workpot_core::RepoRecord;
 use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::ConvertTarget;
+use workpot_core::{BranchListItem, RepoRecord};
 
 /// The service has another working directory than its clients, so a relative path would silently
 /// name something else.
@@ -36,6 +36,23 @@ fn require_absolute<E: Error>(path: &Path) -> Result<(), E> {
             "path must be absolute: {}",
             path.display()
         )))
+    }
+}
+
+/// A text or `null`, as `Option`. But a field of this type that is left out or misspelled is an
+/// error, so that it does not pass for `null`. (`serde(transparent)` would make it one.)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nullable(pub Option<String>);
+
+impl Nullable {
+    pub fn as_deref(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+impl From<Option<&str>> for Nullable {
+    fn from(text: Option<&str>) -> Self {
+        Self(text.map(str::to_string))
     }
 }
 
@@ -89,6 +106,94 @@ pub struct TagParams {
     )]
     pub path: Option<PathBuf>,
     pub tag: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPinnedParams {
+    /// As in [`RepoParams`].
+    pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAliasParams {
+    /// As in [`RepoParams`].
+    pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+    /// `null` clears the alias.
+    pub alias: Nullable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetNotesParams {
+    /// As in [`RepoParams`].
+    pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+    /// `null` clears the notes.
+    pub notes: Nullable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchParams {
+    /// As in [`RepoParams`].
+    pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HideBranchParams {
+    /// As in [`RepoParams`].
+    pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+    pub branch: String,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncBranchParams {
+    /// As in [`RepoParams`].
+    pub repo: String,
+    /// As in [`RepoParams`].
+    #[serde(
+        default,
+        deserialize_with = "optional_absolute_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<PathBuf>,
+    /// `null` stands for the branch that is checked out.
+    pub branch: Nullable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,4 +276,15 @@ pub struct RootList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagList {
     pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchList {
+    pub branches: Vec<BranchListItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchedWorktree {
+    /// For a bare repo one of its linked worktrees, otherwise the repo itself.
+    pub folder: PathBuf,
 }

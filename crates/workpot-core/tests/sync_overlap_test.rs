@@ -16,7 +16,7 @@ use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInf
 use workpot_core::services::remote_prune;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
-use workpot_core::{AppContext, SyncDirection, run_repo_sync};
+use workpot_core::{AppContext, RepoTurn, SyncDirection, run_repo_sync};
 
 const HANG: Duration = Duration::from_secs(20);
 
@@ -159,6 +159,21 @@ fn no_scan_runs_while_a_clone_is_deleted() {
     assert!(!web.exists());
 }
 
+/// Otherwise it could delete a clone in the middle of a pull or a branch switch.
+#[test]
+fn clone_is_not_deleted_while_somebody_works_on_it() {
+    let (env, web) = env_with_a_prunable_clone();
+    let sync = || env.ctx.run_remote_catalog_sync(true).expect("sync").pruned;
+
+    let turn = RepoTurn::wait(&web);
+    assert_eq!(sync(), 0);
+    assert!(web.join(".git").is_dir(), "deleted");
+
+    drop(turn);
+    assert_eq!(sync(), 1);
+    assert!(!web.exists());
+}
+
 #[test]
 fn nothing_is_cloned_when_the_user_changes_the_source_during_the_listing() {
     let env = clone_env(&["api", "web"]);
@@ -264,7 +279,9 @@ fn repos_keep_their_tags_when_they_are_converted_while_syncs_run() {
 fn config_write_finishes_during_a_push() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("sample");
-    git2::Repository::init(&repo).expect("init");
+    // A push needs a branch that exists.
+    common::git_in(dir.path(), &["init", "-q", "-b", "main", "sample"]);
+    common::git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let (pushing, open) = (dir.path().join("pushing"), dir.path().join("open"));
     let script = dir.path().join("push.sh");
     fs::write(

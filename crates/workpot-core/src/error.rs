@@ -67,6 +67,14 @@ pub enum WorkpotError {
 
     #[error("clone failed: {0}")]
     CloneFailed(String),
+
+    /// The branch exists, but switching to it could lose work or is not possible now.
+    #[error("cannot switch branch: {0}")]
+    SwitchRefused(String),
+
+    /// A pull or push ran and failed. Holds what it printed, which can be many lines.
+    #[error("git failed: {0}")]
+    GitFailed(String),
 }
 
 pub type Result<T> = std::result::Result<T, WorkpotError>;

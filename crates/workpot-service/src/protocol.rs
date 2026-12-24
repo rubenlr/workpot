@@ -10,9 +10,11 @@
 mod messages;
 
 pub use messages::{
-    ConvertParams, Empty, ExcludeList, ExcludeParams, Hello, PathParams, Paths, RemoteNameParams,
-    RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList,
-    SetRemoteParams, TagList, TagParams, UnclonedRepoList,
+    BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, Hello,
+    HideBranchParams, Nullable, PathParams, Paths, RemoteNameParams, RemoteSourceList,
+    RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams,
+    SetPinnedParams, SetRemoteParams, SwitchedWorktree, SyncBranchParams, TagList, TagParams,
+    UnclonedRepoList,
 };
 
 use serde::de::DeserializeOwned;
@@ -62,6 +64,30 @@ pub mod method {
     /// Record that a repo was opened. [`PathParams`](super::PathParams), with the `path` that
     /// [`REPOS_PREPARE_OPEN`] returned.
     pub const REPOS_MARK_OPENED: &str = "repos.mark_opened";
+    /// [`SetPinnedParams`](super::SetPinnedParams).
+    pub const REPOS_SET_PINNED: &str = "repos.set_pinned";
+    /// [`SetAliasParams`](super::SetAliasParams).
+    pub const REPOS_SET_ALIAS: &str = "repos.set_alias";
+    /// [`SetNotesParams`](super::SetNotesParams).
+    pub const REPOS_SET_NOTES: &str = "repos.set_notes";
+    /// Pull a branch where it is checked out. Waits, like [`REPOS_PUSH`], [`BRANCHES_SWITCH`],
+    /// [`REPOS_CONVERT`] and the fetch of a sync, until none of them runs on this repo.
+    /// [`SyncBranchParams`](super::SyncBranchParams); returns
+    /// [`SyncedBranch`](workpot_core::SyncedBranch).
+    pub const REPOS_PULL: &str = "repos.pull";
+    /// Push a local branch. Takes turns like [`REPOS_PULL`].
+    /// [`SyncBranchParams`](super::SyncBranchParams); returns
+    /// [`SyncedBranch`](workpot_core::SyncedBranch).
+    pub const REPOS_PUSH: &str = "repos.push";
+
+    /// [`RepoParams`](super::RepoParams); returns [`BranchList`](super::BranchList), with the
+    /// hidden branches.
+    pub const BRANCHES_LIST: &str = "branches.list";
+    /// [`HideBranchParams`](super::HideBranchParams).
+    pub const BRANCHES_SET_HIDDEN: &str = "branches.set_hidden";
+    /// Takes turns like [`REPOS_PULL`]. [`BranchParams`](super::BranchParams); returns
+    /// [`SwitchedWorktree`](super::SwitchedWorktree).
+    pub const BRANCHES_SWITCH: &str = "branches.switch";
 
     /// Remote sources, then the local catalog. Returns
     /// [`FullSyncSummary`](workpot_core::services::sync::FullSyncSummary).
@@ -143,6 +169,10 @@ pub mod error_code {
     pub const CONVERSION_PREFLIGHT: &str = "conversion_preflight";
     pub const CONVERSION_FAILED: &str = "conversion_failed";
     pub const CLONE_FAILED: &str = "clone_failed";
+    /// Switching the branch could lose work, or is not possible now.
+    pub const SWITCH_REFUSED: &str = "switch_refused";
+    /// A pull or push ran and failed. The detail is what it printed.
+    pub const GIT_FAILED: &str = "git_failed";
     /// The repo was found but cannot be opened: not cloned, or cloning it failed.
     pub const OPEN_FAILED: &str = "open_failed";
     /// The change would make the configuration invalid.

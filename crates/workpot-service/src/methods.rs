@@ -4,10 +4,11 @@
 mod failure;
 
 use crate::protocol::{
-    ConvertParams, Empty, ErrorBody, ExcludeList, ExcludeParams, Hello, IncomingRequest,
-    PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams,
-    RepoList, RepoParams, ResolvedRepo, RootList, SetRemoteParams, TagList, TagParams,
-    UnclonedRepoList, error_code, method,
+    BranchList, BranchParams, ConvertParams, Empty, ErrorBody, ExcludeList, ExcludeParams, Hello,
+    HideBranchParams, IncomingRequest, PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams,
+    RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList,
+    SetAliasParams, SetNotesParams, SetPinnedParams, SetRemoteParams, SwitchedWorktree,
+    SyncBranchParams, TagList, TagParams, UnclonedRepoList, error_code, method,
 };
 use crate::server::Shared;
 use crate::turns::{Scope, SyncRequest};
@@ -16,7 +17,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 use workpot_core::services::launch;
-use workpot_core::{AppState, WorkpotError, resolve_repo_identifier};
+use workpot_core::{
+    AppState, RepoTurn, SyncDirection, WorkpotError, resolve_repo_identifier, sync_branch,
+};
 
 type Outcome = Result<Value, ErrorBody>;
 
@@ -63,6 +66,15 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) 
         method::REPOS_CLONE => clone_repo(shared, &request.params()?),
         method::REPOS_PREPARE_OPEN => prepare_open(shared, &request.params()?),
         method::REPOS_MARK_OPENED => mark_opened(shared, &request.params()?),
+        method::REPOS_SET_PINNED => set_pinned(shared, &request.params()?),
+        method::REPOS_SET_ALIAS => set_alias(shared, &request.params()?),
+        method::REPOS_SET_NOTES => set_notes(shared, &request.params()?),
+        method::REPOS_PULL => pull_or_push(shared, &request.params()?, SyncDirection::Pull, wanted),
+        method::REPOS_PUSH => pull_or_push(shared, &request.params()?, SyncDirection::Push, wanted),
+
+        method::BRANCHES_LIST => list_branches(shared, &request.params()?),
+        method::BRANCHES_SET_HIDDEN => set_branch_hidden(shared, &request.params()?),
+        method::BRANCHES_SWITCH => switch_branch(shared, &request.params()?, wanted),
 
         method::SYNC_FULL => sync(shared, Scope::Full),
         method::SYNC_LOCAL => sync(shared, Scope::Local),
@@ -138,9 +150,23 @@ fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> 
         reply(&converted.or_fail()?)
     };
     if params.dry_run {
-        convert()
-    } else {
-        shared.turns.alone(wanted, convert)
+        return convert();
+    }
+    // Needs both turns, and holding one while it waits for the other would hold up others.
+    loop {
+        drop(repo_turn(shared, &params.path, wanted)?);
+        let mut is_busy = false;
+        let outcome = shared.turns.alone(wanted, || {
+            if let Some(_turn) = RepoTurn::take_if_free(&params.path) {
+                convert()
+            } else {
+                is_busy = true;
+                Err(ErrorBody::cancelled())
+            }
+        });
+        if !is_busy {
+            return outcome;
+        }
     }
 }
 
@@ -163,6 +189,86 @@ fn prepare_open(shared: &Shared, params: &RepoParams) -> Outcome {
 
 fn mark_opened(shared: &Shared, params: &PathParams) -> Outcome {
     done(shared.state().touch_last_opened_at(&params.path))
+}
+
+fn set_pinned(shared: &Shared, params: &SetPinnedParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
+    done(state.set_pin(&path, params.pinned))
+}
+
+fn set_alias(shared: &Shared, params: &SetAliasParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
+    done(state.set_alias(&path, params.alias.as_deref()))
+}
+
+fn set_notes(shared: &Shared, params: &SetNotesParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
+    done(state.set_notes(&path, params.notes.as_deref()))
+}
+
+fn pull_or_push(
+    shared: &Shared,
+    params: &SyncBranchParams,
+    direction: SyncDirection,
+    wanted: Wanted<'_>,
+) -> Outcome {
+    let repo = (params.repo.as_str(), params.path.as_deref());
+    in_repo_turn(shared, repo, wanted, |state, path| {
+        reply(&sync_branch(state, path, params.branch.as_deref(), direction).or_fail()?)
+    })
+}
+
+fn list_branches(shared: &Shared, params: &RepoParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
+    let branches = state.list_branches(&path).or_fail()?;
+    reply(&BranchList { branches })
+}
+
+fn set_branch_hidden(shared: &Shared, params: &HideBranchParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
+    done(state.set_branch_hidden(&path, &params.branch, params.hidden))
+}
+
+fn switch_branch(shared: &Shared, params: &BranchParams, wanted: Wanted<'_>) -> Outcome {
+    let repo = (params.repo.as_str(), params.path.as_deref());
+    in_repo_turn(shared, repo, wanted, |state, path| {
+        let folder = state.checkout_repo_branch(path, &params.branch).or_fail()?;
+        reply(&SwitchedWorktree { folder })
+    })
+}
+
+/// Run `work` on the catalog path of a repo while nobody else changes that repo.
+fn in_repo_turn(
+    shared: &Shared,
+    (repo, path): (&str, Option<&Path>),
+    wanted: Wanted<'_>,
+    work: impl FnOnce(&AppState, &Path) -> Outcome,
+) -> Outcome {
+    loop {
+        let found = resolve(&shared.state(), repo, path)?;
+        // Waits without the catalog, which whoever has the turn may need.
+        let _turn = repo_turn(shared, Path::new(&found), wanted)?;
+        let state = shared.state();
+        // A conversion, for example, has moved the repo meanwhile.
+        if resolve(&state, repo, path)? == found {
+            return work(&state, Path::new(&found));
+        }
+    }
+}
+
+fn repo_turn(shared: &Shared, repo: &Path, wanted: Wanted<'_>) -> Result<RepoTurn, ErrorBody> {
+    RepoTurn::wait_while(repo, &|| wanted() && !shared.is_stopping()).ok_or_else(|| {
+        if shared.is_stopping() {
+            ErrorBody::stopping()
+        } else {
+            ErrorBody::cancelled()
+        }
+    })
 }
 
 fn sync(shared: &Shared, scope: Scope) -> Outcome {

@@ -61,6 +61,8 @@ fn classify(error: &WorkpotError) -> (&'static str, Option<String>) {
         WorkpotError::ConversionPreflight(detail) => (error_code::CONVERSION_PREFLIGHT, detail),
         WorkpotError::ConversionFailed(detail) => (error_code::CONVERSION_FAILED, detail),
         WorkpotError::CloneFailed(detail) => (error_code::CLONE_FAILED, detail),
+        WorkpotError::SwitchRefused(detail) => (error_code::SWITCH_REFUSED, detail),
+        WorkpotError::GitFailed(detail) => (error_code::GIT_FAILED, detail),
         WorkpotError::NotGitRepo(_) => return (error_code::NOT_A_GIT_REPO, None),
         WorkpotError::PinCapExceeded { .. } => return (error_code::PIN_CAP_EXCEEDED, None),
         WorkpotError::LocalCatalogSyncCapExceeded { .. } => {

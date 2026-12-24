@@ -1,14 +1,21 @@
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
+use common::{git_in, git_out};
 use std::fs;
 use std::path::PathBuf;
-use workpot_core::AppContext;
-use workpot_core::services::repo_sync::{SyncDirection, format_sync_failure, run_repo_sync};
+use workpot_core::services::repo_sync::{
+    SyncDirection, SyncFailure, SyncedBranch, run_repo_sync, sync_branch,
+};
 use workpot_core::services::sync_cmd::build_sync_command;
+use workpot_core::{AppContext, WorkpotError};
 
 fn init_git_repo(parent: &std::path::Path, name: &str) -> (git2::Repository, PathBuf) {
     let repo_path = parent.join(name);
-    let repo = git2::Repository::init(&repo_path).expect("git2::Repository::init");
+    let on_main = &mut git2::RepositoryInitOptions::new();
+    let repo = git2::Repository::init_opts(&repo_path, on_main.initial_head("main"))
+        .expect("git2::Repository::init_opts");
     (repo, repo_path)
 }
 
@@ -165,40 +172,309 @@ pull_cmd = "/usr/bin/true {path} {branch}"
     assert!(repos[0].git_refreshed_at.is_some());
 }
 
-#[test]
-fn format_sync_failure_strips_ansi_and_extracts_git_rejection() {
-    let stdout = "\x1b[31merror: failed to push some refs to 'origin'\x1b[m\n";
-    let (summary, detail) = format_sync_failure("git", "1", stdout, "");
-    assert_eq!(detail, stdout.trim());
-    assert!(summary.contains("failed to push some refs"));
-    assert!(!summary.contains('\x1b'));
+fn failure(printed: &str) -> SyncFailure {
+    WorkpotError::GitFailed(printed.to_string()).into()
 }
 
 #[test]
-fn format_sync_failure_extracts_hk_step() {
-    let stderr = "Running pre-push hooks\n✗ cargo-fmt-check\n  cargo fmt --check failed\n";
-    let (summary, _) = format_sync_failure("git", "1", "", stderr);
-    assert_eq!(summary, "pre-push hook failed: cargo-fmt-check");
+fn failure_summary_names_the_git_rejection() {
+    let printed = "error: failed to push some refs to 'origin'\nhint: pull first";
+    let failure = failure(printed);
+    assert_eq!(failure.full_detail, printed);
+    assert_eq!(
+        failure.summary,
+        "error: failed to push some refs to 'origin'"
+    );
 }
 
 #[test]
-fn format_sync_failure_uses_last_line_fallback() {
-    let stderr = "remote: Permission denied\nfatal: unable to access\n";
-    let (summary, _) = format_sync_failure("git", "128", "", stderr);
-    assert_eq!(summary, "fatal: unable to access");
+fn failure_summary_names_the_hk_step() {
+    let printed = "Running pre-push hooks\n✗ cargo-fmt-check\n  cargo fmt --check failed\n";
+    assert_eq!(
+        failure(printed).summary,
+        "pre-push hook failed: cargo-fmt-check"
+    );
 }
 
 #[test]
-fn format_sync_failure_truncates_long_summary() {
-    let long = "x".repeat(250);
-    let (summary, _) = format_sync_failure("git", "1", "", &long);
-    assert!(summary.chars().count() <= 201);
+fn failure_summary_is_the_last_line_otherwise() {
+    let printed = "remote: Permission denied\nfatal: unable to access\n";
+    assert_eq!(failure(printed).summary, "fatal: unable to access");
+}
+
+#[test]
+fn failure_summary_is_short() {
+    let summary = failure(&"x".repeat(250)).summary;
+    assert_eq!(summary.chars().count(), 201);
     assert!(summary.ends_with('…'));
 }
 
+/// The clone `work` of `origin.git`, both with one commit on `main`, in a catalog.
+struct Fixture {
+    dir: tempfile::TempDir,
+    ctx: AppContext,
+    work: PathBuf,
+}
+
+impl Fixture {
+    fn new(config: &str) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("path");
+        git_in(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        common::seed_bare_repo(&root.join("origin.git"));
+        git_in(&root, &["clone", "-q", "origin.git", "work"]);
+        let work = root.join("work");
+        // For the merges of a pull, which run without the identity that `git_in` sets.
+        git_in(&work, &["config", "user.name", "T"]);
+        git_in(&work, &["config", "user.email", "t@example.com"]);
+        let config_path = root.join("config.toml");
+        fs::write(&config_path, config).expect("config");
+        let ctx = AppContext::open_with_paths(config_path, root.join("workpot.db")).expect("open");
+        ctx.register_manual(&work).expect("register");
+        Self { dir, ctx, work }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().canonicalize().expect("path").join(name)
+    }
+
+    fn sync(&self, branch: Option<&str>, direction: SyncDirection) -> Result<SyncedBranch, String> {
+        sync_branch(&self.ctx, &self.work, branch, direction).map_err(|e| e.to_string())
+    }
+
+    fn pull(&self, branch: Option<&str>) -> Result<SyncedBranch, String> {
+        self.sync(branch, SyncDirection::Pull)
+    }
+
+    fn push(&self, branch: Option<&str>) -> Result<SyncedBranch, String> {
+        self.sync(branch, SyncDirection::Push)
+    }
+
+    fn commit(&self, folder: &str, file: &str, text: &str) -> String {
+        let folder = self.path(folder);
+        fs::write(folder.join(file), text).expect("write");
+        git_in(&folder, &["add", file]);
+        git_in(&folder, &["commit", "-q", "-m", file]);
+        git_out(&folder, &["rev-parse", "HEAD"])
+    }
+
+    /// Commit to `branch` on the remote, from another clone.
+    fn commit_upstream(&self, branch: &str, file: &str, text: &str) -> String {
+        if !self.path("other").exists() {
+            let root = self.path("");
+            git_in(&root, &["clone", "-q", "origin.git", "other"]);
+        }
+        git_in(&self.path("other"), &["switch", "-q", "-C", branch]);
+        let commit = self.commit("other", file, text);
+        git_in(&self.path("other"), &["push", "-q", "origin", branch]);
+        commit
+    }
+
+    fn tip(&self, folder: &str, branch: &str) -> String {
+        let name = format!("refs/heads/{branch}");
+        git_out(&self.path(folder), &["rev-parse", &name])
+    }
+
+    fn hook(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = self.work.join(".git/hooks").join(name);
+        fs::create_dir_all(hook.parent().expect("parent")).expect("mkdir");
+        fs::write(&hook, script).expect("hook");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+}
+
 #[test]
-fn format_sync_failure_empty_output_uses_exit_status() {
-    let (summary, detail) = format_sync_failure("git", "1", "", "");
-    assert!(detail.is_empty());
-    assert_eq!(summary, "git exited with status 1");
+fn current_branch_is_pushed_and_pulled_by_default() {
+    let fixture = Fixture::new("");
+    let mine = fixture.commit("work", "mine", "1");
+    let pushed = fixture.push(None).expect("push");
+    assert_eq!(pushed.branch, "main");
+    assert_eq!(pushed.folder, fixture.work);
+    assert!(pushed.output.contains("main -> main"), "{}", pushed.output);
+    assert_eq!(fixture.tip("origin.git", "main"), mine);
+
+    let theirs = fixture.commit_upstream("main", "theirs", "1");
+    let pulled = fixture.pull(None).expect("pull");
+    assert_eq!(pulled.branch, "main");
+    assert_eq!(fixture.tip("work", "main"), theirs);
+}
+
+#[test]
+fn any_local_branch_can_be_pushed_and_a_new_one_shows_in_the_output() {
+    let fixture = Fixture::new("");
+    git_in(&fixture.work, &["branch", "feature"]);
+
+    let pushed = fixture.push(Some("feature")).expect("push");
+
+    assert!(pushed.output.contains("[new branch]"), "{}", pushed.output);
+    assert_eq!(
+        fixture.tip("origin.git", "feature"),
+        fixture.tip("work", "main")
+    );
+}
+
+#[test]
+fn rejected_push_changes_nothing_on_the_remote() {
+    let fixture = Fixture::new("");
+    let theirs = fixture.commit_upstream("main", "theirs", "1");
+    fixture.commit("work", "mine", "1");
+
+    let error = fixture.push(None).expect_err("rejected");
+
+    assert!(error.contains("[rejected]"), "{error}");
+    assert_eq!(fixture.tip("origin.git", "main"), theirs);
+}
+
+#[test]
+fn names_that_would_force_delete_or_redirect_a_push_are_refused() {
+    let fixture = Fixture::new("");
+    let theirs = fixture.commit_upstream("main", "theirs", "1");
+    fixture.commit("work", "mine", "1");
+    // Git accepts this as a branch name and `git push origin +main` as a forced push.
+    git_in(&fixture.work, &["update-ref", "refs/heads/+main", "HEAD"]);
+
+    for name in [
+        "+main",
+        ":main",
+        "main:other",
+        "--force",
+        "-f",
+        "HEAD",
+        "@",
+        "",
+        "refs/heads/main",
+    ] {
+        for direction in [SyncDirection::Push, SyncDirection::Pull] {
+            let error = sync_branch(&fixture.ctx, &fixture.work, Some(name), direction);
+            assert!(
+                matches!(error, Err(WorkpotError::InvalidInput(_))),
+                "{name}: {error:?}"
+            );
+        }
+    }
+    // Nor as the current branch.
+    let head = ["symbolic-ref", "HEAD", "refs/heads/+main"];
+    git_in(&fixture.work, &head);
+    let error = fixture.push(None).expect_err("+main");
+    assert!(error.contains("not a usable branch name"), "{error}");
+    assert_eq!(fixture.tip("origin.git", "main"), theirs);
+}
+
+#[test]
+fn pull_never_merges_one_branch_into_another() {
+    let fixture = Fixture::new("");
+    let theirs = fixture.commit_upstream("feature", "theirs", "1");
+    git_in(&fixture.work, &["fetch", "-q"]);
+    git_in(&fixture.work, &["branch", "-q", "feature", "origin/main"]);
+    let main = fixture.tip("work", "main");
+
+    let error = fixture.pull(Some("feature")).expect_err("not checked out");
+    assert!(error.contains("feature is not checked out"), "{error}");
+    assert_eq!(fixture.tip("work", "main"), main);
+
+    git_in(
+        &fixture.work,
+        &["worktree", "add", "-q", "../linked", "feature"],
+    );
+    let pulled = fixture.pull(Some("feature")).expect("pull in the worktree");
+    assert_eq!(pulled.folder, fixture.path("linked"));
+    assert_eq!(fixture.tip("work", "feature"), theirs);
+    assert_eq!(fixture.tip("work", "main"), main);
+}
+
+#[test]
+fn pull_of_a_branch_that_has_diverged_fails_without_a_change() {
+    let fixture = Fixture::new("");
+    git_in(&fixture.work, &["config", "pull.ff", "only"]);
+    fixture.commit_upstream("main", "theirs", "1");
+    let mine = fixture.commit("work", "mine", "1");
+
+    fixture.pull(None).expect_err("diverged");
+
+    assert_eq!(fixture.tip("work", "main"), mine);
+    assert_eq!(git_out(&fixture.work, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn catalog_shows_what_a_failed_pull_has_changed() {
+    let fixture = Fixture::new("");
+    git_in(&fixture.work, &["config", "pull.rebase", "false"]);
+    fixture.commit_upstream("main", "file", "theirs");
+    fixture.commit("work", "file", "mine");
+
+    let error = fixture.pull(None).expect_err("conflict");
+
+    assert!(error.contains("CONFLICT"), "{error}");
+    let record = &fixture.ctx.list_repos().expect("list")[0];
+    assert_eq!((record.ahead, record.behind), (Some(1), Some(1)));
+}
+
+#[test]
+fn nothing_to_pull_or_push_on_a_detached_head() {
+    let fixture = Fixture::new("");
+    git_in(&fixture.work, &["switch", "-q", "--detach"]);
+    for error in [fixture.pull(None), fixture.push(None)] {
+        let error = error.expect_err("no branch");
+        assert!(error.contains("detached HEAD"), "{error}");
+    }
+}
+
+#[test]
+fn missing_branches_are_named() {
+    let fixture = Fixture::new("");
+    let error = fixture.push(Some("nope")).expect_err("unknown");
+    assert!(error.contains("no local branch nope"), "{error}");
+
+    git_in(&fixture.work, &["switch", "-q", "-c", "only-here"]);
+    let error = fixture.pull(None).expect_err("not on the remote");
+    assert!(error.contains("only-here"), "{error}");
+}
+
+#[test]
+fn failing_hook_shows_its_own_message_and_stops_the_push() {
+    let fixture = Fixture::new("");
+    let before = fixture.tip("origin.git", "main");
+    fixture.commit("work", "mine", "1");
+    fixture.hook(
+        "pre-push",
+        "#!/bin/sh\nread -r answer </dev/tty && exit 0\nworkpot-no-such-tool\n",
+    );
+
+    let error = fixture.push(None).expect_err("hook");
+
+    assert!(error.contains("workpot-no-such-tool"), "{error}");
+    assert_eq!(fixture.tip("origin.git", "main"), before);
+}
+
+#[test]
+fn commands_are_told_that_nobody_can_answer() {
+    let print = "sh -c 'echo prompt=$GIT_TERMINAL_PROMPT askpass=$SSH_ASKPASS_REQUIRE'";
+    let config = format!(
+        "push_cmd = \"{print} {{path}} {{branch}}\"\npull_cmd = \"{print} {{path}} {{branch}}\"\n"
+    );
+    let fixture = Fixture::new(&config);
+
+    for direction in [SyncDirection::Push, SyncDirection::Pull] {
+        let output = fixture.sync(None, direction).expect("sync").output;
+        assert_eq!(output, "prompt=0 askpass=never");
+    }
+}
+
+#[test]
+fn passwords_in_urls_show_up_nowhere() {
+    // Prints what git prints for some errors, for example when it cannot resolve the host.
+    let print = "sh -c 'echo to https://me:s3cret@git.example.com/a.git; exit $0'";
+    let config = format!(
+        "push_cmd = \"{print} 1 {{path}} {{branch}}\"\npull_cmd = \"{print} 0 {{path}} {{branch}}\"\n"
+    );
+    let fixture = Fixture::new(&config);
+
+    let error = fixture.push(None).expect_err("exit 1");
+    let output = fixture.pull(None).expect("exit 0").output;
+
+    for text in [error, output] {
+        assert!(text.contains("https://***@git.example.com/a.git"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+    }
 }

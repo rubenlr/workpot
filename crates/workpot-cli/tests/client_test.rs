@@ -313,6 +313,38 @@ fn command_tries_again_when_the_service_has_too_many_clients() {
 }
 
 #[test]
+fn older_service_without_the_method_is_named_with_the_way_to_restart_it() {
+    let home = Home::new();
+    let listener = UnixListener::bind(home.socket()).expect("bind");
+    let service = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().expect("accept");
+        let mut requests = BufReader::new(client.try_clone().expect("clone"));
+        for answer in [
+            r#"{"id":1,"result":{"service_version":"0.0.1","protocol":1,"pid":1,"started_at":0}}"#,
+            concat!(
+                r#"{"id":2,"error":{"code":"unknown_method","#,
+                r#""message":"workpot service 0.0.1 has no method \"repos.push\""}}"#
+            ),
+        ] {
+            requests.read_line(&mut String::new()).expect("request");
+            writeln!(client, "{answer}").expect("answer");
+        }
+    });
+
+    let message = fail_in(&home, home.path(), &["push", "sample"]);
+
+    service.join().expect("service");
+    for part in [
+        "workpot service 0.0.1 has no method",
+        "hint: the running service is an older build",
+        "brew services restart workpot",
+        "workpot serve --stop",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+}
+
+#[test]
 fn service_of_another_protocol_is_named_with_the_way_to_restart_it() {
     let home = Home::new();
     let refused = concat!(

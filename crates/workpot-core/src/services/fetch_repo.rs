@@ -1,3 +1,4 @@
+use crate::infra::unattended;
 use std::path::Path;
 use std::process::Command;
 
@@ -23,29 +24,17 @@ pub fn fetch_repo(path: &Path, fetch_cmd: &str) -> Result<(), String> {
         crate::services::path_cmd_template::build_path_cmd_template(fetch_cmd, path, "fetch")?;
     let mut cmd = Command::new(&program);
     crate::infra::git::prepare_git_command(&mut cmd, &program);
-    let output = cmd
-        .args(&args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+    unattended::forbid_questions(&mut cmd);
+    cmd.args(&args);
+    let finished = unattended::run(cmd)
         .map_err(|e| format!("failed to run fetch for {}: {e}", path.display()))?;
-    if output.status.success() {
+    if finished.status.success() {
         return Ok(());
     }
-    Err(format!(
-        "fetch failed for {}: {}",
-        path.display(),
-        command_failure_detail(&output)
-    ))
-}
-
-fn command_failure_detail(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stderr.trim().is_empty() {
-        stderr.trim().to_string()
-    } else if !stdout.trim().is_empty() {
-        stdout.trim().to_string()
+    let detail = if finished.printed.is_empty() {
+        finished.status.to_string()
     } else {
-        format!("exit status {}", output.status)
-    }
+        finished.printed
+    };
+    Err(format!("fetch failed for {}: {detail}", path.display()))
 }

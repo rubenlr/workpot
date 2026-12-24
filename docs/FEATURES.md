@@ -35,15 +35,18 @@ A local service does the work of the CLI and answers its requests on a Unix sock
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
 - The service works with the environment of the command that started it (`PATH`, SSH agent, `RUST_LOG`) and reads `config.toml` when it starts. After you edit that file by hand, run `workpot serve --stop`; the next command starts a service with the new settings. Until then the service keeps its own settings, and writes them over your edit when a command such as `workpot roots add` changes them.
-- The service has no terminal, so `git fetch` cannot ask for a password or the passphrase of a key there. Use an SSH agent or a credential helper. When fetches fail because the SSH agent has changed since the service started, run `workpot serve --stop`.
+- The service has no terminal, so git cannot ask for a password, the passphrase of a key or an unknown host there; it fails instead. Use an SSH agent or a credential helper. When git fails because the SSH agent has changed since the service started, run `workpot serve --stop`.
+- Hooks, such as `pre-push`, run with the `PATH` of the service. One that a supervisor has started often has a short `PATH`, and a hook then ends with `command not found`. Give the supervisor the `PATH` you need, call the tools by their full path in the hook, or run `git push` yourself.
 - Run `workpot` without `sudo`. As root it refuses to start a service in the home directory of another user, because the files of that service would then belong to root.
-- Ctrl-C ends the command, not a sync or clone that the service has begun.
-- After an upgrade, a command may find a service that is too old or too new for it. It then says how to restart the service.
+- Ctrl-C ends the command, not a sync, clone, pull or push that the service has begun. A command that still waits for its turn does nothing any more.
+- After an upgrade, a command may find a service that is too old or too new for it, or that does not know the command yet. It then says how to restart the service.
 - `workpot serve` runs the service in the foreground, for example under a supervisor.
 - The socket is `workpot.sock` beside the database, and only you can open it. Set `WORKPOT_SOCKET` to use another path, for example when your home path is too long for a socket (about 100 bytes). Pick a directory that only you can write to, and another path for each catalog.
 - One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.
 - `workpot serve --stop`, Ctrl-C or SIGTERM stops it.
 - Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
+- Pull, push, branch switch and conversion take turns on the same repo; different repos do not wait for each other. A sync does not wait: it neither fetches nor deletes a repo that is just being changed, and the next sync does. The tray does this among its own actions only, because it does not use the service yet.
+- A service that stops waits a few seconds for what is under way. A pull or push that takes longer goes on without it.
 
 ### Tray menu and icon
 
@@ -128,22 +131,49 @@ workpot open my-repo      # open by name, alias, path key or canonical path
 
 ## Organizing repos
 
-| Feature | Tray                                              | CLI                                    |
-| ------- | ------------------------------------------------- | -------------------------------------- |
-| Tags    | `#` autocomplete in the detail pane, context menu | `workpot tag add\|remove\|list <repo>` |
-| Pin     | Pin from the context menu; drag to reorder pinned | not available                          |
-| Alias   | Set in the detail pane                            | accepted by `workpot open`             |
-| Notes   | Free text in the detail pane, searchable          | not available                          |
+| Feature | Tray                                              | CLI                                          |
+| ------- | ------------------------------------------------- | -------------------------------------------- |
+| Tags    | `#` autocomplete in the detail pane, context menu | `workpot tag add\|remove\|list <repo>`       |
+| Pin     | Pin from the context menu; drag to reorder pinned | `workpot pin <repo>`, `workpot unpin <repo>` |
+| Alias   | Set in the detail pane                            | `workpot alias <repo> [<name>]`              |
+| Notes   | Free text in the detail pane, searchable          | `workpot note <repo> [<text>]`               |
+
+`<repo>` is a path, alias or name, as for `workpot open`. An alias has at most 64 characters and a note 500. `workpot alias` and `workpot note` without the last argument clear the alias or note; a new note replaces the old one. Put `--` first when a text looks like an option of the command: `workpot note my-repo -- --help`.
 
 Pinned repos are capped by `max_pinned` (default 5). Right-clicking a list row opens a context menu with Pin, Add/Remove tag, and Convert.
 
 ## Branches and worktrees
 
-The detail pane lists each repo's branches with an indicator for where they exist: checked out, in a worktree, or remote-only. From there you can:
+The detail pane lists each repo's branches with an indicator for where they exist: checked out, in a worktree, or remote-only. There and in the CLI you can:
 
-- **Switch branch** (checkout).
-- **Pull and push** one branch against its upstream. These run `pull_cmd` and `push_cmd` (defaults `git -C {path} pull origin {branch}` and `... push origin {branch}`), then refresh git state. They are separate from catalog sync.
-- **Hide or show branches** per repo. Hidden branches are filtered out by default, with a Show all / Show less toggle.
+| Action        | CLI                                                                            |
+| ------------- | ------------------------------------------------------------------------------ |
+| List branches | `workpot branch list <repo>`; `--all` adds the hidden ones                     |
+| Hide or show  | `workpot branch hide <repo> <branch>`, `workpot branch unhide <repo> <branch>` |
+| Switch branch | `workpot branch switch <repo> <branch>`                                        |
+| Pull          | `workpot pull <repo> [--branch <branch>]`                                      |
+| Push          | `workpot push <repo> [--branch <branch>]`                                      |
+
+The tray hides the hidden branches by default, with a Show all / Show less toggle.
+
+**Switch** also takes a branch that only exists on `origin`, and creates a local one that tracks it. For a bare repo it switches the worktree that Workpot opens, and prints which one that is. It never forces and never stashes. It refuses, and changes nothing, when
+
+- tracked files have uncommitted changes, staged or not
+- a merge, rebase or similar has not ended
+- HEAD is detached and has commits that are on no branch or tag
+- an untracked or ignored file, or the folder of a submodule, is in the way of a file of the other branch
+- another worktree has the branch checked out
+
+Submodules stay as they are; run `git submodule update` when you want them to follow.
+
+**Pull and push** run `pull_cmd` and `push_cmd` (defaults `git -C {path} pull origin {branch}` and `... push origin {branch}`), print what git says, and then refresh the git state. They are separate from catalog sync. Without `--branch` they take the current branch.
+
+- A branch can be pulled only where it is checked out, in the repo or one of its worktrees. Elsewhere git would merge it into another branch.
+- When both sides have new commits, a push is rejected. A pull does what your git configuration says (`pull.rebase`, `pull.ff`) and fails when that says nothing. After a conflict, the merge or rebase waits in the repo for you, as after `git pull`.
+- A push creates the branch on the remote when it is not there yet, and git says so. No upstream is needed or set. A pull of a branch that the remote does not have fails.
+- Workpot adds no option to force, but your git configuration still counts: a `remote.<name>.push` that begins with `+` forces a push, and one that names another branch redirects it.
+- Like `git pull`, a pull replaces an ignored file, such as `.env`, when the other side has added one with that name. **Switch** does not.
+- Passwords and tokens in URLs show as `***` in the output and the log.
 
 ## Bare / worktree conversion
 

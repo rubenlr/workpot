@@ -2,12 +2,12 @@
 
 use super::{Client, ClientError};
 use crate::protocol::{
-    ConvertParams, Empty, ExcludeList, ExcludeParams, PathParams, Paths, RemoteNameParams,
-    RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList,
-    SetRemoteParams, TagList, TagParams, UnclonedRepoList, method,
+    BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, HideBranchParams,
+    PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams, RepoList, RepoParams,
+    ResolvedRepo, RootList, SetAliasParams, SetNotesParams, SetPinnedParams, SetRemoteParams,
+    SwitchedWorktree, SyncBranchParams, TagList, TagParams, UnclonedRepoList, method,
 };
 use std::path::{Path, PathBuf};
-use workpot_core::RepoRecord;
 use workpot_core::domain::Config;
 use workpot_core::domain::config::RemoteSource;
 use workpot_core::infra::store::DatabaseReset;
@@ -19,6 +19,7 @@ use workpot_core::services::remote_clone::CloneOutcome;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::services::sync::FullSyncSummary;
+use workpot_core::{BranchListItem, RepoRecord, SyncedBranch};
 
 type Result<T> = std::result::Result<T, ClientError>;
 
@@ -33,6 +34,14 @@ fn tag_params(repo: RepoParams, tag: &str) -> TagParams {
         repo: repo.repo,
         path: repo.path,
         tag: tag.to_string(),
+    }
+}
+
+fn sync_branch_params(repo: RepoParams, branch: Option<&str>) -> SyncBranchParams {
+    SyncBranchParams {
+        repo: repo.repo,
+        path: repo.path,
+        branch: branch.into(),
     }
 }
 
@@ -95,6 +104,80 @@ impl Client {
     /// `path` is [`OpenTarget::path`].
     pub fn mark_opened(&mut self, path: &Path) -> Result<()> {
         self.run(method::REPOS_MARK_OPENED, &path_params(path))
+    }
+
+    pub fn set_pinned(&mut self, repo: impl Into<RepoParams>, pinned: bool) -> Result<()> {
+        let RepoParams { repo, path } = repo.into();
+        let params = SetPinnedParams { repo, path, pinned };
+        self.run(method::REPOS_SET_PINNED, &params)
+    }
+
+    /// `None` clears the alias.
+    pub fn set_alias(&mut self, repo: impl Into<RepoParams>, alias: Option<&str>) -> Result<()> {
+        let RepoParams { repo, path } = repo.into();
+        let alias = alias.into();
+        let params = SetAliasParams { repo, path, alias };
+        self.run(method::REPOS_SET_ALIAS, &params)
+    }
+
+    /// `None` clears the notes.
+    pub fn set_notes(&mut self, repo: impl Into<RepoParams>, notes: Option<&str>) -> Result<()> {
+        let RepoParams { repo, path } = repo.into();
+        let notes = notes.into();
+        let params = SetNotesParams { repo, path, notes };
+        self.run(method::REPOS_SET_NOTES, &params)
+    }
+
+    /// `None` stands for the branch that is checked out.
+    pub fn pull(
+        &mut self,
+        repo: impl Into<RepoParams>,
+        branch: Option<&str>,
+    ) -> Result<SyncedBranch> {
+        self.request(method::REPOS_PULL, &sync_branch_params(repo.into(), branch))
+    }
+
+    /// `None` stands for the branch that is checked out.
+    pub fn push(
+        &mut self,
+        repo: impl Into<RepoParams>,
+        branch: Option<&str>,
+    ) -> Result<SyncedBranch> {
+        self.request(method::REPOS_PUSH, &sync_branch_params(repo.into(), branch))
+    }
+
+    /// With the hidden ones.
+    pub fn list_branches(&mut self, repo: impl Into<RepoParams>) -> Result<Vec<BranchListItem>> {
+        let list: BranchList = self.request(method::BRANCHES_LIST, &repo.into())?;
+        Ok(list.branches)
+    }
+
+    pub fn set_branch_hidden(
+        &mut self,
+        repo: impl Into<RepoParams>,
+        branch: &str,
+        hidden: bool,
+    ) -> Result<()> {
+        let RepoParams { repo, path } = repo.into();
+        let branch = branch.to_string();
+        let params = HideBranchParams {
+            repo,
+            path,
+            branch,
+            hidden,
+        };
+        self.run(method::BRANCHES_SET_HIDDEN, &params)
+    }
+
+    /// Returns the worktree that was switched.
+    pub fn switch_branch(&mut self, repo: impl Into<RepoParams>, branch: &str) -> Result<PathBuf> {
+        let RepoParams { repo, path } = repo.into();
+        let branch = branch.to_string();
+        let switched: SwitchedWorktree = self.request(
+            method::BRANCHES_SWITCH,
+            &BranchParams { repo, path, branch },
+        )?;
+        Ok(switched.folder)
     }
 
     pub fn sync_full(&mut self) -> Result<FullSyncSummary> {

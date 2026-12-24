@@ -13,13 +13,12 @@ use workpot_core::services::repo_convert::{
     run_volatile_preflight,
 };
 use workpot_core::{
-    AppState, BranchListItem, BranchTracking, RepoRecord, SyncDirection, SyncFailure, run_repo_sync,
+    AppState, BranchListItem, BranchTracking, RepoRecord, RepoTurn, SyncDirection, SyncFailure,
+    run_repo_sync,
 };
 
 /// Longest accepted tag (mirrors the `workpot tag add` limit in the CLI).
 const MAX_TAG_CHARS: usize = 64;
-const MAX_ALIAS_CHARS: usize = 64;
-const MAX_NOTES_CHARS: usize = 500;
 /// Widest convert-block reason shown in the "Convert to …" context-menu label.
 const MENU_REASON_MAX_CHARS: usize = 48;
 const SECS_PER_DAY: i64 = 86_400;
@@ -438,16 +437,6 @@ fn validate_tags(tags: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn normalize_notes(notes: Option<String>) -> Option<String> {
-    notes
-        .map(|mut n| {
-            let end = n.trim_end().len();
-            n.truncate(end);
-            n
-        })
-        .filter(|n| !n.is_empty())
-}
-
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct TrayConfigDto {
     max_visible_rows: u32,
@@ -594,38 +583,15 @@ pub(crate) async fn list_all_tags(state: State<'_, Arc<AppState>>) -> Result<Vec
     Ok(tags)
 }
 
-fn validate_alias(alias: &str) -> Result<(), String> {
-    let trimmed = alias.trim();
-    if trimmed.is_empty() {
-        return Err("alias must not be empty".to_string());
-    }
-    if trimmed.chars().count() > MAX_ALIAS_CHARS {
-        return Err("alias too long".to_string());
-    }
-    Ok(())
-}
-
-fn validate_notes(notes: &Option<String>) -> Result<(), String> {
-    if let Some(n) = notes
-        && n.chars().count() > MAX_NOTES_CHARS
-    {
-        return Err(format!("notes exceed {MAX_NOTES_CHARS} characters"));
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub(crate) fn set_alias(
     repo_path: String,
     alias: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    if let Some(ref value) = alias {
-        validate_alias(value)?;
-    }
     state
         .inner()
-        .set_alias(&repo_path, alias.as_deref().map(str::trim))
+        .set_alias(&repo_path, alias.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -635,8 +601,6 @@ pub(crate) fn set_notes(
     notes: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    validate_notes(&notes)?;
-    let notes = normalize_notes(notes);
     state
         .inner()
         .set_notes(&repo_path, notes.as_deref())
@@ -954,11 +918,10 @@ pub(crate) async fn checkout_repo_branch(
 ) -> Result<(), String> {
     let state_clone = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        state_clone
-            .catalog_launch_path(Path::new(&repo_path))
-            .map_err(|e| e.to_string())?;
+        let _turn = RepoTurn::wait(Path::new(&repo_path));
         state_clone
             .checkout_repo_branch(Path::new(&repo_path), &branch)
+            .map(|_| ())
             .map_err(|e| e.to_string())
     })
     .await
@@ -1032,6 +995,7 @@ pub(crate) async fn sync_repo_branch(
         let _lease = RepoSyncGuardLease(guard_clone);
 
         let blocking_result = tauri::async_runtime::spawn_blocking(move || {
+            let _turn = RepoTurn::wait(Path::new(&repo_path));
             run_repo_sync(&state_clone, &repo_path, &branch, sync_direction)
         })
         .await;
@@ -1137,7 +1101,9 @@ pub(crate) async fn convert_repo(
         let _lease = RepoConvertGuardLease(guard_clone);
 
         let blocking_result = tauri::async_runtime::spawn_blocking(move || {
-            state_clone.convert_repo(Path::new(&repo_path_task), convert_target, false)
+            let repo = Path::new(&repo_path_task);
+            let _turn = RepoTurn::wait(repo);
+            state_clone.convert_repo(repo, convert_target, false)
         })
         .await;
 
@@ -1529,14 +1495,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_alias_rejects_empty_and_long() {
-        assert!(validate_alias("").is_err());
-        assert!(validate_alias("   ").is_err());
-        assert!(validate_alias(&"a".repeat(65)).is_err());
-        assert!(validate_alias("ok-alias").is_ok());
-    }
-
-    #[test]
     fn repo_dto_parent_dir_when_parent_is_home() {
         let home = std::env::var("HOME").expect("HOME");
         let path = PathBuf::from(format!("{home}/myrepo"));
@@ -1692,15 +1650,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_notes_trims_trailing_whitespace() {
-        assert_eq!(
-            normalize_notes(Some("hello   ".to_string())),
-            Some("hello".to_string())
-        );
-        assert_eq!(normalize_notes(Some("   ".to_string())), None);
-    }
-
-    #[test]
     fn validate_tag_rejects_over_64_graphemes() {
         let tag = "a".repeat(65);
         assert!(validate_tag(&tag).is_err());
@@ -1765,14 +1714,6 @@ mod tests {
         guard.finish();
         assert!(guard.try_start());
         guard.finish();
-    }
-
-    #[test]
-    fn validate_notes_rejects_over_500_chars() {
-        let long = "x".repeat(501);
-        assert!(validate_notes(&Some(long)).is_err());
-        assert!(validate_notes(&Some("x".repeat(500))).is_ok());
-        assert!(validate_notes(&None).is_ok());
     }
 
     #[test]
