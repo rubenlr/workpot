@@ -1046,14 +1046,10 @@ fn assess_conversion_readiness_rejects_dirty_after_structural_clear() {
     let path = dirty_local_repo(dir.path());
     ctx.register_manual(&path).expect("register");
 
-    let config = ctx.config().expect("config");
-    ctx.db()
-        .with_read(|conn| {
-            let readiness = assess_conversion_readiness(conn, &config, &path, ConvertTarget::Bare)?;
-            assert!(matches!(readiness, PreflightResult::DirtyWorktree { .. }));
-            Ok(())
-        })
-        .expect("assess");
+    let config = ctx.config_snapshot().expect("config");
+    let readiness =
+        assess_conversion_readiness(ctx.db(), &config, &path, ConvertTarget::Bare).expect("assess");
+    assert!(matches!(readiness, PreflightResult::DirtyWorktree { .. }));
 
     let err = ctx
         .convert_repo(&path, ConvertTarget::Bare, false)

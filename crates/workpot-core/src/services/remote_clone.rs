@@ -10,6 +10,7 @@ use crate::services::remote_catalog::{self, RemoteRepoRecord};
 use crate::services::{catalog, git_state, local_catalog_sync};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,7 +22,7 @@ const EXCLUDE_PROBE_SEGMENT: &str = "_";
 /// Parallel clones during an `auto` sync.
 const AUTO_CLONE_THREADS: usize = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneOutcome {
     /// Catalog `locations.path` of the clone.
     pub local_path: PathBuf,

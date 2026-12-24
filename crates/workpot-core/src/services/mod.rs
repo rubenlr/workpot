@@ -20,6 +20,7 @@ pub mod repo_convert;
 pub mod repo_fuzzy;
 pub mod repo_priority;
 pub mod repo_sync;
+pub mod resolve;
 pub mod roots;
 pub mod stale_dirty;
 pub mod sync;

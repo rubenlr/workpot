@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::infra::db::DbPool;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,7 @@ pub fn open_pool(path: &Path) -> Result<DbPool> {
 }
 
 /// Result of deleting the SQLite main file and WAL/SHM sidecars.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseReset {
     /// Resolved main database path (`workpot.db`).
     pub database: PathBuf,

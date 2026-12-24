@@ -17,18 +17,19 @@ use crate::services::remote_catalog_store::{
 };
 use crate::services::{remote_clone, remote_prune};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 const SECS_PER_MINUTE: i64 = 60;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSourceError {
     pub source: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSyncSummary {
     /// Configured sources.
     pub sources: u32,

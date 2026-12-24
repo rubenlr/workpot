@@ -1,16 +1,14 @@
 use crate::AppState;
 use crate::domain::SOURCE_SCAN;
 use crate::error::{Result, WorkpotError};
-use crate::save_config;
-use crate::services::{local_catalog_sync, paths};
+use crate::services::paths;
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 pub fn add_root(state: &AppState, path: &Path) -> Result<()> {
     let canonical = canonicalize_watch_root(path)?;
 
-    {
-        let config = state.config()?;
+    state.update_config(|config| {
         if config
             .watch_roots
             .iter()
@@ -20,38 +18,26 @@ pub fn add_root(state: &AppState, path: &Path) -> Result<()> {
                 canonical.display().to_string(),
             ));
         }
-
         if config.watch_roots.len() >= config.limits.max_watch_roots as usize {
             return Err(WorkpotError::LimitsExceeded(format!(
                 "watch root count would exceed max_watch_roots {}",
                 config.limits.max_watch_roots
             )));
         }
-    }
-
-    {
-        let mut config = state.config_mut()?;
         config.watch_roots.push(canonical.clone());
-        if let Err(e) = save_config(state.config_path(), &config) {
-            config.watch_roots.pop();
-            return Err(e);
-        }
-    }
+        Ok(())
+    })?;
 
-    let sync_result = {
-        let config = state.config()?;
-        local_catalog_sync::run_full(&state.db, &config)
-    };
-    match sync_result {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let mut config = state.config_mut()?;
-            config.watch_roots.pop();
-            save_config(state.config_path(), &config)?;
-            prune_scan_repos_under_root(state, &canonical)?;
-            Err(e)
-        }
+    if let Err(e) = state.run_local_catalog_sync() {
+        // By value: another root may have been added while the sync ran.
+        state.update_config(|config| {
+            config.watch_roots.retain(|root| *root != canonical);
+            Ok(())
+        })?;
+        prune_scan_repos_under_root(state, &canonical)?;
+        return Err(e);
     }
+    Ok(())
 }
 
 pub fn list_roots(state: &AppState) -> Vec<PathBuf> {
@@ -63,44 +49,27 @@ pub fn list_roots(state: &AppState) -> Vec<PathBuf> {
 
 pub fn remove_root(state: &AppState, path: &Path, skip_prune: bool) -> Result<()> {
     let canonical = canonicalize_watch_root(path)?;
-    let config_path = state.config_path().to_path_buf();
-    let pos = {
-        let config = state.config()?;
-        config
+    let (position, removed) = state.update_config(|config| {
+        let position = config
             .watch_roots
             .iter()
             .position(|r| roots_equal(r, &canonical))
-            .ok_or_else(|| WorkpotError::WatchRootNotFound(canonical.display().to_string()))?
-    };
-
-    let removed = {
-        let mut config = state.config_mut()?;
-        config.watch_roots.remove(pos)
-    };
-
-    let save_result = {
-        let config = state.config()?;
-        save_config(&config_path, &config)
-    };
-    if let Err(e) = save_result {
-        let mut config = state.config_mut()?;
-        config.watch_roots.insert(pos, removed);
-        return Err(e);
-    }
+            .ok_or_else(|| WorkpotError::WatchRootNotFound(canonical.display().to_string()))?;
+        Ok((position, config.watch_roots.remove(position)))
+    })?;
 
     if skip_prune {
         return Ok(());
     }
-
-    match state.with_write_connection(|conn| prune_scan_repos_under_root_conn(conn, &canonical)) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let mut config = state.config_mut()?;
-            config.watch_roots.insert(pos, removed);
-            save_config(&config_path, &config)?;
-            Err(e)
-        }
+    if let Err(e) = prune_scan_repos_under_root(state, &canonical) {
+        state.update_config(|config| {
+            let position = position.min(config.watch_roots.len());
+            config.watch_roots.insert(position, removed);
+            Ok(())
+        })?;
+        return Err(e);
     }
+    Ok(())
 }
 
 /// Reload config from disk (D-19).
