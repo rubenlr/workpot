@@ -300,6 +300,7 @@ Rules:
 
 ### S5: Offer every existing CLI operation through the service
 
+status: done
 risk: high
 
 #### Deliverable

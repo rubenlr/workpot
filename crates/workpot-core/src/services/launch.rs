@@ -1,6 +1,5 @@
-use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::AppState;
@@ -41,15 +40,36 @@ fn build_command(template: &str, repo_path: &Path) -> Result<(String, Vec<String
     crate::services::path_cmd_template::build_path_cmd_template(template, repo_path, "launch_cmd")
 }
 
+/// A repo that is on disk and can be opened in the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTarget {
+    /// Catalog path of the repo, for [`AppState::touch_last_opened_at`].
+    pub path: PathBuf,
+    /// Folder to open. Differs from `path` for a bare repo, which opens in one of its worktrees.
+    pub folder: PathBuf,
+    /// The configured `launch_cmd`, with its `{path}` placeholder.
+    pub launch_cmd: String,
+}
+
+/// Everything `workpot open` needs before it starts the editor. Clones the repo first when it is
+/// only indexed and its source policy allows that.
+pub fn prepare_open(ctx: &AppState, path: &str) -> Result<OpenTarget, String> {
+    let catalog_path = ensure_cloned_for_open(ctx, path)?.unwrap_or_else(|| PathBuf::from(path));
+    let folder = ctx
+        .catalog_launch_path(&catalog_path)
+        .map_err(|e| e.to_string())?;
+    let launch_cmd = ctx.config().map_err(|e| e.to_string())?.launch_cmd.clone();
+    Ok(OpenTarget {
+        path: catalog_path,
+        folder,
+        launch_cmd,
+    })
+}
+
 /// Launch an indexed repo via configured `launch_cmd` and record `last_opened_at` on success.
 pub fn launch_repo(ctx: &AppState, path: &str) -> Result<(), String> {
-    let cloned_path = ensure_cloned_for_open(ctx, path)?;
-    let catalog_path = cloned_path.as_deref().unwrap_or_else(|| Path::new(path));
-    let launch_path = ctx
-        .catalog_launch_path(catalog_path)
-        .map_err(|e| e.to_string())?;
-    let template = ctx.config().map_err(|e| e.to_string())?.launch_cmd.clone();
-    let (program, args) = build_command(&template, &launch_path)?;
+    let target = prepare_open(ctx, path)?;
+    let (program, args) = build_command(&target.launch_cmd, &target.folder)?;
     let program = resolve_launch_program(&program);
     let mut child = Command::new(&program)
         .args(&args)
@@ -60,7 +80,7 @@ pub fn launch_repo(ctx: &AppState, path: &str) -> Result<(), String> {
             log::warn!("waiting for the launched IDE process failed: {e}");
         }
     });
-    ctx.touch_last_opened_at(catalog_path)
+    ctx.touch_last_opened_at(&target.path)
         .map_err(|e| e.to_string())?;
     Ok(())
 }

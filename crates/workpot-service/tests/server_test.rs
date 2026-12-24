@@ -3,162 +3,21 @@
 //! The service in this process: protocol, limits, socket and lock. Signals and exit codes of
 //! the real binary are covered by `crates/workpot-cli/tests/serve_test.rs`.
 
+mod common;
+
+use common::{HANG, RawClient, Workspace, git_repo};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 use workpot_core::AppState;
-use workpot_core::infra::git::prepare_git_command;
 use workpot_service::protocol::{MAX_REQUEST_BYTES, PROTOCOL_VERSION, error_code};
 use workpot_service::{Client, ClientError, Limits, Server, ServiceError, ServiceLock, Shutdown};
-
-/// Far more than anything here takes; reached only when something hangs.
-const HANG: Duration = Duration::from_secs(20);
-
-/// A catalog of its own under `/tmp`, because macOS temp paths are too long for a socket.
-struct Workspace {
-    directory: TempDir,
-}
-
-impl Workspace {
-    fn new() -> Self {
-        let directory = tempfile::Builder::new()
-            .prefix("wp")
-            .tempdir_in("/tmp")
-            .expect("tempdir");
-        // An empty config, so that opening the state does not look at the real home directory.
-        fs::write(directory.path().join("config.toml"), "").expect("config");
-        Self { directory }
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.directory.path().join(name)
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.path("workpot.sock")
-    }
-
-    fn try_lock(&self) -> Option<ServiceLock> {
-        ServiceLock::try_acquire(&self.path("workpot.lock")).expect("lock")
-    }
-
-    fn open_state(&self) -> AppState {
-        AppState::open_with_paths(self.path("config.toml"), self.path("workpot.db")).expect("state")
-    }
-
-    fn bind(&self, shutdown: &Arc<Shutdown>) -> Result<Server, ServiceError> {
-        let lock = self.try_lock().expect("lock is free");
-        Server::bind(
-            &self.socket(),
-            self.open_state(),
-            lock,
-            Arc::clone(shutdown),
-        )
-    }
-
-    fn start(&self) -> Service {
-        self.start_with(Limits::default())
-    }
-
-    fn start_with(&self, limits: Limits) -> Service {
-        let shutdown = Arc::new(Shutdown::new().expect("shutdown"));
-        let server = self.bind(&shutdown).expect("bind").with_limits(limits);
-        Service {
-            socket: self.socket(),
-            shutdown,
-            thread: Some(thread::spawn(move || server.run())),
-        }
-    }
-}
-
-/// A running service. Stops when dropped, so that a failing test leaves nothing behind.
-struct Service {
-    socket: PathBuf,
-    shutdown: Arc<Shutdown>,
-    thread: Option<JoinHandle<Result<(), ServiceError>>>,
-}
-
-impl Service {
-    fn client(&self) -> Client {
-        Client::connect(&self.socket).expect("connect")
-    }
-
-    fn raw(&self) -> RawClient {
-        RawClient::connect(&self.socket)
-    }
-
-    fn stop(mut self) {
-        self.shutdown.trigger();
-        self.join();
-    }
-
-    fn join(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            thread.join().expect("server thread").expect("clean stop");
-        }
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        self.shutdown.trigger();
-        if let Some(thread) = self.thread.take() {
-            let _joined = thread.join();
-        }
-    }
-}
-
-/// Writes exact bytes, for what [`Client`] would never send.
-struct RawClient {
-    reader: BufReader<UnixStream>,
-}
-
-impl RawClient {
-    fn connect(socket: &Path) -> Self {
-        let stream = UnixStream::connect(socket).expect("connect");
-        stream.set_read_timeout(Some(HANG)).expect("timeout");
-        stream.set_write_timeout(Some(HANG)).expect("timeout");
-        Self {
-            reader: BufReader::new(stream),
-        }
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.reader.get_mut().write_all(bytes)
-    }
-
-    fn send(&mut self, line: &str) {
-        self.write(format!("{line}\n").as_bytes()).expect("write");
-    }
-
-    fn receive(&mut self) -> Value {
-        let mut line = String::new();
-        self.reader.read_line(&mut line).expect("read");
-        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
-    }
-
-    fn ask(&mut self, line: &str) -> Value {
-        self.send(line);
-        self.receive()
-    }
-
-    fn assert_disconnected(&mut self) {
-        let mut rest = Vec::new();
-        match self.reader.read_to_end(&mut rest) {
-            Ok(_) => assert_eq!(rest, b"", "unexpected bytes before the end"),
-            // Linux reports a peer that closed with unread input this way.
-            Err(e) => assert_eq!(e.kind(), ErrorKind::ConnectionReset),
-        }
-    }
-}
 
 fn hello(id: u64) -> String {
     json!({"protocol": PROTOCOL_VERSION, "id": id, "method": "service.hello"}).to_string()
@@ -166,13 +25,6 @@ fn hello(id: u64) -> String {
 
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).expect("metadata").permissions().mode() & 0o777
-}
-
-fn git_repo(path: &Path) {
-    let mut git = Command::new("git");
-    prepare_git_command(&mut git, "git");
-    let status = git.args(["init", "-q"]).arg(path).status().expect("git");
-    assert!(status.success());
 }
 
 #[test]

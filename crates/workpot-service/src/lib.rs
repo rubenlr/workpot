@@ -16,6 +16,7 @@ mod serve;
 mod server;
 mod shutdown;
 mod socket;
+mod turns;
 mod wire;
 
 pub use client::{Client, ClientError};

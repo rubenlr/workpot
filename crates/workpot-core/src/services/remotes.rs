@@ -3,41 +3,40 @@
 use crate::AppState;
 use crate::domain::config::{ClonePolicy, GitProtocol, RemoteSource};
 use crate::error::{Result, WorkpotError};
-use crate::save_config;
 use crate::services::remote_catalog_store::purge_source;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 
 /// Partial update of a source; `None` leaves the field unchanged.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RemotePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_policy: Option<ClonePolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prune_removed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub include_archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_root: Option<PathBuf>,
-    /// `Some(None)` clears the override (use the CLI's `git_protocol`).
+    /// `Some(None)` clears the override (use the CLI's `git_protocol`); `null` in JSON.
+    #[serde(
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub protocol: Option<Option<GitProtocol>>,
 }
 
-/// Apply `mutate` to the config, validate, persist; restore the previous config on failure.
-fn update_config(
-    state: &AppState,
-    mutate: impl FnOnce(&mut Vec<RemoteSource>) -> Result<()>,
-) -> Result<()> {
-    let mut config = state.config_mut()?;
-    let previous = config.remotes.clone();
-    mutate(&mut config.remotes)?;
-    let result = config
-        .validate()
-        .map_err(WorkpotError::Config)
-        .and_then(|()| save_config(state.config_path(), &config));
-    if result.is_err() {
-        config.remotes = previous;
-    }
-    result
+/// Tell `null` from a missing field, which serde reads as the same by default.
+fn present_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<GitProtocol>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 pub(crate) fn add_remote(state: &AppState, source: RemoteSource) -> Result<()> {
-    update_config(state, |remotes| {
+    state.update_config(|config| {
+        let remotes = &mut config.remotes;
         if remotes.iter().any(|r| r.name == source.name) {
             return Err(WorkpotError::InvalidInput(format!(
                 "remote source {:?} already exists",
@@ -50,7 +49,8 @@ pub(crate) fn add_remote(state: &AppState, source: RemoteSource) -> Result<()> {
 }
 
 pub(crate) fn set_remote(state: &AppState, name: &str, patch: RemotePatch) -> Result<()> {
-    update_config(state, |remotes| {
+    state.update_config(|config| {
+        let remotes = &mut config.remotes;
         let source = remotes
             .iter_mut()
             .find(|r| r.name == name)
@@ -77,7 +77,8 @@ pub(crate) fn set_remote(state: &AppState, name: &str, patch: RemotePatch) -> Re
 /// Remove a source and its index. Existing local clones stay on disk and in the catalog as
 /// ordinary repos.
 pub(crate) fn remove_remote(state: &AppState, name: &str) -> Result<()> {
-    update_config(state, |remotes| {
+    state.update_config(|config| {
+        let remotes = &mut config.remotes;
         let before = remotes.len();
         remotes.retain(|r| r.name != name);
         if remotes.len() == before {
@@ -86,4 +87,35 @@ pub(crate) fn remove_remote(state: &AppState, name: &str) -> Result<()> {
         Ok(())
     })?;
     state.with_write_connection(|conn| purge_source(conn, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_tells_a_cleared_protocol_from_an_unchanged_one() {
+        for (patch, json) in [
+            (RemotePatch::default(), "{}"),
+            (
+                RemotePatch {
+                    protocol: Some(None),
+                    ..RemotePatch::default()
+                },
+                r#"{"protocol":null}"#,
+            ),
+            (
+                RemotePatch {
+                    protocol: Some(Some(GitProtocol::Ssh)),
+                    prune_removed: Some(true),
+                    ..RemotePatch::default()
+                },
+                r#"{"prune_removed":true,"protocol":"ssh"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&patch).expect("serialize"), json);
+            let read: RemotePatch = serde_json::from_str(json).expect("deserialize");
+            assert_eq!(read, patch);
+        }
+    }
 }

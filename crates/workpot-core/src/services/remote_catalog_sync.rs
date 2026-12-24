@@ -15,20 +15,22 @@ use crate::services::remote_catalog_store::{
     IndexedRepo, SourceOutcome, apply_listing, purge_gone_uncloned, purge_unconfigured_sources,
     record_error_run, record_post_index,
 };
+use crate::services::sync::{self, CurrentConfig};
 use crate::services::{remote_clone, remote_prune};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 const SECS_PER_MINUTE: i64 = 60;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSourceError {
     pub source: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSyncSummary {
     /// Configured sources.
     pub sources: u32,
@@ -80,10 +82,12 @@ fn url_key(info: &RemoteRepoInfo) -> Option<String> {
         .find_map(|url| normalize_remote_url(url))
 }
 
-/// Index every configured source. `force` bypasses the TTL.
+/// Index every source of `config`, each with the settings that it has when its turn comes.
+/// `force` bypasses the TTL.
 pub(crate) fn run_remote_sync(
     pool: &DbPool,
     config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     force: bool,
 ) -> Result<RemoteSyncSummary> {
@@ -94,12 +98,17 @@ pub(crate) fn run_remote_sync(
 
     pool.with_write(|conn| purge_unconfigured_sources(conn, config))?;
 
-    for source in &config.remotes {
-        if !force && within_ttl(pool, config, source)? {
+    for RemoteSource { name, .. } in &config.remotes {
+        let config = current_config()?;
+        let Some(source) = config.remote(name) else {
+            log::info!("remote sync {name}: skipped, it was removed meanwhile");
+            continue;
+        };
+        if !force && within_ttl(pool, &config, source)? {
             summary.skipped_ttl += 1;
             continue;
         }
-        sync_one_source(pool, config, api, source, &mut summary);
+        sync_one_source(pool, &config, current_config, api, source, &mut summary);
     }
     if let Err(e) = pool.with_write(purge_gone_uncloned) {
         log::warn!("remote sync: failed to purge stale gone rows: {e}");
@@ -119,6 +128,7 @@ fn push_source_error(summary: &mut RemoteSyncSummary, source: &RemoteSource, mes
 fn sync_one_source(
     pool: &DbPool,
     config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
     summary: &mut RemoteSyncSummary,
@@ -129,7 +139,16 @@ fn sync_one_source(
             summary.indexed += outcome.indexed;
             summary.added += outcome.added;
             summary.gone += outcome.gone;
-            prune_and_clone_source(pool, config, api, source, started_at, summary);
+            let (cloned, pruned) =
+                prune_and_clone_source(pool, current_config, api, source, summary);
+            if let Err(e) = pool.with_write(|conn| {
+                record_post_index(conn, &source.name, started_at, cloned, pruned)
+            }) {
+                log::warn!(
+                    "remote sync {}: failed to record clone/prune counts: {e}",
+                    source.name
+                );
+            }
         }
         Err(e) => {
             log::warn!("remote sync {}: {e}", source.name);
@@ -147,32 +166,25 @@ fn sync_one_source(
     }
 }
 
-/// Post-index steps for a successfully listed source: prune removed upstreams, auto-clone, and
-/// record both counts on the run row.
+/// Post-index steps for a successfully listed source: prune removed upstreams and auto-clone.
+/// Returns how many repos were cloned and pruned.
 fn prune_and_clone_source(
     pool: &DbPool,
-    config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
-    started_at: i64,
     summary: &mut RemoteSyncSummary,
-) {
-    let pruned = remote_prune::prune_source(pool, api, source);
-    summary.pruned += pruned.pruned;
+) -> (u32, u32) {
+    let is_current = || sync::is_current(current_config, source);
+    let pruned = remote_prune::prune_source(pool, api, source, &is_current).pruned;
+    summary.pruned += pruned;
 
-    let (cloned, clone_errors) = remote_clone::auto_clone_source(pool, config, api, source);
+    let (cloned, clone_errors) = remote_clone::auto_clone_source(pool, current_config, api, source);
     summary.cloned += cloned;
     for message in clone_errors {
         push_source_error(summary, source, message);
     }
-    if let Err(e) = pool
-        .with_write(|conn| record_post_index(conn, &source.name, started_at, cloned, pruned.pruned))
-    {
-        log::warn!(
-            "remote sync {}: failed to record clone/prune counts: {e}",
-            source.name
-        );
-    }
+    (cloned, pruned)
 }
 
 fn within_ttl(pool: &DbPool, config: &Config, source: &RemoteSource) -> Result<bool> {

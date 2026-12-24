@@ -35,6 +35,7 @@ Both read and write the same catalog, so a repo you tag in the tray shows its ta
 - The socket is `workpot.sock` beside the database, and only you can open it. Set `WORKPOT_SOCKET` to use another path, for example when your home path is too long for a socket (about 100 bytes). Pick a directory that only you can write to, and another path for each catalog.
 - One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.
 - `workpot serve --stop`, Ctrl-C or SIGTERM stops it.
+- It offers every operation of the CLI. Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
 
 ### Tray menu and icon
 

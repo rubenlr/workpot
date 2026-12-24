@@ -1,21 +1,90 @@
-use crate::protocol::{ErrorBody, Hello, PROTOCOL_VERSION, RepoList, error_code, method};
+//! Runs the methods. Every handler takes the catalog for itself, because a sync and whatever must
+//! not run beside one first need their turn.
+
+mod failure;
+
+use crate::protocol::{
+    ConvertParams, Empty, ErrorBody, ExcludeList, ExcludeParams, Hello, IncomingRequest,
+    PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams,
+    RepoList, RepoParams, ResolvedRepo, RootList, SetRemoteParams, TagList, TagParams,
+    UnclonedRepoList, error_code, method,
+};
 use crate::server::Shared;
+use crate::turns::{Scope, SyncRequest};
+use failure::Failure;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+use workpot_core::services::launch;
+use workpot_core::{AppState, WorkpotError, resolve_repo_identifier};
+
+type Outcome = Result<Value, ErrorBody>;
+
+/// Tells whether the client still waits for the answer. Asked before work that has waited for its
+/// turn and that a client would not expect to happen after it gave up.
+type Wanted<'a> = &'a dyn Fn() -> bool;
 
 /// Run one method. Stopping the service is up to the connection, after it has answered.
-pub(crate) fn call(shared: &Shared, name: &str) -> Result<Value, ErrorBody> {
-    match name {
-        method::HELLO => to_result(&Hello {
-            service_version: crate::version().to_string(),
-            protocol: PROTOCOL_VERSION,
-            pid: std::process::id(),
-            started_at: shared.started_at,
-        }),
-        method::SHUTDOWN => Ok(json!({})),
-        method::REPOS_LIST => to_result(&RepoList {
-            repos: shared.state.list_repos().map_err(|e| internal(&e))?,
-        }),
+pub(crate) fn call(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) -> Outcome {
+    let outcome = dispatch(shared, request, wanted);
+    if let Err(error) = &outcome {
+        let level = if error.code == error_code::INTERNAL {
+            log::Level::Error
+        } else {
+            log::Level::Warn
+        };
+        let method = excerpt(&request.method, 100);
+        log::log!(level, "{method} failed: {}", excerpt(&error.message, 1000));
+    }
+    outcome
+}
+
+/// For the log: both the length and the characters can come from the client.
+fn excerpt(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .take(max_chars)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn dispatch(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) -> Outcome {
+    match request.method.as_str() {
+        method::HELLO => hello(shared),
+        method::SHUTDOWN => reply(&Empty {}),
+        method::PATHS => paths(shared),
+        method::CONFIG_GET => reply(&shared.state().config_snapshot().or_fail()?),
+
+        method::REPOS_LIST => list_repos(shared),
+        method::REPOS_LIST_UNCLONED => list_uncloned_repos(shared),
+        method::REPOS_ADD => add_repo(shared, &request.params()?),
+        method::REPOS_REMOVE => remove_repo(shared, &request.params()?),
+        method::REPOS_CONVERT => convert_repo(shared, &request.params()?, wanted),
+        method::REPOS_RESOLVE => resolve_repo(shared, &request.params()?),
+        method::REPOS_CLONE => clone_repo(shared, &request.params()?),
+        method::REPOS_PREPARE_OPEN => prepare_open(shared, &request.params()?),
+        method::REPOS_MARK_OPENED => mark_opened(shared, &request.params()?),
+
+        method::SYNC_FULL => sync(shared, Scope::Full),
+        method::SYNC_LOCAL => sync(shared, Scope::Local),
+        method::SYNC_REMOTE => sync(shared, Scope::Remote),
+
+        method::REMOTES_LIST => list_remotes(shared),
+        method::REMOTES_ADD => done(shared.state().remotes_add(request.params()?)),
+        method::REMOTES_SET => set_remote(shared, request.params()?),
+        method::REMOTES_REMOVE => remove_remote(shared, &request.params()?),
+
+        method::EXCLUDES_LIST => list_excludes(shared),
+        method::EXCLUDES_REMOVE => remove_exclude(shared, &request.params()?),
+
+        method::ROOTS_LIST => list_roots(shared),
+        method::ROOTS_ADD => add_root(shared, &request.params()?, wanted),
+        method::ROOTS_REMOVE => remove_root(shared, &request.params()?),
+
+        method::TAGS_LIST => list_tags(shared, &request.params()?),
+        method::TAGS_ADD => add_tag(shared, &request.params()?),
+        method::TAGS_REMOVE => remove_tag(shared, &request.params()?),
+
+        method::DB_RESET => reset_database(shared, wanted),
+
         unknown => Err(ErrorBody::new(
             error_code::UNKNOWN_METHOD,
             format!(
@@ -26,11 +95,172 @@ pub(crate) fn call(shared: &Shared, name: &str) -> Result<Value, ErrorBody> {
     }
 }
 
-fn to_result(value: &impl Serialize) -> Result<Value, ErrorBody> {
-    serde_json::to_value(value).map_err(|e| internal(&e))
+fn hello(shared: &Shared) -> Outcome {
+    reply(&Hello {
+        service_version: crate::version().to_string(),
+        protocol: PROTOCOL_VERSION,
+        pid: std::process::id(),
+        started_at: shared.started_at,
+    })
 }
 
-fn internal(error: &dyn std::error::Error) -> ErrorBody {
-    log::error!("request failed: {error}");
-    ErrorBody::new(error_code::INTERNAL, error.to_string())
+fn paths(shared: &Shared) -> Outcome {
+    let state = shared.state();
+    reply(&Paths {
+        config: state.config_path().to_path_buf(),
+        database: state.database_path().to_path_buf(),
+    })
+}
+
+fn list_repos(shared: &Shared) -> Outcome {
+    let repos = shared.state().list_repos().or_fail()?;
+    reply(&RepoList { repos })
+}
+
+fn list_uncloned_repos(shared: &Shared) -> Outcome {
+    let repos = shared.state().list_remote_only().or_fail()?;
+    reply(&UnclonedRepoList { repos })
+}
+
+fn add_repo(shared: &Shared, params: &PathParams) -> Outcome {
+    reply(&shared.state().register_manual(&params.path).or_fail()?)
+}
+
+fn remove_repo(shared: &Shared, params: &PathParams) -> Outcome {
+    done(shared.state().remove_repo(&params.path))
+}
+
+fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> Outcome {
+    let convert = || {
+        let state = shared.state();
+        let converted = state.convert_repo(&params.path, params.to, params.dry_run);
+        reply(&converted.or_fail()?)
+    };
+    if params.dry_run {
+        convert()
+    } else {
+        shared.turns.alone(wanted, convert)
+    }
+}
+
+fn resolve_repo(shared: &Shared, params: &RepoParams) -> Outcome {
+    let path = resolve(&shared.state(), &params.repo)?;
+    reply(&ResolvedRepo { path })
+}
+
+fn clone_repo(shared: &Shared, params: &RepoParams) -> Outcome {
+    reply(&shared.state().clone_remote(&params.repo).or_fail()?)
+}
+
+fn prepare_open(shared: &Shared, params: &RepoParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    let target = launch::prepare_open(&state, &path)
+        .map_err(|reason| ErrorBody::new(error_code::OPEN_FAILED, reason))?;
+    reply(&target)
+}
+
+fn mark_opened(shared: &Shared, params: &PathParams) -> Outcome {
+    done(shared.state().touch_last_opened_at(&params.path))
+}
+
+fn sync(shared: &Shared, scope: Scope) -> Outcome {
+    let config = shared.state().config_snapshot().or_fail()?;
+    shared.turns.sync(SyncRequest { scope, config }, || {
+        let state = shared.state();
+        match scope {
+            Scope::Full => reply(&state.run_sync_full(true).or_fail()?),
+            Scope::Local => reply(&state.run_local_catalog_sync().or_fail()?),
+            Scope::Remote => reply(&state.run_remote_catalog_sync(true).or_fail()?),
+        }
+    })
+}
+
+fn list_remotes(shared: &Shared) -> Outcome {
+    let remotes = shared.state().remote_source_statuses().or_fail()?;
+    reply(&RemoteSourceList { remotes })
+}
+
+fn set_remote(shared: &Shared, params: SetRemoteParams) -> Outcome {
+    done(shared.state().remotes_set(&params.name, params.changes))
+}
+
+fn remove_remote(shared: &Shared, params: &RemoteNameParams) -> Outcome {
+    done(shared.state().remotes_remove(&params.name))
+}
+
+fn list_excludes(shared: &Shared) -> Outcome {
+    let excludes = shared.state().excludes_list().or_fail()?;
+    reply(&ExcludeList { excludes })
+}
+
+fn remove_exclude(shared: &Shared, params: &ExcludeParams) -> Outcome {
+    done(shared.state().excludes_remove(&params.glob))
+}
+
+fn list_roots(shared: &Shared) -> Outcome {
+    let roots = shared.state().roots_list().or_fail()?;
+    reply(&RootList { roots })
+}
+
+fn add_root(shared: &Shared, params: &PathParams, wanted: Wanted<'_>) -> Outcome {
+    // Scans the new root, which is a sync.
+    shared
+        .turns
+        .alone(wanted, || done(shared.state().roots_add(&params.path)))
+}
+
+fn remove_root(shared: &Shared, params: &RemoveRootParams) -> Outcome {
+    let state = shared.state();
+    done(state.roots_remove(&params.path, params.skip_prune))
+}
+
+fn list_tags(shared: &Shared, params: &RepoParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    let tags = state.list_tags_for_repo(&path).or_fail()?;
+    reply(&TagList { tags })
+}
+
+fn add_tag(shared: &Shared, params: &TagParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    done(state.add_tag(&path, &params.tag))
+}
+
+fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
+    let state = shared.state();
+    let path = resolve(&state, &params.repo)?;
+    done(state.remove_tag(&path, &params.tag))
+}
+
+fn reset_database(shared: &Shared, wanted: Wanted<'_>) -> Outcome {
+    shared.turns.alone(wanted, || {
+        reply(&shared.state_mut(wanted)?.reset_database().or_fail()?)
+    })
+}
+
+fn resolve(state: &AppState, repo: &str) -> Result<String, ErrorBody> {
+    resolve_repo_identifier(state, repo).or_fail()
+}
+
+fn done(result: Result<(), WorkpotError>) -> Outcome {
+    result.or_fail()?;
+    reply(&Empty {})
+}
+
+fn reply(value: &impl Serialize) -> Outcome {
+    serde_json::to_value(value)
+        .map_err(|e| ErrorBody::new(error_code::INTERNAL, format!("cannot send the result: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_of_a_client_stays_on_one_short_line_of_the_log() {
+        assert_eq!(excerpt("a\nb\u{1b}[31mc", 100), "a b [31mc");
+        assert_eq!(excerpt("éé", 1), "é");
+    }
 }

@@ -36,6 +36,7 @@ pub use crate::services::repo_priority::{
     SectionedRepos, flat_tray_ordered, flat_tray_ordered_repos, section_sort,
 };
 pub use crate::services::repo_sync::{SyncDirection, SyncFailure, run_repo_sync};
+pub use crate::services::resolve::{ResolveError, resolve_repo_identifier};
 pub use crate::services::stale_dirty::has_stale_dirty;
 
 pub fn version() -> &'static str {
@@ -111,16 +112,45 @@ impl AppState {
         &self.db_path
     }
 
+    /// Read the configuration in place.
+    ///
+    /// Lock order: folders ([`DbPool`]), database, configuration. Do not take a database lock, start
+    /// a process or use the network while holding this guard; use [`Self::config_snapshot`] there.
     pub fn config(&self) -> Result<RwLockReadGuard<'_, Config>> {
         self.config.read().map_err(lock_poison)
+    }
+
+    /// Copy of the current configuration, for work that must not hold the lock.
+    pub fn config_snapshot(&self) -> Result<Config> {
+        self.config().map(|config| config.clone())
+    }
+
+    /// Change the configuration in memory and on disk, or in neither when something fails.
+    ///
+    /// Known gap: a key that is missing from the file is only changed in memory.
+    pub(crate) fn update_config<T>(
+        &self,
+        change: impl FnOnce(&mut Config) -> Result<T>,
+    ) -> Result<T> {
+        let mut config = self.config_mut()?;
+        let mut changed = config.clone();
+        let result = change(&mut changed)?;
+        save_config(&self.config_path, &changed)?;
+        *config = changed;
+        Ok(result)
     }
 
     pub fn db(&self) -> &DbPool {
         &self.db
     }
 
+    /// Delete the catalog database and open a fresh one. The configuration stays.
+    pub fn reset_database(&mut self) -> Result<store::DatabaseReset> {
+        self.db.reset(&self.db_path)
+    }
+
     pub fn register_manual(&self, path: &Path) -> Result<RepoRecord> {
-        let config = self.config()?;
+        let config = self.config_snapshot()?;
         self.db
             .with_write(|conn| catalog::register_manual(conn, &config, path))
     }
@@ -140,8 +170,8 @@ impl AppState {
     }
 
     pub fn remove_repo(&self, path: &Path) -> Result<()> {
-        let mut config = self.config_mut()?;
         self.db.with_write(|conn| {
+            let mut config = self.config_mut()?;
             catalog::remove_repo_with_exclude(conn, &self.config_path, &mut config, path)
         })
     }
@@ -151,8 +181,7 @@ impl AppState {
     }
 
     pub fn excludes_remove(&self, glob: &str) -> Result<()> {
-        let mut config = self.config_mut()?;
-        excludes::remove_exclude(&self.config_path, &mut config, glob)
+        self.update_config(|config| excludes::remove_exclude(config, glob))
     }
 
     /// Full sync: remote catalog index, then local catalog sync. Returns the local summary;
@@ -164,8 +193,12 @@ impl AppState {
     /// Full sync with remote + local summaries. `force_remote = false` honours
     /// `remote_sync_ttl_minutes` (used by tray panel open).
     pub fn run_sync_full(&self, force_remote: bool) -> Result<sync::FullSyncSummary> {
-        let config = self.config()?;
-        sync::run_full(&self.db, &config, self.remote_api.as_ref(), force_remote)
+        sync::run_full(
+            &self.db,
+            &|| self.config_snapshot(),
+            self.remote_api.as_ref(),
+            force_remote,
+        )
     }
 
     /// Remote catalog pass only (`workpot sync remote`).
@@ -173,18 +206,17 @@ impl AppState {
         &self,
         force: bool,
     ) -> Result<crate::services::remote_catalog_sync::RemoteSyncSummary> {
-        let config = self.config()?;
-        Ok(sync::run_remote(
+        sync::run_remote(
             &self.db,
-            &config,
+            &|| self.config_snapshot(),
             self.remote_api.as_ref(),
             force,
-        ))
+        )
     }
 
     /// Indexed remote repos that are not cloned (present, configured source).
     pub fn list_remote_only(&self) -> Result<Vec<remote_catalog::RemoteRepoRecord>> {
-        let config = self.config()?;
+        let config = self.config_snapshot()?;
         self.db
             .with_read(|conn| remote_catalog::list_remote_only(conn, &config))
     }
@@ -195,7 +227,7 @@ impl AppState {
     }
 
     pub fn remote_source_statuses(&self) -> Result<Vec<remote_catalog::RemoteSourceStatus>> {
-        let config = self.config()?;
+        let config = self.config_snapshot()?;
         self.db
             .with_read(|conn| remote_catalog::source_statuses(conn, &config))
     }
@@ -233,7 +265,7 @@ impl AppState {
         &self,
         identifier: &str,
     ) -> Result<crate::services::remote_clone::CloneOutcome> {
-        let config = self.config()?;
+        let config = self.config_snapshot()?;
         crate::services::remote_clone::clone_by_identifier(
             &self.db,
             &config,
@@ -256,8 +288,7 @@ impl AppState {
 
     /// Local catalog sync (watch-root rescan + git refresh).
     pub fn run_local_catalog_sync(&self) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
-        let config = self.config()?;
-        local_catalog_sync::run_phased(&self.db, &config)
+        local_catalog_sync::run_phased(&self.db, &|| self.config_snapshot())
     }
 
     pub fn config_mut(&self) -> Result<RwLockWriteGuard<'_, Config>> {
@@ -315,6 +346,7 @@ impl AppState {
         let mut refreshed = 0u32;
         let mut errors = 0u32;
 
+        let _folders = self.db.lock_folders();
         self.db.with_write(|conn| {
             let tx = conn.unchecked_transaction()?;
             for r in &git_results {
@@ -329,7 +361,7 @@ impl AppState {
                 }
             }
             catalog::prune_missing_repos(&tx)?;
-            let config = self.config()?;
+            let config = self.config_snapshot()?;
             repo_convert::persist_all_structural_preflight(&tx, &config)?;
             tx.commit()?;
             Ok(())
@@ -443,9 +475,8 @@ impl AppState {
         target: repo_convert::ConvertTarget,
         dry_run: bool,
     ) -> Result<repo_convert::ConvertResult> {
-        let config = self.config()?;
-        self.db
-            .with_write(|conn| repo_convert::convert_repo(conn, &config, path, target, dry_run))
+        let config = self.config_snapshot()?;
+        repo_convert::convert_repo(&self.db, &config, path, target, dry_run)
     }
 }
 

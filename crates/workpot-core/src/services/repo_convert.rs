@@ -1,22 +1,27 @@
 use crate::domain::config::{MigrationConfig, ProjectNameSource, RepoLayout};
 use crate::domain::{BRANCH_UNBORN, Config, RepoRecord};
 use crate::error::{Result, WorkpotError};
+use crate::infra::db::DbPool;
 use crate::infra::git::{self, SyncBlocker};
 use crate::services::catalog::{self, is_bare_repo};
 use git2::Repository;
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConvertTarget {
     Bare,
     Local,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PreflightResult {
     Ready,
     DirtyWorktree {
@@ -34,15 +39,16 @@ pub enum PreflightResult {
     DetachedHead,
     NotInCatalog,
     WrongLayout {
-        current: &'static str,
-        requested: &'static str,
+        current: Cow<'static, str>,
+        requested: Cow<'static, str>,
     },
     Blocked {
         reason: String,
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConvertResult {
     Converted {
         from: PathBuf,
@@ -197,12 +203,13 @@ fn assess_structural_blockers_for_record(
 
 /// Full gate — structural then volatile. Used by prepare_conversion.
 pub fn assess_conversion_readiness(
-    conn: &Connection,
+    pool: &DbPool,
     config: &Config,
     path: &Path,
     target: ConvertTarget,
 ) -> Result<PreflightResult> {
-    let structural = assess_structural_blockers(conn, config, path, target)?;
+    let structural =
+        pool.with_read(|conn| assess_structural_blockers(conn, config, path, target))?;
     if structural != PreflightResult::Ready {
         return Ok(structural);
     }
@@ -276,12 +283,12 @@ fn blocked_from_preflight_error(err: WorkpotError) -> PreflightResult {
 fn wrong_layout_for_target(target: ConvertTarget, currently_bare: bool) -> Option<PreflightResult> {
     match (target, currently_bare) {
         (ConvertTarget::Bare, true) => Some(PreflightResult::WrongLayout {
-            current: "bare",
-            requested: "bare",
+            current: "bare".into(),
+            requested: "bare".into(),
         }),
         (ConvertTarget::Local, false) => Some(PreflightResult::WrongLayout {
-            current: "local",
-            requested: "local",
+            current: "local".into(),
+            requested: "local".into(),
         }),
         _ => None,
     }
@@ -345,7 +352,7 @@ pub fn catalog_path_swap(
 ) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     // SQLite FK has no ON UPDATE CASCADE — insert new row, move tags, delete old row.
-    tx.execute(
+    let moved = tx.execute(
         "INSERT INTO locations (
             path, name, registered_at, source, excluded, git_common_dir,
             branch, is_dirty, ahead, behind, git_refreshed_at, git_state_error,
@@ -358,6 +365,7 @@ pub fn catalog_path_swap(
          FROM locations WHERE path = ?4",
         params![new_key, new_name, new_git_common_dir, old_key],
     )?;
+    ensure_still_cataloged(moved, old_key)?;
     tx.execute(
         "UPDATE repo_tags SET repo_path=?1 WHERE repo_path=?2",
         params![new_key, old_key],
@@ -365,6 +373,16 @@ pub fn catalog_path_swap(
     tx.execute("DELETE FROM locations WHERE path = ?1", params![old_key])?;
     tx.commit()?;
     log::info!("catalog_path_swap: {old_key} -> {new_key}");
+    Ok(())
+}
+
+/// The user can remove the repo from the catalog while it is converted.
+fn ensure_still_cataloged(changed_rows: usize, path_key: &str) -> Result<()> {
+    if changed_rows == 0 {
+        return Err(WorkpotError::ConversionFailed(format!(
+            "{path_key} was removed from the catalog meanwhile"
+        )));
+    }
     Ok(())
 }
 
@@ -559,7 +577,7 @@ enum PrepareOutcome {
 }
 
 fn prepare_conversion(
-    conn: &Connection,
+    pool: &DbPool,
     config: &Config,
     path: &Path,
     target: ConvertTarget,
@@ -574,14 +592,14 @@ fn prepare_conversion(
         .ok_or_else(|| WorkpotError::InvalidPath("path has no parent directory".into()))?
         .to_path_buf();
 
-    let preflight = assess_conversion_readiness(conn, config, path, target)?;
+    let preflight = assess_conversion_readiness(pool, config, path, target)?;
     if preflight != PreflightResult::Ready {
         return Err(WorkpotError::ConversionPreflight(preflight_message(
             &preflight,
         )));
     }
 
-    let record = catalog::get_repo_by_path(conn, &path_key)?;
+    let record = pool.with_read(|conn| catalog::get_repo_by_path(conn, &path_key))?;
 
     let resolved = resolve_conversion_layout(config, &record, &canonical, target)?;
 
@@ -733,43 +751,60 @@ fn clone_local_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String,
     Ok((target_path, prepared.resolved.new_name.clone(), gcd))
 }
 
-fn finalize_conversion(
+/// Point the catalog row at the converted repo and read its git state.
+fn record_conversion(
     conn: &Connection,
-    config: &Config,
     prepared: &PreparedConversion,
-    new_path: PathBuf,
-    new_name: String,
-    new_git_common_dir: String,
-) -> Result<ConvertResult> {
+    new_path: &Path,
+    new_name: &str,
+    new_git_common_dir: &str,
+) -> Result<()> {
     let new_key = new_path.display().to_string();
     if new_key == prepared.path_key {
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE locations SET name=?1, git_common_dir=?2,
              branch=NULL, is_dirty=NULL, ahead=NULL, behind=NULL,
              git_refreshed_at=NULL, git_state_error=NULL, convert_block_reason=NULL
              WHERE path=?3",
             params![new_name, new_git_common_dir, prepared.path_key],
         )?;
-    } else if let Err(e) = catalog_path_swap(
-        conn,
-        &prepared.path_key,
-        &new_key,
-        &new_name,
-        &new_git_common_dir,
-    ) {
-        log::warn!(
-            "convert_repo catalog swap failed, leaving temp at {}",
-            prepared.temp_path.display()
-        );
-        return Err(e);
+        ensure_still_cataloged(updated, &prepared.path_key)?;
+    } else {
+        catalog_path_swap(
+            conn,
+            &prepared.path_key,
+            &new_key,
+            new_name,
+            new_git_common_dir,
+        )?;
     }
 
-    if let Err(e) = crate::services::git_state::refresh_and_persist(conn, &new_path) {
+    if let Err(e) = crate::services::git_state::refresh_and_persist(conn, new_path) {
         log::warn!(
             "convert_repo git state refresh failed for {}: {e}",
             new_path.display()
         );
     }
+    Ok(())
+}
+
+fn finalize_conversion(
+    pool: &DbPool,
+    config: &Config,
+    prepared: &PreparedConversion,
+    new_path: PathBuf,
+    new_name: &str,
+    new_git_common_dir: &str,
+) -> Result<ConvertResult> {
+    pool.with_write(|conn| {
+        record_conversion(conn, prepared, &new_path, new_name, new_git_common_dir)
+    })
+    .inspect_err(|_| {
+        log::warn!(
+            "convert_repo catalog update failed, leaving temp at {}",
+            prepared.temp_path.display()
+        );
+    })?;
 
     log::info!(
         "convert_repo: {} -> {}",
@@ -792,14 +827,16 @@ fn finalize_conversion(
     })
 }
 
+/// Change the layout of a cataloged repo. Listing goes on meanwhile; a sync waits.
 pub fn convert_repo(
-    conn: &Connection,
+    pool: &DbPool,
     config: &Config,
     path: &Path,
     target: ConvertTarget,
     dry_run: bool,
 ) -> Result<ConvertResult> {
-    match prepare_conversion(conn, config, path, target, dry_run)? {
+    let _folders = (!dry_run).then(|| pool.lock_folders());
+    match prepare_conversion(pool, config, path, target, dry_run)? {
         PrepareOutcome::DryRun {
             preflight,
             resolved_paths,
@@ -823,12 +860,12 @@ pub fn convert_repo(
                 }
             };
             finalize_conversion(
-                conn,
+                pool,
                 config,
                 &prepared,
                 new_path,
-                new_name,
-                new_git_common_dir,
+                &new_name,
+                &new_git_common_dir,
             )
         }
     }

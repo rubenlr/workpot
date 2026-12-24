@@ -5,9 +5,11 @@ use crate::domain::{
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git::{self, resolve_git_common_dir};
+use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, discovery, git_state, paths};
 use globset::GlobSet;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -25,7 +27,7 @@ const ROLE_FORK: &str = "fork";
 /// Git remote name that marks a project's root remote as reached through a fork's upstream.
 const UPSTREAM_REMOTE_NAME: &str = "upstream";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalCatalogSyncSummary {
     pub added: u32,
     pub removed: u32,
@@ -51,16 +53,55 @@ pub struct DiscoveryPlan {
     pub scan_candidate_count: usize,
 }
 
+/// What the watch roots hold on disk.
+struct DiskScan {
+    started_at: i64,
+    /// The configured roots that could be read.
+    watch_roots: Vec<PathBuf>,
+    seen_paths: HashSet<String>,
+    scan_candidate_count: usize,
+    upserts: Vec<(PathBuf, String)>,
+    pre_skipped: u32,
+    changelog: Vec<ChangeEntry>,
+}
+
 /// Phase 1: scan watch roots and plan catalog changes (read connection only).
 pub fn discover_phase(conn: &Connection, config: &Config) -> Result<DiscoveryPlan> {
+    plan_changes(conn, config, scan_disk(config)?)
+}
+
+/// Walks whole directory trees, so it runs without a database lock.
+fn scan_disk(config: &Config) -> Result<DiskScan> {
     let started_at = git_state::unix_now_secs();
     let exclude_set = discovery::build_exclude_set(config)?;
     let watch_roots = canonical_watch_roots(config);
-    let configured_roots = &config.watch_roots;
 
     let (scan_candidates, seen_paths) = scan_watch_roots(&watch_roots, &exclude_set)?;
     let scan_candidate_count = scan_candidates.len();
     let (upserts, pre_skipped, changelog) = resolve_scan_candidates(scan_candidates);
+    Ok(DiskScan {
+        started_at,
+        watch_roots,
+        seen_paths,
+        scan_candidate_count,
+        upserts,
+        pre_skipped,
+        changelog,
+    })
+}
+
+/// Compare the scan with the catalog.
+fn plan_changes(conn: &Connection, config: &Config, scan: DiskScan) -> Result<DiscoveryPlan> {
+    let DiskScan {
+        started_at,
+        watch_roots,
+        seen_paths,
+        scan_candidate_count,
+        upserts,
+        pre_skipped,
+        changelog,
+    } = scan;
+    let configured_roots = &config.watch_roots;
 
     let mut removes = collect_stale_scan_paths(conn, configured_roots, &watch_roots, &seen_paths)?;
     removes.extend(collect_orphan_scan_paths(conn, configured_roots)?);
@@ -295,17 +336,18 @@ fn update_git_columns(
 }
 
 /// Phased local catalog sync: release locks between discovery, merge, git refresh, and persist.
-pub(crate) fn run_phased(pool: &DbPool, config: &Config) -> Result<LocalCatalogSyncSummary> {
+pub(crate) fn run_phased(
+    pool: &DbPool,
+    current_config: CurrentConfig<'_>,
+) -> Result<LocalCatalogSyncSummary> {
     let started_at = git_state::unix_now_secs();
     run_local_catalog_sync_with_audit(
         "run_phased",
         || {
             run_local_catalog_sync_pipeline(
-                &config.fetch,
-                || pool.with_read(|conn| discover_phase(conn, config)),
-                |plan| pool.with_write(|conn| merge_catalog_phase(conn, config, plan)),
+                || scan_and_merge(pool, current_config),
                 || pool.with_read(local_catalog_git_paths),
-                |summary, git_results| {
+                |config, summary, git_results| {
                     pool.with_write(|conn| {
                         persist_local_catalog_git_phase(conn, config, summary, git_results)
                     })
@@ -316,17 +358,42 @@ pub(crate) fn run_phased(pool: &DbPool, config: &Config) -> Result<LocalCatalogS
     )
 }
 
+/// Scan and merge, again when the configuration changed in between: the first scan would put
+/// back a repo or watch root that the user has just removed.
+///
+/// Returns the configuration that the merge followed.
+fn scan_and_merge(
+    pool: &DbPool,
+    current_config: CurrentConfig<'_>,
+) -> Result<(Config, LocalCatalogSyncSummary)> {
+    let mut config = current_config()?;
+    loop {
+        let _folders = pool.lock_folders();
+        let scan = scan_disk(&config)?;
+        let plan = pool.with_read(|conn| plan_changes(conn, &config, scan))?;
+        // Checked under the write lock: a removal that comes later finds the merged rows and
+        // deletes them itself.
+        let merged = pool.with_write(|conn| {
+            let latest = current_config()?;
+            if latest != config {
+                config = latest;
+                return Ok(None);
+            }
+            merge_catalog_phase(conn, &config, plan).map(Some)
+        })?;
+        if let Some(summary) = merged {
+            return Ok((config, summary));
+        }
+        log::debug!("local catalog sync: configuration changed during the scan; scanning again");
+    }
+}
+
 fn test_local_catalog_sync_delay() {
     if let Ok(ms) = std::env::var("WORKPOT_TEST_LOCAL_CATALOG_SYNC_DELAY_MS")
         && let Ok(ms) = ms.parse::<u64>()
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
-}
-
-/// Full watch-root rescan with transactional merge, caps, and audit history.
-pub(crate) fn run_full(pool: &DbPool, config: &Config) -> Result<LocalCatalogSyncSummary> {
-    run_phased(pool, config)
 }
 
 /// Single-connection variant for unit tests.
@@ -336,11 +403,12 @@ pub fn run_full_connection(conn: &Connection, config: &Config) -> Result<LocalCa
         "run_full",
         || {
             run_local_catalog_sync_pipeline(
-                &config.fetch,
-                || discover_phase(conn, config),
-                |plan| merge_catalog_phase(conn, config, plan),
+                || {
+                    let plan = discover_phase(conn, config)?;
+                    Ok((config.clone(), merge_catalog_phase(conn, config, plan)?))
+                },
                 || local_catalog_git_paths(conn),
-                |summary, git_results| {
+                |config, summary, git_results| {
                     persist_local_catalog_git_phase(conn, config, summary, git_results)
                 },
             )
@@ -378,19 +446,20 @@ fn run_local_catalog_sync_with_audit(
 }
 
 fn run_local_catalog_sync_pipeline(
-    fetch_cmd: &str,
-    discover: impl FnOnce() -> Result<DiscoveryPlan>,
-    merge: impl FnOnce(DiscoveryPlan) -> Result<LocalCatalogSyncSummary>,
+    scan_and_merge: impl FnOnce() -> Result<(Config, LocalCatalogSyncSummary)>,
     git_paths: impl FnOnce() -> Result<Vec<PathBuf>>,
-    persist: impl FnOnce(&mut LocalCatalogSyncSummary, Vec<git_state::GitRefreshResult>) -> Result<()>,
+    persist: impl FnOnce(
+        &Config,
+        &mut LocalCatalogSyncSummary,
+        Vec<git_state::GitRefreshResult>,
+    ) -> Result<()>,
 ) -> Result<LocalCatalogSyncSummary> {
     test_local_catalog_sync_delay();
-    let plan = discover()?;
-    let mut summary = merge(plan)?;
+    let (config, mut summary) = scan_and_merge()?;
     let all_paths = git_paths()?;
-    let git_results = refresh_git_states(all_paths, fetch_cmd);
+    let git_results = refresh_git_states(all_paths, &config.fetch);
     test_local_catalog_sync_delay();
-    persist(&mut summary, git_results)?;
+    persist(&config, &mut summary, git_results)?;
     Ok(summary)
 }
 
@@ -1201,6 +1270,51 @@ mod tests {
         assert!(
             stale.is_empty(),
             "repos under an unscannable configured root must not be marked stale"
+        );
+    }
+
+    /// A sync that sees `before` first and `after` from then on, as when the user changes the
+    /// configuration during the scan. Returns the paths in the catalog.
+    fn merge_with_changing_config(before: &Config, after: &Config) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pool = crate::infra::store::open_pool(&dir.path().join("workpot.db")).expect("pool");
+        let first_call = std::sync::atomic::AtomicBool::new(true);
+        let current_config = || {
+            let first = first_call.swap(false, std::sync::atomic::Ordering::Relaxed);
+            Ok(if first { before } else { after }.clone())
+        };
+
+        let (used, _summary) = scan_and_merge(&pool, &current_config).expect("merge");
+
+        assert_eq!(&used, after);
+        let paths = pool.with_read(local_catalog_git_paths).expect("paths");
+        paths.iter().map(|p| p.display().to_string()).collect()
+    }
+
+    #[test]
+    fn scan_and_merge_follows_a_config_that_changes_during_the_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical path");
+        let repo = root.join("sample");
+        git2::Repository::init(&repo).expect("init");
+        let watching = Config {
+            watch_roots: vec![root.clone()],
+            ..Config::default()
+        };
+        let excluding = Config {
+            excludes: vec![format!("{}/**", root.display()), root.display().to_string()],
+            ..watching.clone()
+        };
+
+        let removed: Vec<String> = Vec::new();
+        assert_eq!(
+            merge_with_changing_config(&watching, &Config::default()),
+            removed
+        );
+        assert_eq!(merge_with_changing_config(&watching, &excluding), removed);
+        assert_eq!(
+            merge_with_changing_config(&Config::default(), &watching),
+            [repo.display().to_string()]
         );
     }
 }

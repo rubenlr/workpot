@@ -1,11 +1,12 @@
 use crate::methods;
 use crate::protocol::{
-    ErrorBody, MAX_REQUEST_BYTES, Outcome, Request, Response, error_code, method, parse_request,
+    ErrorBody, IncomingRequest, MAX_REQUEST_BYTES, Outcome, Response, error_code, method,
+    parse_request,
 };
 use crate::server::Shared;
 use crate::wire::{LineError, LineReader, write_all};
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::net::Shutdown as Direction;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -148,8 +149,8 @@ impl Connection {
         sent
     }
 
-    fn run(&self, request: &Request) -> Next {
-        let outcome = match methods::call(&self.shared, &request.method) {
+    fn run(&self, request: &IncomingRequest<'_>) -> Next {
+        let outcome = match methods::call(&self.shared, request, &|| is_open(&self.stream)) {
             Ok(result) => Outcome::Result(result),
             Err(error) => Outcome::Error(error),
         };
@@ -191,6 +192,15 @@ fn send(
     write_all(stream, &line, stall_timeout)
 }
 
+/// Whether the client can still receive an answer. One that only ended its input can.
+fn is_open(mut stream: &UnixStream) -> bool {
+    // Sends nothing, but fails once the other end is closed.
+    match stream.write(&[]) {
+        Ok(sent) => sent == 0,
+        Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+    }
+}
+
 /// Returns whether the response was sent. A client that does not wait for it is not an error.
 fn log_send_failure(sent: io::Result<()>) -> bool {
     match sent {
@@ -199,5 +209,31 @@ fn log_send_failure(sent: io::Result<()>) -> bool {
             log::debug!("could not send a response: {e}");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> (UnixStream, UnixStream) {
+        let (service, client) = UnixStream::pair().expect("pair");
+        service.set_nonblocking(true).expect("nonblocking");
+        (service, client)
+    }
+
+    #[test]
+    fn only_a_client_that_closed_its_end_is_gone() {
+        let (service, client) = pair();
+        assert!(is_open(&service));
+
+        while (&service).write(&[0; 4096]).is_ok() {}
+        assert!(is_open(&service), "does not read, but is there");
+
+        client.shutdown(Direction::Write).expect("end of input");
+        assert!(is_open(&service), "still waits for the answer");
+
+        drop(client);
+        assert!(!is_open(&service));
     }
 }

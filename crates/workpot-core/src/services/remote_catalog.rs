@@ -4,6 +4,7 @@ use crate::domain::Config;
 use crate::domain::config::{ClonePolicy, RemoteProvider, RemoteSource};
 use crate::error::{Result, WorkpotError};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +23,8 @@ const REMOTE_ROW_SELECT: &str = "SELECT r.source_id, r.full_path, r.name, r.web_
 /// Index of the column a query appends right after [`REMOTE_ROW_SELECT`] (which selects 14).
 const EXTRA_COLUMN: usize = 14;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RemoteState {
     Present,
     Gone,
@@ -38,7 +40,7 @@ impl RemoteState {
 }
 
 /// One indexed remote repository (cloned or not).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteRepoRecord {
     pub source_id: String,
     pub full_path: String,
@@ -259,7 +261,7 @@ pub(crate) fn list_present_for_source(
 }
 
 /// Status of one configured source for `workpot remotes list` and the tray.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSourceStatus {
     pub name: String,
     pub provider: RemoteProvider,

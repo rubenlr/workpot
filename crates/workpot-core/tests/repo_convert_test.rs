@@ -435,6 +435,28 @@ fn preflight_bare_passes_clean_synced() {
 }
 
 #[test]
+fn catalog_path_swap_fails_for_a_repo_that_was_removed_meanwhile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = test_ctx(dir.path());
+    let conn = workpot_core::infra::store::open_connection(ctx.database_path()).expect("conn");
+
+    let err = catalog_path_swap(
+        &conn,
+        "/gone/repo",
+        "/gone/repo.git",
+        "repo",
+        "/gone/repo.git",
+    )
+    .expect_err("nothing to move");
+
+    assert!(
+        err.to_string()
+            .contains("removed from the catalog meanwhile"),
+        "{err}"
+    );
+}
+
+#[test]
 fn catalog_path_swap_preserves_tags() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = test_ctx(dir.path());
@@ -1046,14 +1068,10 @@ fn assess_conversion_readiness_rejects_dirty_after_structural_clear() {
     let path = dirty_local_repo(dir.path());
     ctx.register_manual(&path).expect("register");
 
-    let config = ctx.config().expect("config");
-    ctx.db()
-        .with_read(|conn| {
-            let readiness = assess_conversion_readiness(conn, &config, &path, ConvertTarget::Bare)?;
-            assert!(matches!(readiness, PreflightResult::DirtyWorktree { .. }));
-            Ok(())
-        })
-        .expect("assess");
+    let config = ctx.config_snapshot().expect("config");
+    let readiness =
+        assess_conversion_readiness(ctx.db(), &config, &path, ConvertTarget::Bare).expect("assess");
+    assert!(matches!(readiness, PreflightResult::DirtyWorktree { .. }));
 
     let err = ctx
         .convert_repo(&path, ConvertTarget::Bare, false)

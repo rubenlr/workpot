@@ -156,10 +156,12 @@ pub fn run_repo_sync(
     let launch_path = ctx
         .catalog_launch_path(catalog_path)
         .map_err(|e| sync_failure(e.to_string()))?;
-    let config = ctx.config().map_err(|e| sync_failure(e.to_string()))?;
+    let config = ctx
+        .config_snapshot()
+        .map_err(|e| sync_failure(e.to_string()))?;
     let template = match direction {
-        SyncDirection::Push => config.push_cmd.clone(),
-        SyncDirection::Pull => config.pull_cmd.clone(),
+        SyncDirection::Push => config.push_cmd,
+        SyncDirection::Pull => config.pull_cmd,
     };
     let (program, args) =
         build_sync_command(&template, &launch_path, branch).map_err(sync_failure)?;
