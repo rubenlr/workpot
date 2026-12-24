@@ -255,6 +255,7 @@ Behaviour to keep: prefer the persisted `branches` rows and fall back to git2 wh
 
 ### S4: Add `workpot serve` with a versioned API on a Unix socket
 
+status: done
 risk: high
 
 #### Deliverable
