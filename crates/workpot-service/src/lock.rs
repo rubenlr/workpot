@@ -1,7 +1,7 @@
 use crate::error::{ServiceError, io_error};
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// Exclusive right to serve one database. The operating system releases it when the process
@@ -54,6 +54,7 @@ fn lock_failed(path: &Path) -> impl FnOnce(std::io::Error) -> ServiceError {
 
 fn open_lock_file(path: &Path) -> Result<File, ServiceError> {
     if let Some(directory) = path.parent() {
+        check_owner(directory)?;
         make_private(directory)?;
     }
     OpenOptions::new()
@@ -63,6 +64,22 @@ fn open_lock_file(path: &Path) -> Result<File, ServiceError> {
         .mode(0o600)
         .open(path)
         .map_err(io_error(format!("could not open {}", path.display())))
+}
+
+/// Refuse to run as root in the data directory of somebody else, as `sudo` can make happen.
+pub fn check_owner(directory: &Path) -> Result<(), ServiceError> {
+    let owner = directory
+        .ancestors()
+        .find_map(|existing| fs::metadata(existing).ok())
+        .map(|metadata| metadata.uid());
+    if owner.is_some_and(|owner| is_root_elsewhere(rustix::process::geteuid().as_raw(), owner)) {
+        return Err(ServiceError::RootForAnotherUser(directory.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn is_root_elsewhere(own: u32, owner: u32) -> bool {
+    own == 0 && owner != 0
 }
 
 /// Create Workpot's own data directory as `0700`, or tighten the one an older version made.
@@ -89,4 +106,24 @@ pub(crate) fn create_private_dir(directory: &Path) -> Result<(), ServiceError> {
             "could not create {}",
             directory.display()
         )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_root_is_refused_and_only_where_somebody_else_is_at_home() {
+        assert!(is_root_elsewhere(0, 501));
+        assert!(!is_root_elsewhere(0, 0));
+        assert!(!is_root_elsewhere(501, 501));
+        // The operating system decides about other users.
+        assert!(!is_root_elsewhere(501, 0));
+    }
+
+    #[test]
+    fn a_directory_that_does_not_exist_yet_counts_as_its_parent() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        check_owner(&directory.path().join("not/there/yet")).expect("mine");
+    }
 }

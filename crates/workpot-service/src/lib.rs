@@ -21,8 +21,8 @@ mod wire;
 
 pub use client::{Client, ClientError};
 pub use error::ServiceError;
-pub use lock::ServiceLock;
-pub use serve::{StopOutcome, WhenLocked, serve, stop};
+pub use lock::{ServiceLock, check_owner};
+pub use serve::{StopOutcome, WhenLocked, reset_database, serve, stop};
 pub use server::{Limits, Server};
 pub use shutdown::Shutdown;
 

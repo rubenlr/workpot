@@ -16,7 +16,7 @@ use std::sync::Arc;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget, PreflightResult};
-use workpot_service::protocol::{ErrorBody, error_code};
+use workpot_service::protocol::{ErrorBody, RepoParams, error_code};
 use workpot_service::{ClientError, Limits};
 
 const TRUE_LAUNCH_CMD: &str = "/usr/bin/true {path}";
@@ -147,12 +147,18 @@ fn relative_paths_are_refused_because_the_service_runs_elsewhere() {
     let service = workspace.start();
     let mut client = service.client();
     let relative = Path::new("some/repo");
+    let repo = || RepoParams {
+        path: Some(relative.to_path_buf()),
+        ..RepoParams::from("some/repo")
+    };
 
     for result in [
+        client.resolve_repo(repo()).map(|_| ()),
+        client.add_tag(repo(), "work"),
         client.add_repo(relative).map(|_| ()),
         client.remove_repo(relative),
         client.mark_opened(relative),
-        client.add_root(relative),
+        client.add_root(relative).map(|_| ()),
         client.remove_root(relative, false),
         client
             .convert_repo(relative, ConvertTarget::Bare, true)
@@ -210,7 +216,7 @@ fn repos_resolve_finds_a_repo_and_explains_failures() {
     let mut client = service.client();
 
     assert_eq!(client.resolve_repo("mine").expect("alias"), key);
-    assert_eq!(client.resolve_repo(&key).expect("path"), key);
+    assert_eq!(client.resolve_repo(key.as_str()).expect("path"), key);
 
     let missing = refused_with(client.resolve_repo("absent"), error_code::NOT_FOUND);
     assert_eq!(missing.message, "repo not found: absent");

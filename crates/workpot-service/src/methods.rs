@@ -14,6 +14,7 @@ use crate::turns::{Scope, SyncRequest};
 use failure::Failure;
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 use workpot_core::services::launch;
 use workpot_core::{AppState, WorkpotError, resolve_repo_identifier};
 
@@ -144,7 +145,7 @@ fn convert_repo(shared: &Shared, params: &ConvertParams, wanted: Wanted<'_>) -> 
 }
 
 fn resolve_repo(shared: &Shared, params: &RepoParams) -> Outcome {
-    let path = resolve(&shared.state(), &params.repo)?;
+    let path = resolve(&shared.state(), &params.repo, params.path.as_deref())?;
     reply(&ResolvedRepo { path })
 }
 
@@ -154,7 +155,7 @@ fn clone_repo(shared: &Shared, params: &RepoParams) -> Outcome {
 
 fn prepare_open(shared: &Shared, params: &RepoParams) -> Outcome {
     let state = shared.state();
-    let path = resolve(&state, &params.repo)?;
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
     let target = launch::prepare_open(&state, &path)
         .map_err(|reason| ErrorBody::new(error_code::OPEN_FAILED, reason))?;
     reply(&target)
@@ -205,9 +206,9 @@ fn list_roots(shared: &Shared) -> Outcome {
 
 fn add_root(shared: &Shared, params: &PathParams, wanted: Wanted<'_>) -> Outcome {
     // Scans the new root, which is a sync.
-    shared
-        .turns
-        .alone(wanted, || done(shared.state().roots_add(&params.path)))
+    shared.turns.alone(wanted, || {
+        reply(&shared.state().roots_add(&params.path).or_fail()?)
+    })
 }
 
 fn remove_root(shared: &Shared, params: &RemoveRootParams) -> Outcome {
@@ -217,20 +218,20 @@ fn remove_root(shared: &Shared, params: &RemoveRootParams) -> Outcome {
 
 fn list_tags(shared: &Shared, params: &RepoParams) -> Outcome {
     let state = shared.state();
-    let path = resolve(&state, &params.repo)?;
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
     let tags = state.list_tags_for_repo(&path).or_fail()?;
     reply(&TagList { tags })
 }
 
 fn add_tag(shared: &Shared, params: &TagParams) -> Outcome {
     let state = shared.state();
-    let path = resolve(&state, &params.repo)?;
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
     done(state.add_tag(&path, &params.tag))
 }
 
 fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
     let state = shared.state();
-    let path = resolve(&state, &params.repo)?;
+    let path = resolve(&state, &params.repo, params.path.as_deref())?;
     done(state.remove_tag(&path, &params.tag))
 }
 
@@ -240,8 +241,8 @@ fn reset_database(shared: &Shared, wanted: Wanted<'_>) -> Outcome {
     })
 }
 
-fn resolve(state: &AppState, repo: &str) -> Result<String, ErrorBody> {
-    resolve_repo_identifier(state, repo).or_fail()
+fn resolve(state: &AppState, repo: &str, path: Option<&Path>) -> Result<String, ErrorBody> {
+    resolve_repo_identifier(state, repo, path).or_fail()
 }
 
 fn done(result: Result<(), WorkpotError>) -> Outcome {

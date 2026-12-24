@@ -9,6 +9,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 /// `sun_path` holds 108 bytes on Linux and 104 on macOS and the BSDs, including the final NUL.
 const MAX_PATH_BYTES: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
@@ -23,6 +24,49 @@ pub(crate) fn check_path(path: &Path) -> Result<(), SocketPathTooLong> {
         });
     }
     Ok(())
+}
+
+/// A service accepts at once, so this only guards against one that is suspended.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connect to `path`, waiting at most `timeout` while the queue of the listener is full.
+#[cfg(target_os = "linux")]
+pub(crate) fn connect(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    use rustix::io::Errno;
+    use rustix::net::sockopt::{Timeout, set_socket_timeout};
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
+
+    let address = SocketAddrUnix::new(path)?;
+    let socket = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    // Linux applies this limit to connecting as well.
+    set_socket_timeout(&socket, Timeout::Send, Some(whole_millis(timeout)))?;
+    loop {
+        match rustix::net::connect(&socket, &address) {
+            Ok(()) => return Ok(UnixStream::from(socket)),
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => return Err(ErrorKind::TimedOut.into()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// A limit that the kernel accepts: zero would mean no limit, and `rustix` rounds the last
+/// nanoseconds of a second up to a million microseconds, which is an error.
+#[cfg(target_os = "linux")]
+fn whole_millis(timeout: Duration) -> Duration {
+    Duration::new(timeout.as_secs(), timeout.subsec_millis() * 1_000_000)
+        .max(Duration::from_millis(1))
+}
+
+/// Connect to `path`. Never waits: a full queue refuses the connection on macOS and the BSDs.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn connect(path: &Path, _timeout: Duration) -> io::Result<UnixStream> {
+    UnixStream::connect(path)
 }
 
 /// The listening socket of the service. Removes its file when dropped.
@@ -105,8 +149,11 @@ fn remove_stale(path: &Path) -> Result<(), ServiceError> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(failed(e)),
     }
-    match UnixStream::connect(path) {
+    match connect(path, CONNECT_TIMEOUT) {
         Ok(_) => Err(ServiceError::SocketInUse(path.to_path_buf())),
+        Err(e) if e.kind() == ErrorKind::TimedOut => {
+            Err(ServiceError::SocketInUse(path.to_path_buf()))
+        }
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
             log::info!("removing the stale socket {}", path.display());
             fs::remove_file(path).map_err(failed)
@@ -142,6 +189,7 @@ fn bind_with_private_umask(path: &Path) -> io::Result<UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn short_tempdir() -> tempfile::TempDir {
         tempfile::Builder::new()
@@ -168,6 +216,45 @@ mod tests {
         let mode = fs::metadata(&path).expect("metadata").permissions().mode();
         assert_eq!(mode & 0o077, 0, "{mode:o}");
         assert_eq!(current_umask(), before, "umask is restored");
+    }
+
+    #[test]
+    fn full_queue_of_a_suspended_service_does_not_hold_up_a_client() {
+        const LIMIT: Duration = Duration::from_millis(50);
+        let directory = short_tempdir();
+        let path = directory.path().join("s.sock");
+        let never_accepts = UnixListener::bind(&path).expect("bind");
+        // The usual queue there is longer than the number of files a process may open.
+        #[cfg(target_os = "linux")]
+        rustix::net::listen(&never_accepts, 1).expect("listen");
+        let begun = Instant::now();
+
+        let mut waiting = Vec::new();
+        let refused = loop {
+            match connect(&path, LIMIT) {
+                Ok(stream) => waiting.push(stream),
+                Err(e) => break e.kind(),
+            }
+        };
+
+        let expected = if cfg!(target_os = "linux") {
+            ErrorKind::TimedOut
+        } else {
+            ErrorKind::ConnectionRefused
+        };
+        assert_eq!(refused, expected, "after {} clients", waiting.len());
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        drop(never_accepts);
+    }
+
+    #[test]
+    fn any_time_that_is_left_is_a_valid_limit() {
+        let directory = short_tempdir();
+        let path = directory.path().join("s.sock");
+        let _listener = UnixListener::bind(&path).expect("bind");
+        for left in [Duration::ZERO, Duration::from_nanos(4_999_999_999)] {
+            connect(&path, left).expect("connect");
+        }
     }
 
     #[test]

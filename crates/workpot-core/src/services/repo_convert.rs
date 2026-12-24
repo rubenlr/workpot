@@ -9,7 +9,9 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -645,6 +647,59 @@ fn cleanup_partial_bare(bare_git_path: &Path, worktree_path: &Path) {
     }
 }
 
+/// Run git; `failure` is the first part of the error when it fails, what git says the second.
+fn run_git(command: &mut Command, failure: &str) -> Result<()> {
+    // The original is renamed already, so go on without: a service can outlive the temporary
+    // directory of the command that started it.
+    let output = tempfile::tempfile()
+        .inspect_err(|e| log::warn!("cannot keep what git says: {e}"))
+        .ok();
+    run_git_into(output, command, failure)
+}
+
+/// `output` is a file and not a pipe: a process that a git hook leaves in the background would
+/// keep a pipe open, and reading would wait for that process.
+fn run_git_into(output: Option<File>, command: &mut Command, failure: &str) -> Result<()> {
+    if let Some(output) = &output {
+        command
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?);
+    }
+    let status = command.status()?;
+    if status.success() {
+        return Ok(());
+    }
+    let mut said = Vec::new();
+    if let Some(mut output) = output {
+        output.rewind()?;
+        output.read_to_end(&mut said)?;
+    }
+    let said = String::from_utf8_lossy(&said);
+    let detail = match said.trim() {
+        "" => status.to_string(),
+        said => said.to_string(),
+    };
+    Err(WorkpotError::ConversionFailed(format!(
+        "{failure}: {detail}"
+    )))
+}
+
+/// The user finds the repo under another name now and has to know which.
+fn with_place_of_original(error: WorkpotError, original: &Path) -> WorkpotError {
+    let reason = match error {
+        WorkpotError::ConversionFailed(reason) => reason,
+        other => other.to_string(),
+    };
+    log::warn!(
+        "convert_repo failed, leaving the original at {}: {reason}",
+        original.display()
+    );
+    WorkpotError::ConversionFailed(format!(
+        "{reason}\nthe original repo is now at {}",
+        original.display()
+    ))
+}
+
 fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, String)> {
     let bare_git_path = resolved_path_by_label(&prepared.resolved.paths, "bare_repo")?;
     let worktree_path = resolved_path_by_label(&prepared.resolved.paths, "worktree")?;
@@ -654,40 +709,38 @@ fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, 
         .clone()
         .ok_or_else(|| WorkpotError::ConversionFailed("missing branch for worktree".into()))?;
 
-    let status = git_cmd_clean()
-        .args([
-            "clone",
-            "--bare",
-            "-q",
-            path_to_utf8(&prepared.temp_path, "temp")?,
-            path_to_utf8(&bare_git_path, "bare")?,
-        ])
-        .current_dir(&prepared.parent_dir)
-        .status()
-        .map_err(WorkpotError::Io)?;
-    if !status.success() {
-        return Err(WorkpotError::ConversionFailed("bare clone failed".into()));
-    }
+    run_git(
+        git_cmd_clean()
+            .args([
+                "clone",
+                "--bare",
+                "-q",
+                path_to_utf8(&prepared.temp_path, "temp")?,
+                path_to_utf8(&bare_git_path, "bare")?,
+            ])
+            .current_dir(&prepared.parent_dir),
+        "bare clone failed",
+    )?;
 
-    let status = git_cmd_clean()
-        .args([
-            "worktree",
-            "add",
-            "-q",
-            path_to_utf8(&worktree_path, "worktree")?,
-            &branch,
-        ])
-        .current_dir(&bare_git_path)
-        .status()
-        .map_err(WorkpotError::Io)?;
-    if !status.success() {
+    if let Err(failure) = run_git(
+        git_cmd_clean()
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                path_to_utf8(&worktree_path, "worktree")?,
+                &branch,
+            ])
+            .current_dir(&bare_git_path),
+        "worktree add failed",
+    ) {
         if let Err(e) = std::fs::remove_dir_all(&bare_git_path) {
             log::warn!(
                 "failed to remove partial bare repo {} after worktree add failure: {e}",
                 bare_git_path.display()
             );
         }
-        return Err(WorkpotError::ConversionFailed("worktree add failed".into()));
+        return Err(failure);
     }
 
     if let Err(e) = git::apply_remotes(&bare_git_path, &prepared.source_remotes) {
@@ -710,21 +763,19 @@ fn clone_bare_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, 
 fn clone_local_layout(prepared: &PreparedConversion) -> Result<(PathBuf, String, String)> {
     let target_path = prepared.resolved.new_path.clone();
     let default_branch = git::detect_default_branch_for_path(&prepared.temp_path)?;
-    let status = git_cmd_clean()
-        .args([
-            "clone",
-            "-q",
-            "-b",
-            &default_branch,
-            path_to_utf8(&prepared.temp_path, "temp")?,
-            path_to_utf8(&target_path, "target")?,
-        ])
-        .current_dir(&prepared.parent_dir)
-        .status()
-        .map_err(WorkpotError::Io)?;
-    if !status.success() {
-        return Err(WorkpotError::ConversionFailed("clone failed".into()));
-    }
+    run_git(
+        git_cmd_clean()
+            .args([
+                "clone",
+                "-q",
+                "-b",
+                &default_branch,
+                path_to_utf8(&prepared.temp_path, "temp")?,
+                path_to_utf8(&target_path, "target")?,
+            ])
+            .current_dir(&prepared.parent_dir),
+        "clone failed",
+    )?;
 
     if let Err(e) = git::apply_remotes(&target_path, &prepared.source_remotes) {
         if let Err(cleanup) = std::fs::remove_dir_all(&target_path) {
@@ -799,12 +850,7 @@ fn finalize_conversion(
     pool.with_write(|conn| {
         record_conversion(conn, prepared, &new_path, new_name, new_git_common_dir)
     })
-    .inspect_err(|_| {
-        log::warn!(
-            "convert_repo catalog update failed, leaving temp at {}",
-            prepared.temp_path.display()
-        );
-    })?;
+    .map_err(|e| with_place_of_original(e, &prepared.temp_path))?;
 
     log::info!(
         "convert_repo: {} -> {}",
@@ -849,16 +895,8 @@ pub fn convert_repo(
                 ConvertTarget::Bare => clone_bare_layout(&prepared),
                 ConvertTarget::Local => clone_local_layout(&prepared),
             };
-            let (new_path, new_name, new_git_common_dir) = match clone_result {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!(
-                        "convert_repo clone/health failed, leaving temp at {}",
-                        prepared.temp_path.display()
-                    );
-                    return Err(e);
-                }
-            };
+            let (new_path, new_name, new_git_common_dir) =
+                clone_result.map_err(|e| with_place_of_original(e, &prepared.temp_path))?;
             finalize_conversion(
                 pool,
                 config,
@@ -986,6 +1024,45 @@ mod tests {
     #[test]
     fn sanitize_worktree_slash_to_dot() {
         assert_eq!(sanitize_worktree("feature/x"), "feature.x");
+    }
+
+    #[test]
+    fn git_ends_without_the_processes_that_its_hooks_leave_behind() {
+        let begun = std::time::Instant::now();
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 60 & echo $! >&2; exit 3"]);
+
+        let failed = run_git(&mut command, "clone failed").expect_err("exit code 3");
+
+        assert!(begun.elapsed() < std::time::Duration::from_secs(30));
+        let message = failed.to_string();
+        let (_, left_behind) = message.rsplit_once("clone failed: ").expect("a reason");
+        let killed = Command::new("kill").arg(left_behind).status();
+        assert!(killed.expect("kill").success(), "{message}");
+    }
+
+    #[test]
+    fn git_runs_also_without_a_file_for_its_output() {
+        let run = |script: &str| {
+            run_git_into(
+                None,
+                Command::new("sh").args(["-c", script]),
+                "clone failed",
+            )
+        };
+        run("exit 0").expect("success");
+        let failed = run("exit 3").expect_err("exit code 3").to_string();
+        assert!(failed.ends_with("clone failed: exit status: 3"), "{failed}");
+    }
+
+    #[test]
+    fn git_that_fails_without_a_word_is_told_by_its_exit_status() {
+        let failed = run_git(Command::new("sh").args(["-c", "exit 3"]), "clone failed");
+        let message = failed.expect_err("exit code 3").to_string();
+        assert!(
+            message.ends_with("clone failed: exit status: 3"),
+            "{message}"
+        );
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub mod method {
     pub const REPOS_CONVERT: &str = "repos.convert";
     /// [`RepoParams`](super::RepoParams); returns [`ResolvedRepo`](super::ResolvedRepo).
     pub const REPOS_RESOLVE: &str = "repos.resolve";
-    /// Clone an indexed remote repo. [`RepoParams`](super::RepoParams); returns
+    /// Clone an indexed remote repo. [`RepoParams`](super::RepoParams), without `path`; returns
     /// [`CloneOutcome`](workpot_core::services::remote_clone::CloneOutcome).
     pub const REPOS_CLONE: &str = "repos.clone";
     /// Resolve a repo, clone it when its source policy allows that, and say what to open.
@@ -89,7 +89,8 @@ pub mod method {
 
     /// Returns [`RootList`](super::RootList).
     pub const ROOTS_LIST: &str = "roots.list";
-    /// Add a watch root and scan it. [`PathParams`](super::PathParams).
+    /// Add a watch root and scan it. [`PathParams`](super::PathParams). Returns
+    /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
     pub const ROOTS_ADD: &str = "roots.add";
     /// [`RemoveRootParams`](super::RemoveRootParams).
     pub const ROOTS_REMOVE: &str = "roots.remove";

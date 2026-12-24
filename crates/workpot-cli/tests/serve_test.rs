@@ -1,200 +1,38 @@
 //! `workpot serve` as a real process: signals, crashes, a second instance and exit codes.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+mod common;
+
+use common::{HANG, Home, Service, output, wait_for};
+use rustix::fs::{Mode, OFlags};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::time::{Duration, Instant};
-use tempfile::TempDir;
-use workpot_service::protocol::{Hello, error_code};
-use workpot_service::{Client, ClientError, ServiceLock};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use workpot_service::protocol::error_code;
+use workpot_service::{Client, ClientError};
 
-/// Far more than anything here takes; reached only when something hangs.
-const HANG: Duration = Duration::from_secs(30);
-
-/// A home directory and a socket of their own. Under `/tmp`, because macOS temp paths are too
-/// long for a socket.
-struct Home {
-    directory: TempDir,
+/// Make the config a pipe, so that a service hangs in its start until somebody has written to it.
+fn hold_back_config(home: &Home) {
+    let config = home.config_file();
+    fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+    let status = Command::new("mkfifo").arg(config).status().expect("mkfifo");
+    assert!(status.success());
 }
 
-impl Home {
-    fn new() -> Self {
-        let directory = tempfile::Builder::new()
-            .prefix("wp")
-            .tempdir_in("/tmp")
-            .expect("tempdir");
-        Self { directory }
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.directory.path().join("w.sock")
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let home = self.directory.path();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_workpot"));
-        command
-            .args(args)
-            .env("HOME", home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_DATA_HOME", home.join(".local/share"))
-            .env("WORKPOT_SOCKET", self.socket())
-            .env_remove("RUST_LOG")
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn data_dir(&self) -> PathBuf {
-        let home = self.directory.path();
-        if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/workpot")
-        } else {
-            home.join(".local/share/workpot")
-        }
-    }
-
-    fn lock_is_held(&self) -> bool {
-        ServiceLock::is_held(&self.data_dir().join("workpot.lock")).expect("lock")
-    }
-
-    fn config_file(&self) -> PathBuf {
-        self.directory.path().join(".config/workpot/config.toml")
-    }
-
-    /// Make the config a pipe, so that a service hangs in its start until
-    /// [`Self::provide_config`].
-    fn hold_back_config(&self) {
-        let config = self.config_file();
-        fs::remove_file(&config).ok();
-        fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
-        let status = Command::new("mkfifo").arg(config).status().expect("mkfifo");
-        assert!(status.success());
-    }
-
-    /// Let the reader see an empty file. Does not hang when nobody reads any more.
-    fn provide_config(&self) {
-        let both_ends = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(self.config_file());
-        drop(both_ends.expect("open the pipe"));
-    }
-
-    fn output(&self, args: &[&str]) -> Output {
-        output(self.command(args))
-    }
-
-    fn spawn(&self, args: &[&str]) -> Service {
-        let child = self
-            .command(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start workpot");
-        Service { child }
-    }
-
-    fn start(&self) -> Service {
-        let mut service = self.spawn(&["serve"]);
-        let hello = self.wait_for_service(service.pid());
-        assert_eq!(hello.pid, service.pid());
-        assert!(service.is_running());
-        service
-    }
-
-    fn hello(&self) -> Result<Hello, ClientError> {
-        Client::connect(&self.socket())?.hello()
-    }
-
-    fn wait_for_service(&self, pid: u32) -> Hello {
-        let mut last = None;
-        wait_for("the service to answer", || {
-            last = self.hello().ok().filter(|hello| hello.pid == pid);
-            last.is_some()
-        });
-        last.expect("hello")
-    }
-}
-
-/// Killed when dropped, so that a failing test leaves no process behind.
-struct Service {
-    child: Child,
-}
-
-impl Service {
-    fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
-    fn is_running(&mut self) -> bool {
-        self.child.try_wait().expect("status").is_none()
-    }
-
-    fn signal(&self, name: &str) {
-        let status = Command::new("kill")
-            .args(["-s", name, &self.pid().to_string()])
-            .status()
-            .expect("kill");
-        assert!(status.success());
-    }
-
-    fn wait(&mut self) -> ExitStatus {
-        let mut status = None;
-        wait_for("the service to end", || {
-            status = self.child.try_wait().expect("status");
-            status.is_some()
-        });
-        status.expect("status")
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        // Both fail only when the process has ended already.
-        self.child.kill().ok();
-        self.child.wait().ok();
-    }
-}
-
-/// Like [`Command::output`], but a command that hangs is killed and fails the test. For
-/// commands that print less than a pipe holds.
-fn output(mut command: Command) -> Output {
-    let child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start workpot");
-    let mut service = Service { child };
-    let status = service.wait();
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let child = &mut service.child;
-    let pipes = (child.stdout.take(), child.stderr.take());
-    pipes
-        .0
-        .expect("stdout")
-        .read_to_end(&mut stdout)
-        .expect("stdout");
-    pipes
-        .1
-        .expect("stderr")
-        .read_to_end(&mut stderr)
-        .expect("stderr");
-    Output {
-        status,
-        stdout,
-        stderr,
-    }
-}
-
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + HANG;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// The other end of that pipe, once a service reads it. Dropping it lets the service see an empty
+/// config and go on.
+fn wait_for_reader_of_config(home: &Home) -> OwnedFd {
+    let mut writer = None;
+    wait_for("the service to read its config", || {
+        // Refused for as long as nobody reads.
+        let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        writer = rustix::fs::open(home.config_file(), flags, Mode::empty()).ok();
+        writer.is_some()
+    });
+    writer.expect("writer")
 }
 
 #[test]
@@ -378,21 +216,22 @@ fn autostart_replaces_a_service_that_is_stopping() {
 fn signal_and_stop_reach_a_service_that_is_still_starting() {
     for by_signal in [true, false] {
         let home = Home::new();
-        home.hold_back_config();
+        hold_back_config(&home);
         let mut service = home.spawn(&["serve"]);
-        wait_for("the service to take the lock", || home.lock_is_held());
-        // The signal handlers follow the lock at once, then reading the config hangs.
-        std::thread::sleep(Duration::from_millis(300));
+        // It takes the lock and handles signals before it reads the config.
+        let config = wait_for_reader_of_config(&home);
+        assert!(home.lock_is_held());
         let stop = if by_signal {
             service.signal("TERM");
             None
         } else {
-            Some(home.spawn(&["serve", "--stop"]))
+            Some(spawn_stop_that_waits(&home))
         };
+        // Time for a wrong exit to show. A slow machine cannot make this fail.
         std::thread::sleep(Duration::from_millis(300));
         assert!(service.is_running(), "ended while it was starting");
 
-        home.provide_config();
+        drop(config);
 
         assert!(service.wait().success(), "by signal: {by_signal}");
         assert!(stop.is_none_or(|mut stop| stop.wait().success()));
@@ -400,10 +239,29 @@ fn signal_and_stop_reach_a_service_that_is_still_starting() {
     }
 }
 
+/// `serve --stop` that has found out that the service does not listen yet.
+fn spawn_stop_that_waits(home: &Home) -> Service {
+    let child = home
+        .command(&["serve", "--stop"])
+        .env("RUST_LOG", "workpot_service=debug")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start workpot");
+    let mut stop = Service { child };
+    let stderr = BufReader::new(stop.child.stderr.take().expect("stderr"));
+    let waits = stderr
+        .lines()
+        .map(|line| line.expect("stderr"))
+        .any(|line| line.contains("waiting for a service that is starting"));
+    assert!(waits, "ended without waiting");
+    stop
+}
+
 #[test]
 fn names_in_requests_do_not_depend_on_where_the_service_was_started() {
     let home = Home::new();
-    let repo = home.directory.path().join("sample");
+    let repo = home.path().join("sample");
     let init = Command::new("git")
         .arg("init")
         .arg("-q")
@@ -412,7 +270,7 @@ fn names_in_requests_do_not_depend_on_where_the_service_was_started() {
     assert!(init.expect("git").success());
     let child = home
         .command(&["serve"])
-        .current_dir(home.directory.path())
+        .current_dir(home.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -434,7 +292,7 @@ fn names_in_requests_do_not_depend_on_where_the_service_was_started() {
 #[test]
 fn socket_path_that_is_too_long_is_explained() {
     let home = Home::new();
-    let too_long = home.directory.path().join("s".repeat(120));
+    let too_long = home.path().join("s".repeat(120));
 
     for args in [&["serve"][..], &["serve", "--stop"]] {
         let mut command = home.command(args);

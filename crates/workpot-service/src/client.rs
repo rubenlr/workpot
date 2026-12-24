@@ -5,7 +5,7 @@ use crate::peer;
 use crate::protocol::{
     Empty, ErrorBody, Hello, Outcome, PROTOCOL_VERSION, Request, Response, error_code, method,
 };
-use crate::socket::check_path;
+use crate::socket::{self, check_path};
 use crate::wire::{LineError, LineReader, write_all};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -37,7 +37,12 @@ pub enum ClientError {
     #[error("{0} belongs to another user; set WORKPOT_SOCKET to a path in a private directory")]
     Untrusted(PathBuf),
 
-    #[error("could not talk to the workpot service: {0}")]
+    #[error(
+        "not allowed to use the workpot service on {0}; if it was started with sudo, stop it with `sudo -E workpot serve --stop`"
+    )]
+    NotPermitted(PathBuf),
+
+    #[error("could not talk to the workpot service")]
     Io(#[from] io::Error),
 
     #[error("workpot service did not answer in time")]
@@ -65,11 +70,17 @@ pub struct Client {
 
 impl Client {
     pub fn connect(socket: &Path) -> Result<Self, ClientError> {
+        Self::connect_within(socket, socket::CONNECT_TIMEOUT)
+    }
+
+    fn connect_within(socket: &Path, timeout: Duration) -> Result<Self, ClientError> {
         check_path(socket)?;
-        let stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
+        let stream = socket::connect(socket, timeout).map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
                 ClientError::NotRunning(socket.to_path_buf())
             }
+            ErrorKind::PermissionDenied => ClientError::NotPermitted(socket.to_path_buf()),
+            ErrorKind::TimedOut => ClientError::TimedOut,
             _ => ClientError::Io(e),
         })?;
         match peer::is_trusted(&stream) {
@@ -84,12 +95,19 @@ impl Client {
     }
 
     pub fn hello(&mut self) -> Result<Hello, ClientError> {
-        self.call(
-            method::HELLO,
-            &Empty {},
-            PROTOCOL_VERSION,
-            Some(QUICK_REPLY),
-        )
+        self.hello_within(QUICK_REPLY)
+    }
+
+    /// Connect to a service that answers and speaks this protocol. `timeout` covers everything.
+    pub fn greet(socket: &Path, timeout: Duration) -> Result<(Self, Hello), ClientError> {
+        let deadline = Instant::now() + timeout;
+        let mut client = Self::connect_within(socket, timeout)?;
+        let hello = client.hello_within(deadline.saturating_duration_since(Instant::now()))?;
+        Ok((client, hello))
+    }
+
+    fn hello_within(&mut self, timeout: Duration) -> Result<Hello, ClientError> {
+        self.call(method::HELLO, &Empty {}, PROTOCOL_VERSION, Some(timeout))
     }
 
     /// Stop the service and wait until it has released its database.
@@ -211,7 +229,26 @@ impl From<LineError> for ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    /// Root may connect to any socket, so this fails when it runs the tests.
+    #[test]
+    fn a_socket_that_this_user_may_not_open_is_told_apart() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("s.sock");
+        let _listener = UnixListener::bind(&path).expect("bind");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let refused = Client::connect(&path);
+
+        assert!(
+            matches!(&refused, Err(ClientError::NotPermitted(socket)) if *socket == path),
+            "{refused:?}"
+        );
+    }
 
     /// A client and the other end of its connection.
     fn pair() -> (Client, UnixStream) {

@@ -909,6 +909,38 @@ worktree_template = "{project}/wtrees/{worktree}"
 }
 
 #[test]
+fn failed_conversion_tells_why_and_where_the_original_is() {
+    use workpot_core::WorkpotError;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = test_ctx_with_migration(
+        dir.path(),
+        r#"[migration]
+worktree_template = "occupied/{project}/{worktree}"
+"#,
+    );
+    fs::write(dir.path().join("occupied"), "a file").expect("file");
+    let path = local_repo_clean_synced(dir.path())
+        .canonicalize()
+        .expect("canonical path");
+    ctx.register_manual(&path).expect("register");
+
+    let err = ctx
+        .convert_repo(&path, ConvertTarget::Bare, false)
+        .expect_err("git cannot create the worktree");
+
+    let WorkpotError::ConversionFailed(message) = err else {
+        panic!("unexpected error: {err:?}");
+    };
+    let (reason, place) = message.split_once('\n').expect("two parts");
+    assert!(reason.starts_with("worktree add failed: "), "{message}");
+    assert!(message.contains("occupied"), "not from git: {message}");
+    let (_, original) = place.rsplit_once("is now at ").expect("a place");
+    assert!(Path::new(original).join(".git").exists(), "{message}");
+    assert_ne!(Path::new(original), path);
+}
+
+#[test]
 fn dry_run_rejects_existing_temp_path() {
     use workpot_core::WorkpotError;
 

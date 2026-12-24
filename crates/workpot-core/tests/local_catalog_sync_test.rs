@@ -484,6 +484,7 @@ fn persist_local_catalog_git_phase_updates_repo_git_columns() {
             behind: Some(2),
             error: None,
         },
+        fetch_error: None,
     }];
 
     local_catalog_sync::persist_local_catalog_git_phase(&conn, &config, &mut summary, git_results)

@@ -1,25 +1,32 @@
+mod arguments;
+mod autostart;
+mod client;
+mod errors;
 mod git_display;
 mod list_display;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol, RemoteProvider, RemoteSource};
 use workpot_core::infra::paths;
-use workpot_core::infra::store;
-use workpot_core::services::launch::launch_repo;
+use workpot_core::services::launch::start_editor;
+use workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary;
 use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::services::repo_fuzzy::fuzzy_match;
-use workpot_core::{
-    AppContext, RepoRecord, WorkpotError, annotate_config_comments, init_config_file,
-    resolve_repo_identifier,
-};
-use workpot_service::{StopOutcome, WhenLocked, serve, stop};
+use workpot_core::{RepoRecord, WorkpotError, annotate_config_comments, init_config_file};
+use workpot_service::{Client, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop};
 
+use arguments::{PathArg, repo_argument};
+use autostart::SERVICE_FAILED;
+use client::connect;
+use errors::{
+    LaunchFailed, explain, map_clone_error, map_convert_error, map_open_error, map_remote_error,
+    map_roots_error, map_tag_error,
+};
 use git_display::format_git_state;
 
 #[derive(Parser)]
@@ -346,18 +353,6 @@ enum RootsCommands {
     },
 }
 
-/// IDE launch failure (exit 2), distinct from repo-not-found (exit 1 via anyhow).
-#[derive(Debug)]
-struct LaunchFailed(String);
-
-impl fmt::Display for LaunchFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "launch failed: {}", self.0)
-    }
-}
-
-impl std::error::Error for LaunchFailed {}
-
 /// `workpot serve` has no other output, so what the service does shows by default.
 const LOG_FILTER: &str = "warn,workpot_service=info";
 
@@ -371,28 +366,17 @@ fn main() -> ExitCode {
     }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e)
-            if matches!(
-                e.downcast_ref::<WorkpotError>(),
-                Some(WorkpotError::LocalCatalogSyncCapExceeded { .. })
-            ) =>
-        {
-            eprintln!("{e:#}");
-            ExitCode::from(1)
-        }
-        Err(e) if e.downcast_ref::<LaunchFailed>().is_some() => {
-            eprintln!("{e:#}");
-            ExitCode::from(2)
-        }
         Err(e) => {
-            eprintln!("{e:#}");
-            ExitCode::FAILURE
+            // In one piece, because services share their log.
+            let message = format!("{e:#}\n");
+            eprint!("{message}");
+            if e.is::<LaunchFailed>() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
-}
-
-fn open_context() -> anyhow::Result<AppContext> {
-    AppContext::open().context("failed to open workpot")
 }
 
 fn unix_now_secs() -> i64 {
@@ -402,9 +386,9 @@ fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn print_ordered_repos(ctx: &AppContext, repos: Vec<RepoRecord>) -> anyhow::Result<()> {
-    let now_secs = unix_now_secs();
-    let ordered = list_display::flat_tray_ordered_with_icons(repos, &*ctx.config()?, now_secs);
+fn print_ordered_repos(client: &mut Client, repos: Vec<RepoRecord>) -> anyhow::Result<()> {
+    let config = client.config()?;
+    let ordered = list_display::flat_tray_ordered_with_icons(repos, &config, unix_now_secs());
     for (repo, icon) in &ordered {
         println!("{}", list_display::format_list_row(repo, icon));
     }
@@ -440,7 +424,7 @@ fn run_serve(args: &ServeArgs) -> anyhow::Result<()> {
     } else {
         WhenLocked::Wait
     };
-    serve(when_locked).context("workpot service failed")
+    serve(when_locked).context(SERVICE_FAILED)
 }
 
 /// Idempotent, like `workpot db reset`: a service that does not run is already stopped.
@@ -460,12 +444,17 @@ fn run_db(sub: DbCommands) -> anyhow::Result<()> {
 
 fn run_db_reset() -> anyhow::Result<()> {
     let db_path = paths::database_file().context("failed to resolve database path")?;
-    let report = store::reset_database(&db_path).with_context(|| {
-        format!(
-            "failed to delete database at {} — quit the Workpot tray app if the DB is locked",
-            db_path.display()
-        )
-    })?;
+    let report = reset_database()
+        .map_err(|e| match e {
+            ServiceError::Client(e) => explain(e),
+            other => other.into(),
+        })
+        .with_context(|| {
+            format!(
+                "failed to delete database at {} — quit the Workpot tray app if the DB is locked",
+                db_path.display()
+            )
+        })?;
     if report.deleted.is_empty() {
         println!("already absent: {}", report.database.display());
     } else {
@@ -517,10 +506,11 @@ fn run_settings_add_comments() -> anyhow::Result<()> {
 }
 
 fn run_paths() -> anyhow::Result<()> {
-    let ctx = open_context()?;
-    println!("config: {}", ctx.config_path().display());
-    println!("database: {}", ctx.database_path().display());
-    let roots = ctx.roots_list()?;
+    let mut client = connect()?;
+    let paths = client.paths()?;
+    let roots = client.list_roots()?;
+    println!("config: {}", paths.config.display());
+    println!("database: {}", paths.database.display());
     if roots.is_empty() {
         println!("watch_roots: (none)");
     } else {
@@ -558,17 +548,23 @@ fn print_remote_summary(summary: &workpot_core::services::remote_catalog_sync::R
     }
 }
 
+fn print_warnings(summary: &LocalCatalogSyncSummary) {
+    for warning in &summary.warnings {
+        eprintln!("warning: {warning}");
+    }
+}
+
 fn run_sync_cmd(scope: Option<SyncCommands>) -> anyhow::Result<()> {
-    let ctx = open_context()?;
+    let mut client = connect()?;
     let (label, summary) = match scope {
         None => {
-            let full = ctx.run_sync_full(true)?;
+            let full = client.sync_full()?;
             print_remote_summary(&full.remote);
             ("sync", full.local)
         }
-        Some(SyncCommands::Local) => ("sync local", ctx.run_local_catalog_sync()?),
+        Some(SyncCommands::Local) => ("sync local", client.sync_local()?),
         Some(SyncCommands::Remote) => {
-            let remote = ctx.run_remote_catalog_sync(true)?;
+            let remote = client.sync_remote()?;
             if remote.sources == 0 {
                 println!("sync remote: no remote sources configured (see `workpot remotes add`)");
             }
@@ -580,20 +576,20 @@ fn run_sync_cmd(scope: Option<SyncCommands>) -> anyhow::Result<()> {
         "{label}: +{} -{} skipped {} / git: {} refreshed, {} errors",
         summary.added, summary.removed, summary.skipped, summary.git_refreshed, summary.git_errors
     );
+    print_warnings(&summary);
     Ok(())
 }
 
 fn run_remotes(sub: RemotesCommands) -> anyhow::Result<()> {
-    let ctx = open_context()?;
     match sub {
-        RemotesCommands::Add(args) => run_remotes_add(&ctx, args),
-        RemotesCommands::List => run_remotes_list(&ctx),
-        RemotesCommands::Remove { name } => run_remotes_remove(&ctx, &name),
-        RemotesCommands::Set(args) => run_remotes_set(&ctx, args),
+        RemotesCommands::Add(args) => run_remotes_add(args),
+        RemotesCommands::List => run_remotes_list(),
+        RemotesCommands::Remove { name } => run_remotes_remove(&name),
+        RemotesCommands::Set(args) => run_remotes_set(args),
     }
 }
 
-fn run_remotes_add(ctx: &AppContext, args: RemoteAddArgs) -> anyhow::Result<()> {
+fn run_remotes_add(args: RemoteAddArgs) -> anyhow::Result<()> {
     let trimmed = args.path.trim().trim_matches('/').to_string();
     let name = args
         .name
@@ -609,17 +605,18 @@ fn run_remotes_add(ctx: &AppContext, args: RemoteAddArgs) -> anyhow::Result<()> 
         include_archived: !args.exclude_archived,
         protocol: args.protocol.map(Into::into),
     };
-    ctx.remotes_add(source).map_err(map_remote_error)?;
+    let mut client = connect()?;
+    client.add_remote(&source).map_err(map_remote_error)?;
     println!("added remote source {name}");
     if !args.no_sync {
-        let summary = ctx.run_remote_catalog_sync(true)?;
+        let summary = client.sync_remote()?;
         print_remote_summary(&summary);
     }
     Ok(())
 }
 
-fn run_remotes_list(ctx: &AppContext) -> anyhow::Result<()> {
-    let statuses = ctx.remote_source_statuses()?;
+fn run_remotes_list() -> anyhow::Result<()> {
+    let statuses = connect()?.list_remotes()?;
     if statuses.is_empty() {
         println!("no remote sources configured (see `workpot remotes add`)");
     }
@@ -665,8 +662,8 @@ fn format_last_sync_line(s: &RemoteSourceStatus, now: i64) -> String {
     }
 }
 
-fn run_remotes_remove(ctx: &AppContext, name: &str) -> anyhow::Result<()> {
-    ctx.remotes_remove(name).map_err(map_remote_error)?;
+fn run_remotes_remove(name: &str) -> anyhow::Result<()> {
+    connect()?.remove_remote(name).map_err(map_remote_error)?;
     println!("removed remote source {name}");
     Ok(())
 }
@@ -682,19 +679,20 @@ fn parse_protocol_override(raw: Option<&str>) -> anyhow::Result<Option<Option<Gi
     }
 }
 
-fn run_remotes_set(ctx: &AppContext, args: RemoteSetArgs) -> anyhow::Result<()> {
+fn run_remotes_set(args: RemoteSetArgs) -> anyhow::Result<()> {
     let protocol = parse_protocol_override(args.protocol.as_deref())?;
-    ctx.remotes_set(
-        &args.name,
-        RemotePatch {
-            clone_policy: args.policy.map(Into::into),
-            prune_removed: args.prune_removed,
-            include_archived: args.include_archived,
-            clone_root: args.clone_root,
-            protocol,
-        },
-    )
-    .map_err(map_remote_error)?;
+    connect()?
+        .set_remote(
+            &args.name,
+            RemotePatch {
+                clone_policy: args.policy.map(Into::into),
+                prune_removed: args.prune_removed,
+                include_archived: args.include_archived,
+                clone_root: args.clone_root,
+                protocol,
+            },
+        )
+        .map_err(map_remote_error)?;
     println!("updated remote source {}", args.name);
     Ok(())
 }
@@ -712,24 +710,10 @@ fn format_ago(secs: i64) -> String {
     }
 }
 
-fn map_remote_error(err: WorkpotError) -> anyhow::Error {
-    match err {
-        WorkpotError::Config(msg) | WorkpotError::InvalidInput(msg) => {
-            anyhow::anyhow!("error: {msg}")
-        }
-        WorkpotError::NotFound(what) => anyhow::anyhow!("error: not found: {what}"),
-        other => anyhow::Error::new(other),
-    }
-}
-
 fn run_clone(identifier: &str) -> anyhow::Result<()> {
-    let ctx = open_context()?;
-    let outcome = ctx.clone_remote(identifier).map_err(|e| match e {
-        WorkpotError::NotFound(_) => anyhow::anyhow!(
-            "remote repo not found: {identifier} (run `workpot sync remote` to refresh the index)"
-        ),
-        other => anyhow::Error::new(other),
-    })?;
+    let outcome = connect()?
+        .clone_repo(identifier)
+        .map_err(|e| map_clone_error(e, identifier))?;
     if outcome.already_cloned {
         println!("already cloned: {}", outcome.local_path.display());
     } else {
@@ -762,8 +746,8 @@ fn remote_as_repo_record(record: &RemoteRepoRecord) -> RepoRecord {
     }
 }
 
-fn print_remote_only(ctx: &AppContext, query: &str) -> anyhow::Result<()> {
-    for record in ctx.list_remote_only()? {
+fn print_remote_only(client: &mut Client, query: &str) -> anyhow::Result<()> {
+    for record in client.list_uncloned_repos()? {
         let stand_in = remote_as_repo_record(&record);
         if !query.is_empty() && !fuzzy_match(query, &stand_in) {
             continue;
@@ -778,46 +762,51 @@ fn print_remote_only(ctx: &AppContext, query: &str) -> anyhow::Result<()> {
 }
 
 fn run_list() -> anyhow::Result<()> {
-    let ctx = open_context()?;
-    let repos = ctx.list_repos().context("list failed")?;
-    print_ordered_repos(&ctx, repos)?;
-    print_remote_only(&ctx, "")
+    let mut client = connect()?;
+    let repos = client.list_repos().context("list failed")?;
+    print_ordered_repos(&mut client, repos)?;
+    print_remote_only(&mut client, "")
 }
 
 fn run_search(query: &str) -> anyhow::Result<()> {
-    let ctx = open_context()?;
-    let mut repos = ctx.list_repos().context("list failed")?;
+    let mut client = connect()?;
+    let mut repos = client.list_repos().context("list failed")?;
     // An empty (or whitespace-only) query keeps every repo; skipping the filter also avoids
     // an allocation on the common no-query path.
     let trimmed = query.trim();
     if !trimmed.is_empty() {
         repos.retain(|r| fuzzy_match(trimmed, r));
     }
-    print_ordered_repos(&ctx, repos)?;
-    print_remote_only(&ctx, trimmed)
+    print_ordered_repos(&mut client, repos)?;
+    print_remote_only(&mut client, trimmed)
 }
 
 fn run_repo(sub: RepoCommands) -> anyhow::Result<()> {
     match sub {
         RepoCommands::Add { path } => {
-            let ctx = open_context()?;
-            let record = ctx.register_manual(&path).context("repo add failed")?;
+            let path = PathArg::new(path)?;
+            let record = connect()?
+                .add_repo(path.absolute())
+                .map_err(|e| path.as_typed(e))
+                .context("repo add failed")?;
             println!("registered: {}", record.path.display());
         }
         RepoCommands::List => run_repo_list()?,
         RepoCommands::Remove { path } => {
-            let ctx = open_context()?;
-            ctx.remove_repo(&path).context("repo remove failed")?;
-            println!("removed: {}", path.display());
+            let path = PathArg::new(path)?;
+            connect()?
+                .remove_repo(path.absolute())
+                .map_err(|e| path.as_typed(e))
+                .context("repo remove failed")?;
+            println!("removed: {}", path.typed().display());
         }
-        RepoCommands::Convert { path, to, dry_run } => run_repo_convert(&path, to, dry_run)?,
+        RepoCommands::Convert { path, to, dry_run } => run_repo_convert(path, to, dry_run)?,
     }
     Ok(())
 }
 
 fn run_repo_list() -> anyhow::Result<()> {
-    let ctx = open_context()?;
-    let repos = ctx.list_repos().context("repo list failed")?;
+    let repos = connect()?.list_repos().context("repo list failed")?;
     for repo in repos {
         let display_name = repo.alias.as_deref().unwrap_or(&repo.name);
         println!(
@@ -830,15 +819,15 @@ fn run_repo_list() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_repo_convert(path: &Path, to: CliConvertTarget, dry_run: bool) -> anyhow::Result<()> {
-    let ctx = open_context()?;
+fn run_repo_convert(path: PathBuf, to: CliConvertTarget, dry_run: bool) -> anyhow::Result<()> {
+    let path = PathArg::new(path)?;
     let core_target = match to {
         CliConvertTarget::Bare => ConvertTarget::Bare,
         CliConvertTarget::Local => ConvertTarget::Local,
     };
-    match ctx
-        .convert_repo(path, core_target, dry_run)
-        .map_err(map_convert_error)?
+    match connect()?
+        .convert_repo(path.absolute(), core_target, dry_run)
+        .map_err(|e| map_convert_error(path.as_typed(e)))?
     {
         ConvertResult::Converted { from, to } => {
             println!("converted: {} -> {}", from.display(), to.display());
@@ -857,15 +846,16 @@ fn run_repo_convert(path: &Path, to: CliConvertTarget, dry_run: bool) -> anyhow:
 }
 
 fn run_excludes(sub: ExcludesCommands) -> anyhow::Result<()> {
-    let ctx = open_context()?;
+    let mut client = connect()?;
     match sub {
         ExcludesCommands::List => {
-            for glob in ctx.excludes_list()? {
+            for glob in client.list_excludes()? {
                 println!("{glob}");
             }
         }
         ExcludesCommands::Remove { glob } => {
-            ctx.excludes_remove(&glob)
+            client
+                .remove_exclude(&glob)
                 .context("excludes remove failed")?;
             println!("removed exclude: {glob}");
         }
@@ -874,40 +864,41 @@ fn run_excludes(sub: ExcludesCommands) -> anyhow::Result<()> {
 }
 
 fn run_roots(sub: RootsCommands) -> anyhow::Result<()> {
-    let ctx = open_context()?;
     match sub {
         RootsCommands::Add { path } => {
-            ctx.roots_add(&path).map_err(map_roots_error)?;
-            println!("watch root added: {}", path.display());
+            let path = PathArg::new(path)?;
+            let summary = connect()?
+                .add_root(path.absolute())
+                .map_err(|e| map_roots_error(path.as_typed(e)))?;
+            println!("watch root added: {}", path.typed().display());
+            print_warnings(&summary);
         }
         RootsCommands::List => {
-            for root in ctx.roots_list()? {
+            for root in connect()?.list_roots()? {
                 println!("{}", root.display());
             }
         }
         RootsCommands::Remove { path, skip_prune } => {
-            ctx.roots_remove(&path, skip_prune)
-                .map_err(map_roots_error)?;
-            println!("watch root removed: {}", path.display());
+            let path = PathArg::new(path)?;
+            connect()?
+                .remove_root(path.absolute(), skip_prune)
+                .map_err(|e| map_roots_error(path.as_typed(e)))?;
+            println!("watch root removed: {}", path.typed().display());
         }
     }
     Ok(())
 }
 
 fn run_tag(action: TagAction) -> anyhow::Result<()> {
-    let ctx = open_context()?;
     match action {
-        TagAction::Add { repo, tag } => {
-            let path_key = resolve_repo_identifier(&ctx, &repo)?;
-            ctx.add_tag(&path_key, &tag).map_err(map_tag_error)?;
-        }
-        TagAction::Remove { repo, tag } => {
-            let path_key = resolve_repo_identifier(&ctx, &repo)?;
-            ctx.remove_tag(&path_key, &tag).map_err(map_tag_error)?;
-        }
+        TagAction::Add { repo, tag } => connect()?
+            .add_tag(repo_argument(&repo), &tag)
+            .map_err(map_tag_error)?,
+        TagAction::Remove { repo, tag } => connect()?
+            .remove_tag(repo_argument(&repo), &tag)
+            .map_err(map_tag_error)?,
         TagAction::List { repo } => {
-            let path_key = resolve_repo_identifier(&ctx, &repo)?;
-            let tags = ctx.list_tags_for_repo(&path_key)?;
+            let tags = connect()?.list_tags(repo_argument(&repo))?;
             if tags.is_empty() {
                 println!("(no tags)");
             } else {
@@ -920,49 +911,18 @@ fn run_tag(action: TagAction) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The editor belongs to the user's terminal, so this process starts it and not the service.
 fn run_open(identifier: &str) -> anyhow::Result<()> {
-    let ctx = open_context()?;
+    let mut client = connect()?;
     // Ambiguous and not-found identifiers come back as errors.
-    let path_key = resolve_repo_identifier(&ctx, identifier)?;
+    let path_key = client.resolve_repo(repo_argument(identifier))?;
     // Print the full canonical path before launch.
     println!("opening: {path_key}");
-    launch_repo(&ctx, &path_key).map_err(LaunchFailed)?;
-    Ok(())
-}
-
-fn map_tag_error(err: WorkpotError) -> anyhow::Error {
-    match err {
-        WorkpotError::InvalidInput(ref msg) => {
-            let cli_msg = if msg.contains("must not contain '#'") {
-                "tag may not contain '#'"
-            } else if msg.contains("exceeds 64 characters") {
-                "tag too long (max 64 chars)"
-            } else if msg.contains("must not be empty") {
-                "tag cannot be empty"
-            } else {
-                return err.into();
-            };
-            anyhow::anyhow!(cli_msg)
-        }
-        other => other.into(),
-    }
-}
-
-fn map_convert_error(err: WorkpotError) -> anyhow::Error {
-    match err {
-        WorkpotError::ConversionPreflight(msg) => anyhow::anyhow!("preflight failed: {msg}"),
-        WorkpotError::ConversionFailed(msg) => anyhow::anyhow!("conversion failed: {msg}"),
-        other => other.into(),
-    }
-}
-
-fn map_roots_error(err: WorkpotError) -> anyhow::Error {
-    match err {
-        WorkpotError::LimitsExceeded(msg) | WorkpotError::WatchRootNotFound(msg) => {
-            anyhow::anyhow!(msg)
-        }
-        other => other.into(),
-    }
+    let target = client
+        .prepare_open(path_key.as_str())
+        .map_err(map_open_error)?;
+    start_editor(&target).map_err(LaunchFailed)?;
+    client.mark_opened(&target.path).map_err(map_open_error)
 }
 
 #[cfg(test)]

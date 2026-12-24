@@ -805,6 +805,7 @@ mod tests {
             skipped: 3,
             git_refreshed: 4,
             git_errors: 5,
+            warnings: Vec::new(),
         };
         let dto = SyncSummaryDto::from(summary);
         assert_eq!(dto.added, 1);
@@ -837,6 +838,7 @@ mod tests {
                 skipped: 3,
                 git_refreshed: 4,
                 git_errors: 5,
+                warnings: Vec::new(),
             },
             remote: RemoteSyncSummary {
                 indexed: 11,

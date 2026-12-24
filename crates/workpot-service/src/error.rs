@@ -22,6 +22,10 @@ pub enum ServiceError {
     #[error(transparent)]
     SocketPathTooLong(#[from] SocketPathTooLong),
 
+    /// The files that root creates there would keep the user out.
+    #[error("{0} belongs to another user; run workpot as that user, without sudo")]
+    RootForAnotherUser(PathBuf),
+
     #[error("{0} is in use by another process; set WORKPOT_SOCKET to another path")]
     SocketInUse(PathBuf),
 

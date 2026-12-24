@@ -18,6 +18,8 @@ pub struct GitRefreshSummary {
 pub struct GitRefreshResult {
     pub path: String,
     pub state: GitState,
+    /// Why the remotes could not be fetched. `state` is then the one of the last fetch.
+    pub fetch_error: Option<String>,
 }
 
 pub(crate) fn unix_now_secs() -> i64 {
@@ -111,9 +113,9 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
         .map(|path| {
             let path_key = path.display().to_string();
             let repo_started = std::time::Instant::now();
-            if let Err(e) = crate::services::fetch_repo::fetch_repo(&path, &fetch_cmd) {
-                log::warn!("git fetch before refresh {path_key}: {e}");
-            }
+            let fetch_error = crate::services::fetch_repo::fetch_repo(&path, &fetch_cmd)
+                .inspect_err(|e| log::warn!("git fetch before refresh {path_key}: {e}"))
+                .err();
             let state = refresh_git_state(&path).unwrap_or_else(|e| {
                 log::debug!("git refresh {path_key}: error {e}");
                 GitState {
@@ -131,6 +133,7 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
             GitRefreshResult {
                 path: path_key,
                 state,
+                fetch_error,
             }
         })
         .collect();

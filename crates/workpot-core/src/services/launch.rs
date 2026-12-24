@@ -66,9 +66,8 @@ pub fn prepare_open(ctx: &AppState, path: &str) -> Result<OpenTarget, String> {
     })
 }
 
-/// Launch an indexed repo via configured `launch_cmd` and record `last_opened_at` on success.
-pub fn launch_repo(ctx: &AppState, path: &str) -> Result<(), String> {
-    let target = prepare_open(ctx, path)?;
+/// Start the editor, with the environment and the working directory of this process.
+pub fn start_editor(target: &OpenTarget) -> Result<(), String> {
     let (program, args) = build_command(&target.launch_cmd, &target.folder)?;
     let program = resolve_launch_program(&program);
     let mut child = Command::new(&program)
@@ -80,6 +79,13 @@ pub fn launch_repo(ctx: &AppState, path: &str) -> Result<(), String> {
             log::warn!("waiting for the launched IDE process failed: {e}");
         }
     });
+    Ok(())
+}
+
+/// Launch an indexed repo via configured `launch_cmd` and record `last_opened_at` on success.
+pub fn launch_repo(ctx: &AppState, path: &str) -> Result<(), String> {
+    let target = prepare_open(ctx, path)?;
+    start_editor(&target)?;
     ctx.touch_last_opened_at(&target.path)
         .map_err(|e| e.to_string())?;
     Ok(())

@@ -338,6 +338,7 @@ Rules:
 
 ### S6: Turn the CLI into a client that starts the service
 
+status: done
 risk: high
 
 #### Deliverable

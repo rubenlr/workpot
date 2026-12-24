@@ -18,6 +18,8 @@ clap = { version = "4.6.1", features = ["derive"] }
 directories = { workspace = true }
 env_logger = "0.11.10"
 humantime = "2.3"
+log = "0.4"
+rustix = { version = "1.1", features = ["process"] }
 serde = { version = "1.0.228", features = ["derive"] }
 workpot-core = { path = "../workpot-core", version = "0.0.9" }
 workpot-service = { path = "../workpot-service", version = "0.0.9" }
@@ -25,4 +27,5 @@ workpot-service = { path = "../workpot-service", version = "0.0.9" }
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
+rustix = { version = "1.1", features = ["fs"] }
 tempfile = "3"

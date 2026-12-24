@@ -103,6 +103,7 @@ fn persist_git_refresh_hard_failure_increments_errors() {
             behind: None,
             error: Some("simulated hard failure".to_string()),
         },
+        fetch_error: None,
     }];
 
     let summary = ctx.persist_git_refresh_results(results).expect("persist");
