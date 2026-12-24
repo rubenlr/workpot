@@ -1,0 +1,158 @@
+use crate::error::{ServiceError, SocketPathTooLong, io_error};
+use crate::lock::create_private_dir;
+use rustix::fs::Mode;
+use rustix::process::umask;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+/// `sun_path` holds 108 bytes on Linux and 104 on macOS and the BSDs, including the final NUL.
+const MAX_PATH_BYTES: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
+pub(crate) fn check_path(path: &Path) -> Result<(), SocketPathTooLong> {
+    let length = path.as_os_str().as_bytes().len();
+    if length > MAX_PATH_BYTES {
+        return Err(SocketPathTooLong {
+            path: path.to_path_buf(),
+            length,
+            max: MAX_PATH_BYTES,
+        });
+    }
+    Ok(())
+}
+
+/// The listening socket of the service. Removes its file when dropped.
+pub(crate) struct ServiceSocket {
+    listener: UnixListener,
+    path: PathBuf,
+    file: FileId,
+}
+
+impl ServiceSocket {
+    /// Listen on `path` with access for the user only, replacing a socket that a crashed
+    /// service left behind.
+    ///
+    /// The caller must hold the service lock. The lock belongs to the database, though, and two
+    /// databases may be pointed at one `WORKPOT_SOCKET`, so a socket that answers is kept.
+    pub(crate) fn bind(path: &Path) -> Result<Self, ServiceError> {
+        check_path(path)?;
+        if let Some(directory) = path.parent() {
+            create_private_dir(directory)?;
+        }
+        remove_stale(path)?;
+        let listener = bind_private(path)
+            .map_err(io_error(format!("could not listen on {}", path.display())))?;
+        let file = FileId::of(path)
+            .map_err(io_error(format!("could not read back {}", path.display())))?;
+        Ok(Self {
+            listener,
+            path: path.to_path_buf(),
+            file,
+        })
+    }
+
+    pub(crate) fn listener(&self) -> &UnixListener {
+        &self.listener
+    }
+}
+
+impl Drop for ServiceSocket {
+    fn drop(&mut self) {
+        // Someone may have deleted the file and another service may have made a new one.
+        let still_ours = FileId::of(&self.path).is_ok_and(|file| file == self.file);
+        if !still_ours {
+            log::warn!(
+                "{} is no longer our socket; left alone",
+                self.path.display()
+            );
+            return;
+        }
+        if let Err(e) = fs::remove_file(&self.path) {
+            log::warn!("could not remove {}: {e}", self.path.display());
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct FileId {
+    device: u64,
+    inode: u64,
+}
+
+impl FileId {
+    fn of(path: &Path) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(path)?;
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+}
+
+fn remove_stale(path: &Path) -> Result<(), ServiceError> {
+    let failed = |e| io_error(format!("could not replace {}", path.display()))(e);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_socket() => {
+            return Err(ServiceError::NotASocket(path.to_path_buf()));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(e)),
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => Err(ServiceError::SocketInUse(path.to_path_buf())),
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+            log::info!("removing the stale socket {}", path.display());
+            fs::remove_file(path).map_err(failed)
+        }
+        Err(e) => Err(failed(e)),
+    }
+}
+
+/// Bind so that nobody else can connect at any moment.
+///
+/// `bind` creates the file with the process umask, so a `chmod` alone would leave a window in
+/// which others can connect. The umask is process-wide; `0077` instead of `0177` keeps
+/// directories usable that another thread happens to create meanwhile. What is left for the
+/// `chmod` is the owner's own execute bit.
+fn bind_private(path: &Path) -> io::Result<UnixListener> {
+    static UMASK: Mutex<()> = Mutex::new(());
+
+    let guard = UMASK.lock().unwrap_or_else(PoisonError::into_inner);
+    let previous = umask(Mode::RWXG | Mode::RWXO);
+    let bound = UnixListener::bind(path);
+    umask(previous);
+    drop(guard);
+
+    let listener = bound?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_limit_matches_the_operating_system() {
+        let directory = tempfile::Builder::new()
+            .prefix("wp")
+            .tempdir_in("/tmp")
+            .expect("tempdir");
+        let base = directory.path().as_os_str().len() + 1;
+        let longest = directory.path().join("s".repeat(MAX_PATH_BYTES - base));
+        let too_long = directory.path().join("s".repeat(MAX_PATH_BYTES - base + 1));
+
+        ServiceSocket::bind(&longest).expect("longest path");
+
+        assert!(UnixListener::bind(&too_long).is_err());
+        let error = check_path(&too_long).expect_err("too long").to_string();
+        assert!(error.contains("WORKPOT_SOCKET"), "{error}");
+        assert!(error.contains(&(MAX_PATH_BYTES + 1).to_string()), "{error}");
+    }
+}

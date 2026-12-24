@@ -62,7 +62,7 @@ test-gui:
 test:
     {{cargo}} fetch
     {{pnpm}} install --frozen-lockfile
-    {{cargo}} test -p workpot-core -p workpot-cli -p workpot-tray --all-targets -q
+    {{cargo}} test -p workpot-core -p workpot-service -p workpot-cli -p workpot-tray --all-targets -q
     {{pnpm}} run test:coverage -- --reporter=dot
     CI=true {{pnpm}} run tauri:build
 
@@ -79,7 +79,7 @@ coverage-tools:
     {{cargo}} install cargo-llvm-cov --locked -q
 
 coverage:
-    {{cargo}} llvm-cov test -q -p workpot-core -p workpot-cli --all-targets --lcov --output-path lcov-core-cli.info
+    {{cargo}} llvm-cov test -q -p workpot-core -p workpot-service -p workpot-cli --all-targets --lcov --output-path lcov-core-cli.info
     {{cargo}} llvm-cov test -q -p workpot-tray --all-targets --lcov --output-path lcov-tray.info
 
 # Pre-push: release build + fmt/clippy (CI `code-quality` on Ubuntu). Tests: `just test` (CI `test-macos` on macOS).

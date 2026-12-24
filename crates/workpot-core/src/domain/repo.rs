@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const SOURCE_MANUAL: &str = "manual";
@@ -5,7 +6,7 @@ pub const SOURCE_SCAN: &str = "scan";
 pub const BRANCH_UNBORN: &str = "unborn";
 
 /// Catalog checkout row. Maps to the `locations` SQLite table (formerly `repos`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoRecord {
     pub path: PathBuf,
     pub name: String,

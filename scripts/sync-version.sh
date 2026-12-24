@@ -11,6 +11,14 @@ if [[ "${1:-}" == "--check" ]]; then
   CHECK_ONLY=true
 fi
 
+CARGO_MANIFESTS=(
+  crates/workpot-core/Cargo.toml
+  crates/workpot-service/Cargo.toml
+  crates/workpot-cli/Cargo.toml
+  src-tauri/Cargo.toml
+)
+CRATES=(workpot-core workpot-service workpot-cli workpot-tray)
+
 VERSION="$(bash scripts/read-workspace-version.sh)"
 if [[ -z "$VERSION" ]]; then
   echo "version file is empty" >&2
@@ -37,24 +45,16 @@ read_tauri_version() {
   node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.stdout.write(j.version||'')" "$1"
 }
 
-verify_cargo_lock_versions() {
-  local crate="$1"
-  local expected="$2"
-  local actual
-  actual="$(cargo metadata --format-version 1 --no-deps 2>/dev/null | CRATE="$crate" node -e "
-    const input = require('fs').readFileSync(0, 'utf8');
-    const data = JSON.parse(input);
-    const pkg = data.packages.find(p => p.name === process.env.CRATE);
-    if (!pkg) process.exit(2);
-    process.stdout.write(pkg.version);
-  ")" || {
-    echo "could not read cargo metadata for $crate" >&2
-    exit 1
-  }
-  if [[ "$actual" != "$expected" ]]; then
-    echo "Cargo.lock $crate version is $actual, expected $expected" >&2
-    return 1
-  fi
+# Prints "<crate> <version>" for each dependency on another workspace crate.
+read_workspace_dep_versions() {
+  sed -nE 's|^(workpot-[a-z]+) = \{ path = "[^"]*", version = "([^"]*)".*|\1 \2|p' "$1"
+}
+
+read_cargo_lock_version() {
+  awk -v name="$1" '
+    $0 == "name = \"" name "\"" { found = 1; next }
+    found && $1 == "version" { gsub(/"/, "", $3); print $3; exit }
+  ' Cargo.lock
 }
 
 verify_all() {
@@ -65,13 +65,19 @@ verify_all() {
     failed=1
   fi
 
-  for file in crates/workpot-cli/Cargo.toml crates/workpot-core/Cargo.toml src-tauri/Cargo.toml; do
-    local actual
+  for file in "${CARGO_MANIFESTS[@]}"; do
+    local actual dep
     actual="$(read_cargo_package_version "$file")"
     if [[ "$actual" != "$VERSION" ]]; then
       echo "$file package.version is $actual, expected $VERSION" >&2
       failed=1
     fi
+    while read -r dep actual; do
+      if [[ "$actual" != "$VERSION" ]]; then
+        echo "$file requires $dep $actual, expected $VERSION" >&2
+        failed=1
+      fi
+    done < <(read_workspace_dep_versions "$file")
   done
 
   for file in package.json src-tauri/tauri.conf.json; do
@@ -83,8 +89,11 @@ verify_all() {
     fi
   done
 
-  for crate in workpot-cli workpot-core workpot-tray; do
-    if ! verify_cargo_lock_versions "$crate" "$VERSION"; then
+  for crate in "${CRATES[@]}"; do
+    local actual
+    actual="$(read_cargo_lock_version "$crate")"
+    if [[ "$actual" != "$VERSION" ]]; then
+      echo "Cargo.lock $crate version is $actual, expected $VERSION" >&2
       failed=1
     fi
   done
@@ -103,20 +112,17 @@ update_cargo_package_version() {
   mv "$file.tmp" "$file"
 }
 
-update_workpot_core_path_dep() {
+update_workspace_dep_versions() {
   local file="$1"
-  local path_pattern="$2"
-  sed -E "s|(workpot-core = \\{ path = \"${path_pattern}\", version = )\"[^\"]*\"|\\1\"${VERSION}\"|g" "$file" >"$file.tmp"
+  sed -E "s|^(workpot-[a-z]+ = \\{ path = \"[^\"]*\", version = )\"[^\"]*\"|\\1\"${VERSION}\"|" "$file" >"$file.tmp"
   mv "$file.tmp" "$file"
 }
 
 sync_manifests() {
-  update_cargo_package_version crates/workpot-cli/Cargo.toml
-  update_cargo_package_version crates/workpot-core/Cargo.toml
-  update_cargo_package_version src-tauri/Cargo.toml
-
-  update_workpot_core_path_dep crates/workpot-cli/Cargo.toml '../workpot-core'
-  update_workpot_core_path_dep src-tauri/Cargo.toml '../crates/workpot-core'
+  for file in "${CARGO_MANIFESTS[@]}"; do
+    update_cargo_package_version "$file"
+    update_workspace_dep_versions "$file"
+  done
 
   node -e "
     const fs = require('fs');
@@ -128,7 +134,8 @@ sync_manifests() {
     }
   " "$VERSION"
 
-  cargo generate-lockfile
+  # Only the workspace's own versions; `cargo generate-lockfile` would upgrade every crate.
+  cargo update --workspace
 }
 
 if $CHECK_ONLY; then

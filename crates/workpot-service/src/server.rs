@@ -1,0 +1,213 @@
+use crate::connection::{Connection, Connections};
+use crate::error::{ServiceError, io_error};
+use crate::lock::ServiceLock;
+use crate::shutdown::Shutdown;
+use crate::socket::ServiceSocket;
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
+use std::io::ErrorKind;
+use std::net::Shutdown as Direction;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use workpot_core::AppState;
+
+/// Pause after a failed `accept`, so that running out of file descriptors is not a busy loop.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// How long connections get to notice that they were cut off, after the shutdown grace.
+const CUT_OFF_WAIT: Duration = Duration::from_secs(1);
+
+/// Bounds on what one client can hold on to.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Time to deliver one complete request line, counted from the previous response. A client
+    /// that sends nothing, or half a line, is disconnected after this.
+    pub request_timeout: Duration,
+    /// Time without progress while a client does not read its response.
+    pub write_stall_timeout: Duration,
+    /// Time for running requests to finish when the service stops.
+    pub shutdown_grace: Duration,
+    /// Each connection costs a thread and a file descriptor; launchd allows 256 descriptors.
+    pub max_connections: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            request_timeout: Duration::from_secs(30),
+            write_stall_timeout: Duration::from_secs(30),
+            shutdown_grace: Duration::from_secs(5),
+            max_connections: 64,
+        }
+    }
+}
+
+/// What every connection thread shares.
+///
+/// The last three fields are dropped in this order once the last thread is gone: close the
+/// database, let another service take over, then tell whoever asked for the shutdown.
+pub(crate) struct Shared {
+    pub(crate) limits: Limits,
+    pub(crate) started_at: i64,
+    pub(crate) shutdown: Arc<Shutdown>,
+    pub(crate) connections: Connections,
+    stopping: AtomicBool,
+    pub(crate) state: AppState,
+    _lock: ServiceLock,
+    shutdown_requesters: Mutex<Vec<Arc<UnixStream>>>,
+}
+
+impl Shared {
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Keep `requester` connected until the service has stopped, so that it can wait for that.
+    pub(crate) fn stop_for(&self, requester: Arc<UnixStream>) {
+        self.shutdown_requesters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(requester);
+        self.shutdown.trigger();
+    }
+}
+
+/// A service that listens on its socket. One thread accepts; each connection has its own.
+pub struct Server {
+    socket: ServiceSocket,
+    shared: Shared,
+}
+
+impl Server {
+    /// Listen on `socket_path`. Clients can connect from here on; [`Self::run`] answers them.
+    pub fn bind(
+        socket_path: &Path,
+        state: AppState,
+        lock: ServiceLock,
+        shutdown: Arc<Shutdown>,
+    ) -> Result<Self, ServiceError> {
+        Ok(Self {
+            socket: ServiceSocket::bind(socket_path)?,
+            shared: Shared {
+                limits: Limits::default(),
+                started_at: unix_now(),
+                shutdown,
+                connections: Connections::default(),
+                stopping: AtomicBool::new(false),
+                state,
+                _lock: lock,
+                shutdown_requesters: Mutex::default(),
+            },
+        })
+    }
+
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.shared.limits = limits;
+        self
+    }
+
+    /// Serve until the [`Shutdown`] is triggered. The socket and the lock are gone on return,
+    /// unless a request outlived the grace period; that one ends with the process.
+    pub fn run(self) -> Result<(), ServiceError> {
+        let Self { socket, shared } = self;
+        let shared = Arc::new(shared);
+        let mut workers = Vec::new();
+
+        let result = accept_until_shutdown(&shared, &socket, &mut workers);
+
+        log::info!("stopping");
+        // First, so that new clients see that no service runs instead of waiting for this one.
+        drop(socket);
+        drain(&shared, workers);
+        result
+    }
+}
+
+fn accept_until_shutdown(
+    shared: &Arc<Shared>,
+    socket: &ServiceSocket,
+    workers: &mut Vec<JoinHandle<()>>,
+) -> Result<(), ServiceError> {
+    let listener = socket.listener();
+    loop {
+        let mut fds = [
+            shared.shutdown.poll_fd(),
+            PollFd::new(listener, PollFlags::IN),
+        ];
+        match poll(&mut fds, None) {
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(e) => return Err(io_error("could not wait for clients")(e.into())),
+        }
+        if !fds[0].revents().is_empty() {
+            return Ok(());
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                workers.retain(|worker| !worker.is_finished());
+                workers.extend(start_worker(shared, stream));
+            }
+            Err(e) if is_transient(e.kind()) => {}
+            Err(e) => {
+                log::error!("could not accept a connection: {e}");
+                thread::sleep(ACCEPT_RETRY);
+            }
+        }
+    }
+}
+
+/// The client gave up between `poll` and `accept`, or a signal arrived.
+fn is_transient(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::WouldBlock | ErrorKind::ConnectionAborted | ErrorKind::Interrupted
+    )
+}
+
+fn start_worker(shared: &Arc<Shared>, stream: UnixStream) -> Option<JoinHandle<()>> {
+    // macOS copies the listener's non-blocking flag to the new socket, Linux does not.
+    if let Err(e) = stream.set_nonblocking(true) {
+        log::warn!("could not set up a connection: {e}");
+        return None;
+    }
+    let connection = Connection::open(shared, stream)?;
+    thread::Builder::new()
+        .name("workpot-connection".to_string())
+        .spawn(move || connection.serve())
+        .inspect_err(|e| log::error!("could not start a connection thread: {e}"))
+        .ok()
+}
+
+/// Let running requests finish, disconnect everyone else and wait for the threads.
+fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>) {
+    shared.stopping.store(true, Ordering::SeqCst);
+    let connections = &shared.connections;
+
+    connections.shut_down_all(Direction::Read);
+    if !connections.wait_until_closed(shared.limits.shutdown_grace) {
+        log::warn!("disconnecting clients that did not finish in time");
+        // Not `Both`: macOS refuses that on a socket whose read side is shut down already.
+        connections.shut_down_all(Direction::Write);
+        if !connections.wait_until_closed(CUT_OFF_WAIT) {
+            log::warn!("abandoning requests that are still running");
+            return;
+        }
+    }
+    for worker in workers {
+        if worker.join().is_err() {
+            log::error!("a connection thread panicked");
+        }
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .unwrap_or_default()
+}

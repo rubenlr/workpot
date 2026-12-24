@@ -20,6 +20,7 @@ env_logger = "0.11.10"
 humantime = "2.3"
 serde = { version = "1.0.228", features = ["derive"] }
 workpot-core = { path = "../workpot-core", version = "0.0.9" }
+workpot-service = { path = "../workpot-service", version = "0.0.9" }
 
 [dev-dependencies]
 assert_cmd = "2"

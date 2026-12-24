@@ -18,6 +18,7 @@ use workpot_core::services::repo_fuzzy::fuzzy_match;
 use workpot_core::{
     AppContext, RepoRecord, WorkpotError, annotate_config_comments, init_config_file,
 };
+use workpot_service::{Client, ClientError, WhenLocked, serve};
 
 use git_display::format_git_state;
 
@@ -99,6 +100,21 @@ enum Commands {
     /// Delete or inspect local SQLite database files.
     #[command(subcommand)]
     Db(DbCommands),
+    /// Run the Workpot service in the foreground (one per catalog).
+    ///
+    /// Listens on `workpot.sock` beside the database, or on `$WORKPOT_SOCKET`. When another
+    /// service runs already, waits and takes over once that one ends.
+    Serve(ServeArgs),
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// Exit successfully instead of waiting when another service runs already.
+    #[arg(long, conflicts_with = "stop")]
+    autostart: bool,
+    /// Stop the running service and wait until it has ended.
+    #[arg(long)]
+    stop: bool,
 }
 
 #[derive(Subcommand)]
@@ -342,10 +358,13 @@ impl fmt::Display for LaunchFailed {
 
 impl std::error::Error for LaunchFailed {}
 
+/// `workpot serve` has no other output, so what the service does shows by default.
+const LOG_FILTER: &str = "warn,workpot_service=info";
+
 fn main() -> ExitCode {
     // Fails only when a logger is already installed; the logger itself is not usable to say so.
     if let Err(e) =
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG_FILTER))
             .try_init()
     {
         eprintln!("warning: logger not initialised: {e}");
@@ -408,7 +427,35 @@ fn run() -> anyhow::Result<()> {
         Commands::Open { repo } => run_open(&repo),
         Commands::Settings { args } => run_settings(args),
         Commands::Db(sub) => run_db(sub),
+        Commands::Serve(args) => run_serve(&args),
     }
+}
+
+fn run_serve(args: &ServeArgs) -> anyhow::Result<()> {
+    if args.stop {
+        return stop_service();
+    }
+    let when_locked = if args.autostart {
+        WhenLocked::Return
+    } else {
+        WhenLocked::Wait
+    };
+    serve(when_locked).context("workpot service failed")
+}
+
+/// Idempotent, like `workpot db reset`: a service that does not run is already stopped.
+fn stop_service() -> anyhow::Result<()> {
+    let socket = paths::service_socket_file().context("failed to resolve socket path")?;
+    match Client::connect(&socket) {
+        Ok(client) => client.shut_down().context("failed to stop the service")?,
+        Err(ClientError::NotRunning(_)) => {
+            println!("service is not running");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    }
+    println!("service stopped");
+    Ok(())
 }
 
 fn run_db(sub: DbCommands) -> anyhow::Result<()> {
