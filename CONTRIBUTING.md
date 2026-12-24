@@ -23,7 +23,15 @@ v1 is **macOS-only** for the menu-bar tray (`workpot-tray`, `src-tauri`). The CL
 | `just fmt-check`              | Yes                                                          | Yes (Ubuntu `code-quality` job)                                    |
 | `just pre` / `just precommit` | Yes                                                          | No (`build` needs macOS tray)                                      |
 
-CI splits this: Ubuntu runs `code-quality` (fmt, clippy on core+cli); macOS runs `test-macos` (full suite + bundle smoke).
+CI splits this: Ubuntu runs `code-quality` (fmt, clippy on core+cli) and `test-linux` (core+cli tests); macOS runs `test-macos` (full suite + bundle smoke).
+
+`workpot-core` and `workpot-cli` tests must pass on both systems. To run what `test-linux` runs:
+
+```bash
+cargo test -p workpot-core -p workpot-cli --all-targets
+```
+
+Use `#[cfg(target_os = "macos")]` on a test only when the behaviour itself is macOS-only, and say why in a comment.
 
 ## Required gates before every PR
 
