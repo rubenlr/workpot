@@ -7,6 +7,7 @@
 
 mod client;
 mod connection;
+mod connections;
 mod error;
 mod events;
 mod lock;

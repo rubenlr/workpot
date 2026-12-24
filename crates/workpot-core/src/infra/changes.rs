@@ -6,6 +6,7 @@
 
 use crate::domain::{Change, RepoChange};
 use crate::error::Result;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,16 +34,17 @@ fn code(change: RepoChange) -> &'static str {
     }
 }
 
-fn from_code(text: &str) -> Option<RepoChange> {
-    [
-        RepoChange::Added,
-        RepoChange::Removed,
-        RepoChange::Record,
-        RepoChange::Branches,
-        RepoChange::Worktrees,
-    ]
-    .into_iter()
-    .find(|change| code(*change) == text)
+impl FromSql for RepoChange {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "added" => Ok(Self::Added),
+            "removed" => Ok(Self::Removed),
+            "record" => Ok(Self::Record),
+            "branches" => Ok(Self::Branches),
+            "worktrees" => Ok(Self::Worktrees),
+            _ => Err(FromSqlError::InvalidType),
+        }
+    }
 }
 
 /// Start to notice changes on the write connection, whose schema must be up to date.
@@ -57,8 +59,15 @@ pub(super) fn watch(conn: &Connection) -> Result<()> {
            PRIMARY KEY (path, change)
          )",
     )?;
+    watch_repos(conn)?;
+    for (table, path_column, change) in DETAIL_TABLES {
+        watch_details(conn, table, path_column, *change)?;
+    }
+    Ok(())
+}
 
-    // `excluded` hides a repo, which looks like removing it.
+/// `excluded` hides a repo, which looks like removing it.
+fn watch_repos(conn: &Connection) -> Result<()> {
     let record_differs = differs(conn, "locations", UNTOLD_COLUMNS)?;
     let added = note("NEW.path", RepoChange::Added);
     let removed = note("OLD.path", RepoChange::Removed);
@@ -76,17 +85,24 @@ pub(super) fn watch(conn: &Connection) -> Result<()> {
            WHEN {record_differs} BEGIN {record} END;"
     ))?;
 
-    for (table, path_column, change) in DETAIL_TABLES {
-        let differs = differs(conn, table, &[])?;
-        let old = note(&format!("OLD.{path_column}"), *change);
-        let new = note(&format!("NEW.{path_column}"), *change);
-        conn.execute_batch(&format!(
-            "CREATE TEMP TRIGGER {table}_insert AFTER INSERT ON main.{table} BEGIN {new} END;
-             CREATE TEMP TRIGGER {table}_delete AFTER DELETE ON main.{table} BEGIN {old} END;
-             CREATE TEMP TRIGGER {table}_update AFTER UPDATE ON main.{table}
-               WHEN {differs} BEGIN {old} {new} END;"
-        ))?;
-    }
+    Ok(())
+}
+
+fn watch_details(
+    conn: &Connection,
+    table: &str,
+    path_column: &str,
+    change: RepoChange,
+) -> Result<()> {
+    let differs = differs(conn, table, &[])?;
+    let old = note(&format!("OLD.{path_column}"), change);
+    let new = note(&format!("NEW.{path_column}"), change);
+    conn.execute_batch(&format!(
+        "CREATE TEMP TRIGGER {table}_insert AFTER INSERT ON main.{table} BEGIN {new} END;
+         CREATE TEMP TRIGGER {table}_delete AFTER DELETE ON main.{table} BEGIN {old} END;
+         CREATE TEMP TRIGGER {table}_update AFTER UPDATE ON main.{table}
+           WHEN {differs} BEGIN {old} {new} END;"
+    ))?;
     Ok(())
 }
 
@@ -132,6 +148,14 @@ struct RepoChanges {
 }
 
 fn read_and_clear(conn: &Connection) -> Result<Vec<Change>> {
+    let repos = read(conn)?;
+    if !repos.is_empty() {
+        conn.execute("DELETE FROM temp.catalog_changes", [])?;
+    }
+    Ok(repos.into_iter().flat_map(RepoChanges::sum_up).collect())
+}
+
+fn read(conn: &Connection) -> Result<Vec<RepoChanges>> {
     let mut statement = conn.prepare_cached(
         "SELECT path, change, EXISTS (
            SELECT 1 FROM main.locations AS repo
@@ -144,9 +168,7 @@ fn read_and_clear(conn: &Connection) -> Result<Vec<Change>> {
     let mut index_by_path: HashMap<String, usize> = HashMap::new();
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        let Some(change) = from_code(&row.get::<_, String>(1)?) else {
-            continue;
-        };
+        let change = row.get(1)?;
         let is_listed = row.get(2)?;
         let index = *index_by_path.entry(path.clone()).or_insert_with(|| {
             repos.push(RepoChanges {
@@ -158,10 +180,7 @@ fn read_and_clear(conn: &Connection) -> Result<Vec<Change>> {
         });
         repos[index].noted.push(change);
     }
-    if !repos.is_empty() {
-        conn.execute("DELETE FROM temp.catalog_changes", [])?;
-    }
-    Ok(repos.into_iter().flat_map(RepoChanges::sum_up).collect())
+    Ok(repos)
 }
 
 impl RepoChanges {

@@ -1,4 +1,5 @@
-use crate::connection::{Connection, Connections};
+use crate::connection::Connection;
+use crate::connections::Connections;
 use crate::error::{ServiceError, io_error};
 use crate::events::Events;
 use crate::lock::ServiceLock;
