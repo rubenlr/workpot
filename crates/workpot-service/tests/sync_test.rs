@@ -389,6 +389,13 @@ fn others_work_on_while_a_reset_waits_for_a_clone() {
         Ok(repo_names(client))
     });
     assert_eq!(names.finish(), ["sample"]);
+    // Held back for moments only: one after the other would take over 5 seconds otherwise.
+    let start = Instant::now();
+    for _ in 0..20 {
+        scene.client().list_repos().expect("list");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(start.elapsed() < Duration::from_secs(3), "held back");
     clone.call.assert_waits();
 
     clone.fail();

@@ -97,6 +97,7 @@ impl Shared {
     ) -> Result<RwLockWriteGuard<'_, AppState>, ErrorBody> {
         // Not `write`: that holds back others until the last request ends, and a clone can take
         // minutes. Without ever holding them back, a stream of short requests would win forever.
+        // Requests longer than `STATE_HOLD` that keep overlapping still would.
         loop {
             let gate = self.close_state_gate();
             let hold_until = Instant::now() + STATE_HOLD;
