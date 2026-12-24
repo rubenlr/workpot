@@ -110,13 +110,29 @@ fn last_local_sync_is_the_last_one_that_has_ended() {
 fn local_sync_has_ended_once_the_git_state_is_stored() {
     let directory = tempfile::tempdir().expect("tempdir");
     let state = open(&directory);
+    // Of a service that was killed during a sync.
+    seed(
+        &state,
+        "INSERT INTO local_catalog_sync_runs (started_at, status) VALUES (10, 'ok');",
+    );
 
     state.run_local_catalog_sync().expect("sync");
 
     let last = state.catalog_status().expect("status").last_local_sync;
     let last = last.expect("a run");
     assert_eq!((last.status, last.error), (SyncResult::Ok, None));
-    assert!(last.finished_at >= last.started_at);
+    assert!(last.started_at > 10 && last.finished_at >= last.started_at);
+    let left_open: i64 = state
+        .db()
+        .with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM local_catalog_sync_runs WHERE finished_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("runs");
+    assert_eq!(left_open, 1, "nobody knows when the interrupted one ended");
 }
 
 #[test]

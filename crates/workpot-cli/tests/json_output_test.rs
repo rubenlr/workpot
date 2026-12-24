@@ -20,6 +20,11 @@ const NOT_LONG: Duration = Duration::from_secs(8);
 const HELLO: &str =
     r#"{"id":1,"result":{"service_version":"0.0.1","protocol":1,"pid":7,"started_at":1}}"#;
 
+const BUSY: &str = r#"{"id":null,"error":{"code":"too_many_connections","message":"busy"}}"#;
+
+const UNKNOWN_METHOD: &str =
+    r#"{"id":2,"error":{"code":"unknown_method","message":"no method \"service.status\""}}"#;
+
 fn documentation() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/json-output.md");
     fs::read_to_string(path).expect("docs/json-output.md")
@@ -486,9 +491,6 @@ fn status_waits_for_a_service_that_is_just_starting() {
     drop(lock);
 }
 
-const UNKNOWN_METHOD: &str =
-    r#"{"id":2,"error":{"code":"unknown_method","message":"no method \"service.status\""}}"#;
-
 #[test]
 fn older_service_without_the_method_is_running_but_outdated() {
     let home = Home::new();
@@ -530,6 +532,71 @@ fn service_that_cannot_read_its_catalog_is_running_with_a_problem() {
     service.join().expect("service");
     let message = report["problems"][0]["message"].as_str().expect("message");
     assert!(message.contains("disk full"), "{message}");
+}
+
+#[test]
+fn service_without_a_proper_answer_is_unresponsive() {
+    for answers in [vec!["not json"], vec![HELLO, "not json"]] {
+        let home = Home::new();
+        let service = answer_clients(&home, vec![answers; 2]);
+        unknown_status(&home, "unresponsive", problem_code::SERVICE_UNRESPONSIVE);
+        service.join().expect("service");
+    }
+}
+
+#[test]
+fn service_that_stays_busy_is_unresponsive() {
+    let home = Home::new();
+    // More than one status can ask for in its time. The rest ends with the test.
+    let _service = answer_clients(&home, vec![vec![BUSY]; 10_000]);
+
+    let report = status(&home, "unresponsive", 3);
+
+    assert_eq!(codes(&report), [problem_code::SERVICE_UNRESPONSIVE]);
+}
+
+#[test]
+fn busy_service_is_asked_again() {
+    let home = Home::new();
+    let stopping = r#"{"id":1,"error":{"code":"stopping","message":"stopping"}}"#;
+    let service = answer_clients(
+        &home,
+        vec![
+            vec![BUSY],
+            vec![stopping],
+            vec![],
+            vec![HELLO, UNKNOWN_METHOD],
+        ],
+    );
+
+    let report = status(&home, "running", 3);
+
+    service.join().expect("service");
+    assert_eq!(codes(&report), [problem_code::SERVICE_OUTDATED]);
+}
+
+#[test]
+fn failed_local_sync_is_a_problem_of_a_running_service() {
+    let home = Home::new();
+    let root = home.path().join("root");
+    for name in ["a", "b"] {
+        fs::create_dir_all(root.join(name)).expect("mkdir");
+        git(&root.join(name), &["init", "-q"]);
+    }
+    fs::create_dir_all(home.config_file().parent().expect("parent")).expect("mkdir");
+    let config = format!(
+        "watch_roots = [\"{}\"]\n[limits]\nmax_repos = 1\n",
+        root.display()
+    );
+    fs::write(home.config_file(), config).expect("config");
+    assert_eq!(home.output(&["sync", "local"]).status.code(), Some(1));
+
+    let report = status(&home, "running", 0);
+
+    assert_eq!(report["sync"]["last_local"]["status"], "error");
+    assert_eq!(codes(&report), [problem_code::LOCAL_SYNC_FAILED]);
+    let message = report["problems"][0]["message"].as_str().expect("message");
+    assert!(message.contains("exceeds max 1"), "{message}");
 }
 
 #[test]
