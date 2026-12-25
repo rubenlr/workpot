@@ -1,4 +1,4 @@
-//! Fuzzy filter for repos — direct port of `src/lib/fuzzy.ts`.
+//! Fuzzy filter for repos.
 //!
 //! **D-06:** No third-party fuzzy crates (no nucleo, fuzzy-matcher, etc.).
 //! **D-07:** No `#tag` token parsing; tags are scored as plain text fields.
@@ -9,7 +9,7 @@ use crate::domain::RepoRecord;
 const MAX_QUERY_LEN: usize = 256;
 
 /// Returns `true` if every char of `query` appears in `field` in order (case-sensitive on
-/// pre-lowercased inputs). Mirrors `subsequenceMatch` in `fuzzy.ts`.
+/// pre-lowercased inputs).
 fn subsequence_match(query: &str, field: &str) -> bool {
     let mut qi = query.chars();
     let mut current = match qi.next() {
@@ -27,7 +27,7 @@ fn subsequence_match(query: &str, field: &str) -> bool {
     false
 }
 
-/// Score a single field against the query. Mirrors `scoreField` in `fuzzy.ts`.
+/// Score a single field against the query.
 ///
 /// Both `query` and `field` must already be lowercased.
 fn score_field(query: &str, field: &str, name_bonus: bool) -> i32 {
@@ -66,7 +66,6 @@ fn score_field(query: &str, field: &str, name_bonus: bool) -> i32 {
 
 /// Compute the fuzzy relevance score for `repo` against `query`.
 ///
-/// Mirrors `fuzzyScore` in `fuzzy.ts`:
 /// - Trims and lowercases `query`.
 /// - Empty/whitespace query → 1 (matches everything).
 /// - Query longer than 256 chars → 0 (no match; DoS guard).
@@ -113,7 +112,7 @@ pub fn fuzzy_score(query: &str, repo: &RepoRecord) -> i32 {
     tag_scores.fold(base_max, |acc, s| acc.max(s))
 }
 
-/// Returns `true` if `repo` matches `query` (score > 0). Mirrors `fuzzyMatch` in `fuzzy.ts`.
+/// Returns `true` if `repo` matches `query` (score > 0).
 pub fn fuzzy_match(query: &str, repo: &RepoRecord) -> bool {
     fuzzy_score(query, repo) > 0
 }

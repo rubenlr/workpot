@@ -107,8 +107,7 @@ sync_manifests() {
   done
 
   # Only the workspace's own versions; `cargo generate-lockfile` would upgrade every crate.
-  # Offline: only the workspace versions change, so nothing has to be fetched.
-  cargo update --workspace --offline
+  cargo update --workspace
 }
 
 if $CHECK_ONLY; then

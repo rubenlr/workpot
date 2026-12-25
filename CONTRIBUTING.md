@@ -82,6 +82,8 @@ cargo install cargo-deny
 cargo deny --config .github/ci-assist/deny.toml check
 ```
 
+The `advisories` part fails today because of dependencies that need an update or a decision, so look only for new entries there.
+
 ## SonarCloud (zero-issues gate)
 
 Analysis targets [SonarCloud project `workpot`](https://sonarcloud.io/project/configuration?id=workpot) (`rubenlr` org). Config: `.github/ci-assist/sonar-project.properties`; CI job `sonarcloud` in `.github/workflows/ci.yml` (runs after `coverage`, fails if the quality gate fails).

@@ -25,6 +25,7 @@ One binary, `workpot`, built from three crates:
 | `workpot-service` | Protocol types, server, client, folder watcher, scheduler. One service runs per catalog (`workpot.lock`)                                                                                         |
 | `workpot-cli`     | Commands and their output. Asks the service for everything, and starts it when none runs                                                                                                         |
 
+- **Logic lives in `workpot-core`.** The service exposes it, and the CLI shows results and sends commands. Never compute the same status in two places.
 - **Clients never open SQLite.** Only the service calls `AppState::open`. `workpot db reset` deletes the files itself when no service runs.
 - **Runtime:** std threads and blocking I/O; no async runtime.
 - **Protocol:** one JSON object per line on a Unix socket; [docs/api.md](docs/api.md) describes it. New optional fields, methods and events keep the protocol number; anything breaking changes it.
@@ -64,6 +65,7 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 
 ### Pull requests
 
+- **This repository is public.** No company names, hosts, group paths, real ticket keys or e-mail addresses in code, tests, docs, commits or pull requests. Use `git.example.com`, `acme/platform` and `ABC-123`.
 - Commits and pull request titles follow Conventional Commits. Fill in `.github/pull_request_template.md`.
 - Feature pull requests do not touch `version` or `CHANGELOG.md`; [docs/releasing.md](docs/releasing.md) has the release flow.
 - A change of behaviour updates the matching page in the same pull request: `README.md`, `INSTALL.md`, `SETTINGS.md`, `docs/FEATURES.md`, `docs/sync.md`, `docs/api.md`, `docs/json-output.md`.

@@ -7,7 +7,7 @@ use workpot_core::RepoRecord;
 use workpot_core::services::repo_fuzzy::{fuzzy_match, fuzzy_score};
 
 // ---------------------------------------------------------------------------
-// Fixture builder — mirrors the `repo(...)` helper in fuzzy.test.ts
+// Fixture builder
 // ---------------------------------------------------------------------------
 
 fn repo(
@@ -53,10 +53,10 @@ fn aliased(name: &str, alias: &str) -> RepoRecord {
 }
 
 // ---------------------------------------------------------------------------
-// Ported test cases — one-to-one with `fuzzy.test.ts` `it(...)` blocks
+// Matching and scoring
 // ---------------------------------------------------------------------------
 
-/// fuzzy.test.ts: matches "wp" against workpot name
+/// matches "wp" against workpot name
 #[test]
 fn matches_wp_against_workpot_name() {
     let r = named("workpot");
@@ -64,14 +64,14 @@ fn matches_wp_against_workpot_name() {
     assert!(fuzzy_score("wp", &r) > 0);
 }
 
-/// fuzzy.test.ts: matches branch "main"
+/// matches branch "main"
 #[test]
 fn matches_branch_main() {
     let r = repo("other", None, Some("main"), None, vec![]);
     assert!(fuzzy_match("main", &r));
 }
 
-/// fuzzy.test.ts: returns all repos for empty query via score
+/// returns all repos for empty query via score
 #[test]
 fn empty_query_returns_all_repos() {
     let r = named("x");
@@ -79,7 +79,7 @@ fn empty_query_returns_all_repos() {
     assert_eq!(fuzzy_score("", &r), 1);
 }
 
-/// fuzzy.test.ts: rejects query over 256 chars
+/// rejects query over 256 chars
 #[test]
 fn rejects_query_over_256_chars() {
     let r = named("workpot");
@@ -88,7 +88,7 @@ fn rejects_query_over_256_chars() {
     assert_eq!(fuzzy_score(&long_query, &r), 0);
 }
 
-/// fuzzy.test.ts: matches path segment
+/// matches path segment
 #[test]
 fn matches_path_segment() {
     let r = repo(
@@ -101,21 +101,21 @@ fn matches_path_segment() {
     assert!(fuzzy_match("workpot", &r));
 }
 
-/// fuzzy.test.ts: trims query whitespace
+/// trims query whitespace
 #[test]
 fn trims_query_whitespace() {
     let r = named("workpot");
     assert!(fuzzy_match("  wp  ", &r));
 }
 
-/// fuzzy.test.ts: returns false when no field matches
+/// returns false when no field matches
 #[test]
 fn returns_false_when_no_field_matches() {
     let r = repo("alpha", None, Some("main"), None, vec![]);
     assert!(!fuzzy_match("zzz", &r));
 }
 
-/// fuzzy.test.ts: scores name prefix higher than path-only subsequence
+/// scores name prefix higher than path-only subsequence
 #[test]
 fn name_prefix_scores_higher_than_path_only_subsequence() {
     let by_name = repo("workpot", Some("/tmp/x"), Some("main"), None, vec![]);
@@ -123,21 +123,21 @@ fn name_prefix_scores_higher_than_path_only_subsequence() {
     assert!(fuzzy_score("work", &by_name) > fuzzy_score("work", &by_path));
 }
 
-/// fuzzy.test.ts: matches notes text
+/// matches notes text
 #[test]
 fn matches_notes_text() {
     let r = repo("x", None, Some("main"), Some("deployment pipeline"), vec![]);
     assert!(fuzzy_match("pipeline", &r));
 }
 
-/// fuzzy.test.ts: matches tag text
+/// matches tag text
 #[test]
 fn matches_tag_text() {
     let r = repo("x", None, Some("main"), None, vec!["backend"]);
     assert!(fuzzy_match("backend", &r));
 }
 
-/// fuzzy.test.ts: does not match unrelated query on note-only repo
+/// does not match unrelated query on note-only repo
 #[test]
 fn does_not_match_unrelated_query_on_note_only_repo() {
     // branch: null in TS test → None here

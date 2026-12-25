@@ -5,7 +5,7 @@
 
 Workpot is a local service and a command line tool for engineers who juggle many git repositories. It keeps a catalog of your repos and their git state, and opens the right one in your editor in seconds. It runs on macOS and Linux.
 
-- **Find fast**: fuzzy search over name, path, branch, tags and notes. Repos are ordered Pinned, Dirty, Recent, then the rest.
+- **Find fast**: fuzzy search over name, alias, path, branch, tags and notes. Repos are ordered Pinned, Dirty, Recent, then the rest.
 - **See git state first**: branch, dirty or clean, and ahead and behind for every repo, so you know where your uncommitted work is before you switch.
 - **Stay in sync**: the service follows the repos that you work with, and scans your watch roots every 30 minutes. Bare repos and linked worktrees are included.
 - **Index remotes**: every repo of a GitHub organisation or GitLab group is in the list, and is cloned when you want it.

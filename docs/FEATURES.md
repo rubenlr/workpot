@@ -94,7 +94,7 @@ Before each fetch, Workpot checks that every remote has a multi-branch fetch ref
 
 ## Finding a repo
 
-`workpot search` matches fuzzily over name, path, branch, tags and notes, and `workpot list` shows everything. Both print aliases as the display name.
+`workpot search` matches fuzzily over name, alias, path, branch, tags and notes, and `workpot list` shows everything. Both print aliases as the display name.
 
 Repos come in four sections: **Pinned**, **Dirty**, **Recent**, then the rest. Pins win over the automatic signals. `max_recent_days` (14) and `min_recent_count` (3) tune the Recent section.
 
