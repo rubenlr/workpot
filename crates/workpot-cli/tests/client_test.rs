@@ -335,6 +335,31 @@ fn service_of_another_protocol_is_named_with_the_way_to_restart_it() {
     service.join().expect("service");
 }
 
+/// It ignores the parameter, so its answer looks like that of a sync that had nothing to delete.
+#[test]
+fn older_service_that_ignores_prune_local_is_no_success() {
+    const HELLO: &str =
+        r#"{"id":1,"result":{"service_version":"0.0.1","protocol":1,"pid":7,"started_at":1}}"#;
+    const REMOTE: &str = r#"{"id":2,"result":{"sources":1,"skipped_ttl":0,"indexed":1,"added":0,"gone":1,"cloned":0,"pruned":0,"errors":0,"source_errors":[]}}"#;
+    const FULL: &str = r#"{"id":2,"result":{"remote":{"sources":1,"skipped_ttl":0,"indexed":1,"added":0,"gone":1,"cloned":0,"pruned":0,"errors":0,"source_errors":[]},"local":{"added":0,"removed":0,"skipped":0,"git_refreshed":0,"git_errors":0,"warnings":[]}}}"#;
+    for (args, answer) in [
+        (&["sync", "remote", "--prune-local"][..], REMOTE),
+        (&["sync", "--prune-local"], FULL),
+    ] {
+        let home = Home::new();
+        let service = answer_clients(&home, vec![vec![HELLO, answer]]);
+
+        let message = fail_in(&home, home.path(), args);
+
+        assert!(
+            message.contains("--prune-local was ignored: the running service is an older build"),
+            "{message}"
+        );
+        assert!(message.contains("workpot serve --stop"), "{message}");
+        service.join().expect("service");
+    }
+}
+
 #[test]
 fn relative_paths_lead_from_the_directory_of_the_command() {
     let home = Home::new();

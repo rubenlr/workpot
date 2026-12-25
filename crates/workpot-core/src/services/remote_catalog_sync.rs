@@ -15,8 +15,9 @@ use crate::services::remote_catalog_store::{
     IndexedRepo, SourceOutcome, apply_listing, purge_gone_uncloned, purge_unconfigured_sources,
     record_error_run, record_post_index, record_unfinished,
 };
+use crate::services::remote_clone;
+use crate::services::remote_prune::{self, MayDelete, PruneReport};
 use crate::services::sync::{self, CurrentConfig};
-use crate::services::{remote_clone, remote_prune};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -45,6 +46,10 @@ pub struct RemoteSyncSummary {
     pub pruned: u32,
     pub errors: u32,
     pub source_errors: Vec<RemoteSourceError>,
+    /// What became of the clones whose repo is gone. Only there when the sync was asked to delete
+    /// them, so its absence tells that an older service has not understood that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune_local: Option<PruneReport>,
 }
 
 /// Checkout path for `full_path`: `<clone_root>/<path relative to the source path>`.
@@ -83,16 +88,18 @@ fn url_key(info: &RemoteRepoInfo) -> Option<String> {
 }
 
 /// Index every source of `config`, each with the settings that it has when its turn comes.
-/// `force` bypasses the TTL.
+/// `force` bypasses the TTL. Deletes no clone without `may_delete`.
 pub(crate) fn run_remote_sync(
     pool: &DbPool,
     config: &Config,
     current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     force: bool,
+    may_delete: Option<MayDelete<'_>>,
 ) -> Result<RemoteSyncSummary> {
     let mut summary = RemoteSyncSummary {
         sources: u32::try_from(config.remotes.len()).unwrap_or(u32::MAX),
+        prune_local: may_delete.map(|_| PruneReport::default()),
         ..RemoteSyncSummary::default()
     };
 
@@ -108,7 +115,15 @@ pub(crate) fn run_remote_sync(
             summary.skipped_ttl += 1;
             continue;
         }
-        sync_one_source(pool, &config, current_config, api, source, &mut summary);
+        sync_one_source(
+            pool,
+            &config,
+            current_config,
+            api,
+            source,
+            may_delete,
+            &mut summary,
+        );
     }
     if let Err(e) = pool.with_write(purge_gone_uncloned) {
         log::warn!("remote sync: failed to purge stale gone rows: {e}");
@@ -124,13 +139,15 @@ fn push_source_error(summary: &mut RemoteSyncSummary, source: &RemoteSource, mes
     });
 }
 
-/// Index one source, then prune and auto-clone per its policy. Failures are folded into `summary`.
+/// Index one source, then prune if asked to and auto-clone per its policy. Failures are folded into
+/// `summary`.
 fn sync_one_source(
     pool: &DbPool,
     config: &Config,
     current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
+    may_delete: Option<MayDelete<'_>>,
     summary: &mut RemoteSyncSummary,
 ) {
     let started_at = unix_now_secs();
@@ -140,7 +157,7 @@ fn sync_one_source(
             summary.added += outcome.added;
             summary.gone += outcome.gone;
             let (cloned, pruned) =
-                prune_and_clone_source(pool, current_config, api, source, summary);
+                prune_and_clone_source(pool, current_config, api, source, may_delete, summary);
             let is_stopped = matches!(current_config(), Err(WorkpotError::Cancelled));
             if let Err(e) = pool.with_write(|conn| {
                 if is_stopped {
@@ -169,22 +186,31 @@ fn sync_one_source(
                 );
             }
             push_source_error(summary, source, message);
+            if let Some(report) = &mut summary.prune_local {
+                report.append(remote_prune::keep_all(pool, source));
+            }
         }
     }
 }
 
-/// Post-index steps for a successfully listed source: prune removed upstreams and auto-clone.
-/// Returns how many repos were cloned and pruned.
+/// Post-index steps for a successfully listed source: prune removed upstreams, if asked to, and
+/// auto-clone. Returns how many repos were cloned and pruned.
 fn prune_and_clone_source(
     pool: &DbPool,
     current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
+    may_delete: Option<MayDelete<'_>>,
     summary: &mut RemoteSyncSummary,
 ) -> (u32, u32) {
-    let is_current = || sync::is_current(current_config, source);
-    let pruned = remote_prune::prune_source(pool, api, source, &is_current).pruned;
-    summary.pruned += pruned;
+    let mut pruned = 0;
+    if let Some(may_delete) = may_delete {
+        let is_current = || may_delete(source) && sync::is_current(current_config, source);
+        let report = remote_prune::prune_source(pool, api, source, &is_current);
+        pruned = u32::try_from(report.deleted.len()).unwrap_or(u32::MAX);
+        summary.pruned += pruned;
+        summary.prune_local.get_or_insert_default().append(report);
+    }
 
     let (cloned, clone_errors) = remote_clone::auto_clone_source(pool, current_config, api, source);
     summary.cloned += cloned;
@@ -284,7 +310,6 @@ mod tests {
             path: path.into(),
             clone_root: "/tmp/acme-root".into(),
             clone_policy: ClonePolicy::Manual,
-            prune_removed: false,
             include_archived: true,
             protocol: None,
         }

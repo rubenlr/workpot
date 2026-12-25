@@ -53,7 +53,7 @@ fn sync_that_is_not_wanted_any_more_stops_and_leaves_no_failure() {
     fs::create_dir(&repo).expect("mkdir");
     git_in(&repo, &["init", "-q", "-b", "main"]);
     env.ctx.register_manual(&repo).expect("add");
-    set_policy(&env, ClonePolicy::Auto, true);
+    set_policy(&env, ClonePolicy::Auto);
 
     let mut stops = 0;
     for may_go_on in 0.. {
@@ -92,7 +92,7 @@ fn next_sync_finishes_what_a_stopped_one_has_left() {
     for may_go_on in 0.. {
         let env = clone_env(&["api"]);
         always_list(&env);
-        set_policy(&env, ClonePolicy::Auto, true);
+        set_policy(&env, ClonePolicy::Auto);
         let forget = env.ctx.db().with_write(|conn| {
             conn.execute("DELETE FROM remote_sync_runs", [])?;
             Ok(())
@@ -159,7 +159,7 @@ fn background_fetch_leaves_fetch_head_alone() {
 fn failed_clone_is_remembered_until_one_succeeds() {
     let env = clone_env(&["api", "web"]);
     always_list(&env);
-    set_policy(&env, ClonePolicy::Auto, false);
+    set_policy(&env, ClonePolicy::Auto);
     let elsewhere = env.dir.path().join("elsewhere");
     fs::rename(&env.bares[0], &elsewhere).expect("break the remote");
 
@@ -188,15 +188,15 @@ fn failed_clone_is_remembered_until_one_succeeds() {
 fn failed_clone_is_forgotten_when_the_user_clones_or_wants_no_clones() {
     let env = clone_env(&["api"]);
     always_list(&env);
-    set_policy(&env, ClonePolicy::Auto, false);
+    set_policy(&env, ClonePolicy::Auto);
     let elsewhere = env.dir.path().join("elsewhere");
     fs::rename(&env.bares[0], &elsewhere).expect("break the remote");
     sync(&env);
     assert_eq!(failed_clones(&env).len(), 1);
 
-    set_policy(&env, ClonePolicy::Manual, false);
+    set_policy(&env, ClonePolicy::Manual);
     assert_eq!(failed_clones(&env), []);
-    set_policy(&env, ClonePolicy::Auto, false);
+    set_policy(&env, ClonePolicy::Auto);
     assert_eq!(failed_clones(&env).len(), 1);
 
     fs::rename(&elsewhere, &env.bares[0]).expect("mend the remote");
@@ -217,7 +217,7 @@ fn failed_clone_is_forgotten_when_the_user_clones_or_wants_no_clones() {
 fn reason_of_a_failed_clone_holds_no_credentials() {
     let env = clone_env(&["api"]);
     always_list(&env);
-    set_policy(&env, ClonePolicy::Auto, false);
+    set_policy(&env, ClonePolicy::Auto);
     // Nothing listens there.
     let url = "http://someone:hunter2@127.0.0.1:1/acme/api.git";
     let listing = listing_for(&["api"], &[PathBuf::from(url)]);

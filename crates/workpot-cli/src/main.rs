@@ -16,10 +16,12 @@ use workpot_core::infra::paths;
 use workpot_core::services::launch::start_editor;
 use workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary;
 use workpot_core::services::remote_catalog::{RemoteRepoRecord, RemoteSourceStatus};
+use workpot_core::services::remote_catalog_sync::RemoteSyncSummary;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
 use workpot_core::services::repo_fuzzy::fuzzy_match;
 use workpot_core::services::repo_priority::section_sort;
+use workpot_core::services::sync::FullSyncSummary;
 use workpot_core::{
     RepoRecord, SyncedBranch, WorkpotError, annotate_config_comments, init_config_file,
 };
@@ -57,7 +59,10 @@ enum Commands {
     /// `workpot sync` runs the full orchestrator (remotes, then local). `workpot sync local` syncs
     /// the local catalog only; `workpot sync remote` indexes remote sources only.
     /// To scan a single new root immediately, use `workpot roots add` instead.
+    #[command(args_conflicts_with_subcommands = true)]
     Sync {
+        #[command(flatten)]
+        prune: PruneArgs,
         #[command(subcommand)]
         command: Option<SyncCommands>,
     },
@@ -222,12 +227,26 @@ struct SettingsArgs {
     add_comments: bool,
 }
 
+#[derive(clap::Args)]
+struct PruneArgs {
+    /// Delete local clones whose repo was deleted on its host, in this run only.
+    ///
+    /// Deletes only clones under the `clone_root` of their remote source that are clean and fully
+    /// pushed, and only when the host confirms that the repo does not exist. Files that git
+    /// ignores are deleted with them. Lists every clone that it deletes or keeps.
+    #[arg(long)]
+    prune_local: bool,
+}
+
 #[derive(Subcommand)]
 enum SyncCommands {
     /// Sync local catalog only (watch-root rescan + git refresh).
     Local,
-    /// Index remote sources only (list, auto-clone, prune per source policy).
-    Remote,
+    /// Index remote sources only (list, and auto-clone per source policy).
+    Remote {
+        #[command(flatten)]
+        prune: PruneArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -264,9 +283,6 @@ struct RemoteAddArgs {
     /// What happens automatically to repos that are not cloned.
     #[arg(long, value_enum, default_value = "manual")]
     policy: CliClonePolicy,
-    /// Safe-only delete of clean, fully pushed clones whose upstream repo was removed.
-    #[arg(long)]
-    prune_removed: bool,
     /// Hide archived repos.
     #[arg(long)]
     exclude_archived: bool,
@@ -284,8 +300,6 @@ struct RemoteSetArgs {
     name: String,
     #[arg(long, value_enum)]
     policy: Option<CliClonePolicy>,
-    #[arg(long)]
-    prune_removed: Option<bool>,
     #[arg(long)]
     include_archived: Option<bool>,
     #[arg(long)]
@@ -516,7 +530,7 @@ fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Paths => run_paths(),
-        Commands::Sync { command } => run_sync_cmd(command),
+        Commands::Sync { prune, command } => run_sync_cmd(command, prune.prune_local),
         Commands::List { output } => run_search("", output.json),
         Commands::Status { output } => return status::run(output.json),
         Commands::Repo(sub) => run_repo(sub),
@@ -652,7 +666,7 @@ fn run_paths() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_remote_summary(summary: &workpot_core::services::remote_catalog_sync::RemoteSyncSummary) {
+fn print_remote_summary(summary: &RemoteSyncSummary) {
     if summary.sources == 0 {
         return;
     }
@@ -684,30 +698,62 @@ fn print_warnings(summary: &LocalCatalogSyncSummary) {
     }
 }
 
-fn run_sync_cmd(scope: Option<SyncCommands>) -> anyhow::Result<()> {
-    let mut client = connect()?;
-    let (label, summary) = match scope {
-        None => {
-            let full = client.sync_full()?;
-            print_remote_summary(&full.remote);
-            ("sync", full.local)
-        }
-        Some(SyncCommands::Local) => ("sync local", client.sync_local()?),
-        Some(SyncCommands::Remote) => {
-            let remote = client.sync_remote()?;
-            if remote.sources == 0 {
-                println!("sync remote: no remote sources configured (see `workpot remotes add`)");
-            }
-            print_remote_summary(&remote);
-            return Ok(());
-        }
+/// Ask for this at the end: it fails when the service has ignored `--prune-local`.
+fn print_pruned(summary: &RemoteSyncSummary) -> anyhow::Result<()> {
+    let Some(report) = &summary.prune_local else {
+        anyhow::bail!("--prune-local was ignored: {}", errors::older_build());
     };
+    println!("{report}");
+    Ok(())
+}
+
+/// `prune_local` is about the full sync; `sync remote` has a flag of its own.
+fn run_sync_cmd(scope: Option<SyncCommands>, prune_local: bool) -> anyhow::Result<()> {
+    let mut client = connect()?;
+    match scope {
+        None if prune_local => {
+            let full = client.sync_full_and_prune()?;
+            print_full_summary(&full);
+            print_pruned(&full.remote)
+        }
+        None => {
+            print_full_summary(&client.sync_full()?);
+            Ok(())
+        }
+        Some(SyncCommands::Local) => {
+            print_local_summary("sync local", &client.sync_local()?);
+            Ok(())
+        }
+        Some(SyncCommands::Remote { prune }) if prune.prune_local => {
+            let remote = client.sync_remote_and_prune()?;
+            print_remote_only_summary(&remote);
+            print_pruned(&remote)
+        }
+        Some(SyncCommands::Remote { .. }) => {
+            print_remote_only_summary(&client.sync_remote()?);
+            Ok(())
+        }
+    }
+}
+
+fn print_full_summary(summary: &FullSyncSummary) {
+    print_remote_summary(&summary.remote);
+    print_local_summary("sync", &summary.local);
+}
+
+fn print_remote_only_summary(summary: &RemoteSyncSummary) {
+    if summary.sources == 0 {
+        println!("sync remote: no remote sources configured (see `workpot remotes add`)");
+    }
+    print_remote_summary(summary);
+}
+
+fn print_local_summary(label: &str, summary: &LocalCatalogSyncSummary) {
     println!(
         "{label}: +{} -{} skipped {} / git: {} refreshed, {} errors",
         summary.added, summary.removed, summary.skipped, summary.git_refreshed, summary.git_errors
     );
-    print_warnings(&summary);
-    Ok(())
+    print_warnings(summary);
 }
 
 fn run_remotes(sub: RemotesCommands) -> anyhow::Result<()> {
@@ -731,7 +777,6 @@ fn run_remotes_add(args: RemoteAddArgs) -> anyhow::Result<()> {
         path: trimmed,
         clone_root: args.clone_root,
         clone_policy: args.policy.into(),
-        prune_removed: args.prune_removed,
         include_archived: !args.exclude_archived,
         protocol: args.protocol.map(Into::into),
     };
@@ -765,14 +810,13 @@ fn format_remote_source_line(s: &RemoteSourceStatus) -> String {
         String::new()
     };
     format!(
-        "{} {}:{}/{} -> {} policy={} prune={} repos={} cloned={}{}",
+        "{} {}:{}/{} -> {} policy={} repos={} cloned={}{}",
         s.name,
         s.provider.as_str(),
         s.host,
         s.path,
         s.clone_root.display(),
         s.clone_policy.as_str(),
-        if s.prune_removed { "on" } else { "off" },
         s.repo_count,
         s.cloned_count,
         removed_upstream,
@@ -816,7 +860,6 @@ fn run_remotes_set(args: RemoteSetArgs) -> anyhow::Result<()> {
             &args.name,
             RemotePatch {
                 clone_policy: args.policy.map(Into::into),
-                prune_removed: args.prune_removed,
                 include_archived: args.include_archived,
                 clone_root: args.clone_root,
                 protocol,
@@ -1127,14 +1170,15 @@ mod cli_parse_tests {
         ));
         assert!(matches!(
             Cli::try_parse_from(["workpot", "sync"]).unwrap().command,
-            Commands::Sync { command: None }
+            Commands::Sync { command: None, .. }
         ));
         assert!(matches!(
             Cli::try_parse_from(["workpot", "sync", "local"])
                 .unwrap()
                 .command,
             Commands::Sync {
-                command: Some(SyncCommands::Local)
+                command: Some(SyncCommands::Local),
+                ..
             }
         ));
         assert!(matches!(
@@ -1284,7 +1328,6 @@ mod remote_format_tests {
             path: "acme/platform".to_string(),
             clone_root: PathBuf::from("/tmp/clones"),
             clone_policy: ClonePolicy::Manual,
-            prune_removed: false,
             repo_count: 3,
             cloned_count: 1,
             gone_count,
@@ -1321,18 +1364,17 @@ mod remote_format_tests {
         assert_eq!(
             format_remote_source_line(&status(0)),
             "platform gitlab:git.example.com/acme/platform -> /tmp/clones \
-             policy=manual prune=off repos=3 cloned=1"
+             policy=manual repos=3 cloned=1"
         );
     }
 
     #[test]
-    fn source_line_appends_removed_upstream_count_and_prune_state() {
-        let mut s = status(2);
-        s.prune_removed = true;
+    fn source_line_appends_removed_upstream_count() {
+        let s = status(2);
         assert_eq!(
             format_remote_source_line(&s),
             "platform gitlab:git.example.com/acme/platform -> /tmp/clones \
-             policy=manual prune=on repos=3 cloned=1 removed-upstream=2"
+             policy=manual repos=3 cloned=1 removed-upstream=2"
         );
     }
 

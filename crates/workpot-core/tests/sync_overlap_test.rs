@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{CloneEnv, FakeRemoteApi, clone_env, git_in, listing_for, make_bare, set_policy};
+use common::{
+    CloneEnv, FakeRemoteApi, clone_env, git_in, listing_for, make_bare, set_policy, sync_and_prune,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,11 +88,10 @@ fn with_user(
     ctx
 }
 
-/// `web` is cloned, prunable and gone upstream.
+/// `web` is cloned and gone upstream.
 fn env_with_a_prunable_clone() -> (CloneEnv, PathBuf) {
     let env = clone_env(&["api", "web"]);
     let web = env.ctx.clone_remote("web").expect("clone").local_path;
-    set_policy(&env, ClonePolicy::Manual, true);
     env.api
         .set_listing(Ok(listing_for(&["api"], &env.bares[..1])));
     env.api
@@ -103,13 +104,21 @@ fn env_with_a_prunable_clone() -> (CloneEnv, PathBuf) {
 
 #[test]
 fn clone_is_kept_when_the_user_changes_the_source_right_before_its_deletion() {
-    let keep: [fn(&AppContext); 2] = [
+    let keep: [fn(&AppContext); 3] = [
         |ctx| {
             let patch = RemotePatch {
-                prune_removed: Some(false),
+                include_archived: Some(false),
                 ..RemotePatch::default()
             };
             ctx.remotes_set("acme", patch).expect("set");
+        },
+        // An edit of the file, which a running sync does not follow otherwise.
+        |ctx| {
+            let text = fs::read_to_string(ctx.config_path()).expect("read");
+            let edited = text.replace("include_archived = true", "include_archived = false");
+            assert_ne!(edited, text);
+            fs::write(ctx.config_path(), edited).expect("write");
+            ctx.reload_config().expect("reload");
         },
         |ctx| ctx.remotes_remove("acme").expect("remove"),
     ];
@@ -117,7 +126,7 @@ fn clone_is_kept_when_the_user_changes_the_source_right_before_its_deletion() {
         let (env, web) = env_with_a_prunable_clone();
         let ctx = with_user(&env, None, Some(Box::new(change)));
 
-        let summary = ctx.run_remote_catalog_sync(true).expect("sync");
+        let summary = sync_and_prune(&ctx);
 
         assert_eq!(summary.pruned, 0);
         assert!(web.join(".git").is_dir(), "deleted");
@@ -125,7 +134,7 @@ fn clone_is_kept_when_the_user_changes_the_source_right_before_its_deletion() {
 
     let (env, web) = env_with_a_prunable_clone();
     let ctx = with_user(&env, None, None);
-    assert_eq!(ctx.run_remote_catalog_sync(true).expect("sync").pruned, 1);
+    assert_eq!(sync_and_prune(&ctx).pruned, 1);
     assert!(!web.exists(), "without a change it is pruned");
 }
 
@@ -136,7 +145,7 @@ fn clone_is_kept_when_the_user_removes_it_from_the_catalog_right_before_its_dele
     let remove: Reaction = Box::new(move |ctx| ctx.remove_repo(&removed).expect("remove"));
     let ctx = with_user(&env, None, Some(remove));
 
-    let summary = ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&ctx);
 
     assert_eq!(summary.pruned, 0);
     assert!(web.join(".git").is_dir(), "deleted");
@@ -146,15 +155,13 @@ fn clone_is_kept_when_the_user_removes_it_from_the_catalog_right_before_its_dele
 #[test]
 fn no_scan_runs_while_a_clone_is_deleted() {
     let (env, web) = env_with_a_prunable_clone();
-    set_policy(&env, ClonePolicy::Manual, false);
     env.ctx.run_remote_catalog_sync(true).expect("mark as gone");
     let config = env.ctx.config_snapshot().expect("config");
-    let mut source = config.remote("acme").expect("source").clone();
-    source.prune_removed = true;
+    let source = config.remote("acme").expect("source");
     let scan_ended = AtomicBool::new(false);
 
     thread::scope(|scope| {
-        let report = remote_prune::prune_source(env.ctx.db(), env.api.as_ref(), &source, &|| {
+        let report = remote_prune::prune_source(env.ctx.db(), env.api.as_ref(), source, &|| {
             scope.spawn(|| {
                 env.ctx.run_local_catalog_sync().expect("sync");
                 scan_ended.store(true, Ordering::SeqCst);
@@ -163,7 +170,7 @@ fn no_scan_runs_while_a_clone_is_deleted() {
             assert!(!scan_ended.load(Ordering::SeqCst), "did not wait");
             true
         });
-        assert_eq!(report.pruned, 1);
+        assert_eq!(report.deleted, [web.display().to_string()]);
     });
     assert!(!web.exists());
 }
@@ -172,7 +179,7 @@ fn no_scan_runs_while_a_clone_is_deleted() {
 #[test]
 fn clone_is_not_deleted_while_somebody_works_on_it() {
     let (env, web) = env_with_a_prunable_clone();
-    let sync = || env.ctx.run_remote_catalog_sync(true).expect("sync").pruned;
+    let sync = || sync_and_prune(&env.ctx).pruned;
 
     let turn = RepoTurn::wait(&web);
     assert_eq!(sync(), 0);
@@ -186,7 +193,7 @@ fn clone_is_not_deleted_while_somebody_works_on_it() {
 #[test]
 fn nothing_is_cloned_when_the_user_changes_the_source_during_the_listing() {
     let env = clone_env(&["api", "web"]);
-    set_policy(&env, ClonePolicy::Auto, false);
+    set_policy(&env, ClonePolicy::Auto);
     let to_manual: Reaction = Box::new(|ctx| {
         let patch = RemotePatch {
             clone_policy: Some(ClonePolicy::Manual),

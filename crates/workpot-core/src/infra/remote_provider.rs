@@ -121,7 +121,8 @@ pub trait RemoteApi: Send + Sync {
         wanted: Wanted<'_>,
     ) -> Result<Vec<RemoteRepoInfo>, RemoteError>;
 
-    /// `Ok(false)` only when the host confirms the repo does not exist (HTTP 404).
+    /// `Ok(false)` only when the host confirms to a logged-in user that the repo does not exist
+    /// (HTTP 404).
     fn repo_exists(
         &self,
         source: &RemoteSource,
@@ -245,7 +246,12 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
         };
         match self.api(source, &endpoint, false, wanted) {
             Ok(_) => Ok(true),
-            Err(RemoteError::NotFound(_)) => Ok(false),
+            // `glab` also asks without a login. Hosts then answer 404 for every private repo, and
+            // list only the public ones.
+            Err(RemoteError::NotFound(_)) => {
+                self.api(source, "user", false, wanted)?;
+                Ok(false)
+            }
             Err(e) => Err(e),
         }
     }
@@ -464,7 +470,6 @@ mod tests {
             path: path.into(),
             clone_root: "/tmp/acme".into(),
             clone_policy: ClonePolicy::Manual,
-            prune_removed: false,
             include_archived: true,
             protocol: None,
         }
@@ -607,6 +612,7 @@ mod tests {
     fn repo_exists_maps_404_to_false_and_other_errors_through() {
         let runner = FakeRunner::new(vec![
             fail("glab: 404 Project Not Found (HTTP 404)"),
+            ok(r#"{"username":"me"}"#),
             fail("glab: 500 boom"),
             ok("{}"),
         ]);
@@ -653,6 +659,36 @@ mod tests {
             endpoint_of(&runner, 1),
             "glab api --hostname git.example.com projects/acme%2Fplatform%2Fapi"
         );
+    }
+
+    #[test]
+    fn repo_exists_believes_a_404_only_with_a_login() {
+        for (user, is_expected) in [
+            (
+                fail("glab: 401 Unauthorized (HTTP 401)"),
+                (|e| matches!(e, RemoteError::NotAuthenticated { .. })) as fn(&RemoteError) -> bool,
+            ),
+            (fail("glab: 502 Bad Gateway (HTTP 502)"), |e| {
+                matches!(e, RemoteError::Failed(_))
+            }),
+            (fail("glab: 404 Not Found (HTTP 404)"), |e| {
+                matches!(e, RemoteError::NotFound(_))
+            }),
+        ] {
+            let not_found = fail("glab: 404 Project Not Found (HTTP 404)");
+            let runner = FakeRunner::new(vec![not_found, user]);
+            let provider = GhGlabProvider::with_runner(&runner);
+            let source = source(RemoteProvider::Gitlab, "acme");
+
+            let answer = provider.repo_exists(&source, "acme/x", &|| true);
+
+            let error = answer.expect_err("nobody is logged in");
+            assert!(is_expected(&error), "{error:?}");
+            assert_eq!(
+                endpoint_of(&runner, 1),
+                "glab api --hostname git.example.com user"
+            );
+        }
     }
 
     #[test]

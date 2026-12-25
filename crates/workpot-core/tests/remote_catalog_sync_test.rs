@@ -276,6 +276,7 @@ fn repos_without_any_clone_url_are_skipped_and_web_url_alone_is_enough() {
     let mut no_url = remote_info("acme/platform/nourl", "unused");
     no_url.ssh_url = None;
     no_url.https_url = None;
+    no_url.web_url = None;
     let mut web_only = remote_info("acme/platform/webonly", "unused");
     web_only.ssh_url = None;
     web_only.https_url = None;
@@ -369,7 +370,7 @@ fn remotes_config_round_trips_through_config_toml() {
             "acme",
             RemotePatch {
                 clone_policy: Some(ClonePolicy::OnOpen),
-                prune_removed: Some(true),
+                include_archived: Some(false),
                 ..RemotePatch::default()
             },
         )
@@ -393,7 +394,7 @@ fn remotes_config_round_trips_through_config_toml() {
     let config = reopened.config().expect("config");
     assert_eq!(config.remotes.len(), 1);
     assert_eq!(config.remotes[0].clone_policy, ClonePolicy::OnOpen);
-    assert!(config.remotes[0].prune_removed);
+    assert!(!config.remotes[0].include_archived);
 }
 
 #[test]

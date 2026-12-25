@@ -61,7 +61,6 @@ export interface RemoteSourceDto {
   path: string;
   clone_root: string;
   clone_policy: ClonePolicy;
-  prune_removed: boolean;
   repo_count: number;
   cloned_count: number;
   removed_upstream_count: number;

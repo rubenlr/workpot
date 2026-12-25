@@ -77,13 +77,14 @@ pub mod method {
         /// returns [`SwitchedWorktree`](crate::protocol::SwitchedWorktree).
         BRANCHES_SWITCH = "branches.switch";
 
-        /// Remote sources, then the local catalog. Returns
+        /// Remote sources, then the local catalog.
+        /// [`SyncParams`](crate::protocol::SyncParams); returns
         /// [`FullSyncSummary`](workpot_core::services::sync::FullSyncSummary).
         SYNC_FULL = "sync.full";
         /// Returns
         /// [`LocalCatalogSyncSummary`](workpot_core::services::local_catalog_sync::LocalCatalogSyncSummary).
         SYNC_LOCAL = "sync.local";
-        /// Returns
+        /// [`SyncParams`](crate::protocol::SyncParams); returns
         /// [`RemoteSyncSummary`](workpot_core::services::remote_catalog_sync::RemoteSyncSummary).
         SYNC_REMOTE = "sync.remote";
 

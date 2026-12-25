@@ -87,7 +87,6 @@ host = "gitlab.example.com"
 path = "acme/platform"
 clone_root = "~/code/acme"
 clone_policy = "manual"
-prune_removed = false
 include_archived = true
 ```
 
@@ -99,7 +98,6 @@ include_archived = true
 | `path`                    | —                    | GitHub org/user (single segment), or GitLab group path; subgroups are included.                                                                                                  |
 | `clone_root`              | —                    | Directory clones go under (`~` allowed). Must not overlap another source's `clone_root`.                                                                                         |
 | `clone_policy`            | `"manual"`           | `manual`, `on_open` (clone when opened) or `auto` (clone during sync). The Clone button works in every mode.                                                                     |
-| `prune_removed`           | `false`              | Safe-only deletion of clean, fully pushed clones whose repo was removed upstream.                                                                                                |
 | `include_archived`        | `true`               | Show archived repos. They are always indexed, so archiving is never treated as removal.                                                                                          |
 | `protocol`                | CLI `git_protocol`   | Optional `ssh` / `https` override. By default Workpot follows `gh                                                                                                                | glab config get git_protocol --host <host>`. |
 | `remote_sync_ttl_minutes` | `15`                 | Minimum minutes between remote listings triggered by opening the panel (0 = always). The syncs of the [service](#service-settings) respect it, too. `workpot sync` always lists. |
@@ -109,11 +107,11 @@ include_archived = true
 
 What the [service](docs/FEATURES.md#service) does without being asked. It runs once a command has started it; see [docs/sync.md](docs/sync.md#in-the-background).
 
-| Key                              | Default | Description                                                                                                                                                                                                   |
-| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service.active_days`            | `14`    | A repo is active when it is pinned or was opened with Workpot in the last so many days (0 to 365; 0 = only pinned ones). The service shows changes in active repos within seconds.                            |
-| `service.active_refresh_seconds` | `60`    | How often it looks at the git state of the active repos, which also finds edited files (5 to 3600). It looks less often when that would take more than 2 % of the time, but at least every 10 minutes.        |
-| `service.full_sync_minutes`      | `30`    | Minutes from the end of a full sync to the next one that the service starts (0 to 1440; 0 = never). Such a sync fetches, clones for `clone_policy = "auto"`, and deletes clones where `prune_removed = true`. |
+| Key                              | Default | Description                                                                                                                                                                                            |
+| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `service.active_days`            | `14`    | A repo is active when it is pinned or was opened with Workpot in the last so many days (0 to 365; 0 = only pinned ones). The service shows changes in active repos within seconds.                     |
+| `service.active_refresh_seconds` | `60`    | How often it looks at the git state of the active repos, which also finds edited files (5 to 3600). It looks less often when that would take more than 2 % of the time, but at least every 10 minutes. |
+| `service.full_sync_minutes`      | `30`    | Minutes from the end of a full sync to the next one that the service starts (0 to 1440; 0 = never). Such a sync fetches, and clones for `clone_policy = "auto"`. It deletes no clones.                 |
 
 ## Tray settings
 

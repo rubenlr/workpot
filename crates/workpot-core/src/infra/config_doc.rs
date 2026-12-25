@@ -685,7 +685,7 @@ fn is_among(table: &dyn TableLike, sources: &[RemoteSource]) -> bool {
 }
 
 /// Keys and values of a source. `None` stands for a key that is not to be there.
-fn remote_fields(source: &RemoteSource) -> [(&'static str, Option<Value>); 9] {
+fn remote_fields(source: &RemoteSource) -> [(&'static str, Option<Value>); 8] {
     [
         (SOURCE_NAME_KEY, Some(source.name.as_str().into())),
         ("provider", Some(source.provider.as_str().into())),
@@ -696,7 +696,6 @@ fn remote_fields(source: &RemoteSource) -> [(&'static str, Option<Value>); 9] {
             Some(source.clone_root.display().to_string().into()),
         ),
         ("clone_policy", Some(source.clone_policy.as_str().into())),
-        ("prune_removed", Some(source.prune_removed.into())),
         ("include_archived", Some(source.include_archived.into())),
         ("protocol", source.protocol.map(|p| p.as_str().into())),
     ]

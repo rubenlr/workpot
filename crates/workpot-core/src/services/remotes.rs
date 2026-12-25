@@ -14,8 +14,6 @@ pub struct RemotePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_policy: Option<ClonePolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub prune_removed: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub include_archived: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_root: Option<PathBuf>,
@@ -57,9 +55,6 @@ pub(crate) fn set_remote(state: &AppState, name: &str, patch: RemotePatch) -> Re
             .ok_or_else(|| WorkpotError::NotFound(format!("remote source {name:?}")))?;
         if let Some(policy) = patch.clone_policy {
             source.clone_policy = policy;
-        }
-        if let Some(prune) = patch.prune_removed {
-            source.prune_removed = prune;
         }
         if let Some(include) = patch.include_archived {
             source.include_archived = include;
@@ -107,10 +102,10 @@ mod tests {
             (
                 RemotePatch {
                     protocol: Some(Some(GitProtocol::Ssh)),
-                    prune_removed: Some(true),
+                    include_archived: Some(true),
                     ..RemotePatch::default()
                 },
-                r#"{"prune_removed":true,"protocol":"ssh"}"#,
+                r#"{"include_archived":true,"protocol":"ssh"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&patch).expect("serialize"), json);

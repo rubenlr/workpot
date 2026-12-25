@@ -12,6 +12,7 @@ pub mod services;
 pub mod testing;
 
 use crate::domain::Config;
+use crate::domain::config::RemoteSource;
 use crate::infra::changes::ChangeListener;
 use crate::infra::config_doc;
 use crate::infra::config_file::{self, Content};
@@ -229,7 +230,7 @@ impl AppState {
 
     /// Full sync with remote + local summaries. `force_remote = false` is for when the user has not
     /// asked for a sync (tray panel open): it honours `remote_sync_ttl_minutes`, and keeps repos that
-    /// no watch root accounts for any more.
+    /// no watch root accounts for any more. Deletes no clones.
     pub fn run_sync_full(&self, force_remote: bool) -> Result<sync::FullSyncSummary> {
         self.start_wanted_sync();
         sync::run_full(
@@ -242,11 +243,34 @@ impl AppState {
             } else {
                 Trigger::Look
             },
+            None,
         )
     }
 
-    /// Full sync that nobody has asked for. Honours `remote_sync_ttl_minutes`, keeps repos that
-    /// the user has added when their folder is missing, and ends early with
+    /// Full sync of a user who has asked to delete the local clones whose repo is gone from its
+    /// host, for this run only. See [`services::remote_prune`] for what is kept. Deletes nothing
+    /// more once it is not `wanted` any more; the rest of the sync goes on.
+    pub fn run_sync_full_and_prune(
+        &self,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<sync::FullSyncSummary> {
+        self.start_wanted_sync();
+        sync::run_full(
+            &self.db,
+            &|| self.config.for_sync(),
+            self.remote_api.as_ref(),
+            true,
+            Trigger::User,
+            Some(&|source| self.may_delete_clones(source, wanted)),
+        )
+    }
+
+    fn may_delete_clones(&self, source: &RemoteSource, wanted: &dyn Fn() -> bool) -> bool {
+        wanted() && !self.config.is_remote_edited(&source.name)
+    }
+
+    /// Full sync that nobody has asked for. Deletes no clones, honours `remote_sync_ttl_minutes`,
+    /// keeps repos that the user has added when their folder is missing, and ends early with
     /// [`WorkpotError::Cancelled`] when it is not `wanted` any more.
     ///
     /// Does not start when [`Self::config_edits`] is not `config_edits` any more: the user has just
@@ -272,6 +296,7 @@ impl AppState {
             self.remote_api.as_ref(),
             false,
             Trigger::Timer,
+            None,
         )
     }
 
@@ -289,7 +314,7 @@ impl AppState {
             .with_write(|conn| active_projects::save(conn, snapshot))
     }
 
-    /// Remote catalog pass only (`workpot sync remote`).
+    /// Remote catalog pass only (`workpot sync remote`). Deletes no clones.
     pub fn run_remote_catalog_sync(
         &self,
         force: bool,
@@ -300,6 +325,23 @@ impl AppState {
             &|| self.config.for_sync(),
             self.remote_api.as_ref(),
             force,
+            None,
+        )
+    }
+
+    /// [`Self::run_remote_catalog_sync`] that always lists, and deletes clones like
+    /// [`Self::run_sync_full_and_prune`].
+    pub fn run_remote_catalog_sync_and_prune(
+        &self,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<crate::services::remote_catalog_sync::RemoteSyncSummary> {
+        self.start_wanted_sync();
+        sync::run_remote(
+            &self.db,
+            &|| self.config.for_sync(),
+            self.remote_api.as_ref(),
+            true,
+            Some(&|source| self.may_delete_clones(source, wanted)),
         )
     }
 
@@ -371,7 +413,7 @@ impl AppState {
         )
     }
 
-    pub fn remotes_add(&self, source: crate::domain::config::RemoteSource) -> Result<()> {
+    pub fn remotes_add(&self, source: RemoteSource) -> Result<()> {
         remotes::add_remote(self, source)
     }
 

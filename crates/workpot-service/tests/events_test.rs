@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use workpot_core::domain::config::ClonePolicy;
 use workpot_core::infra::remote_provider::RemoteError;
-use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::ConvertTarget;
 use workpot_service::protocol::{Event, error_code, event};
 use workpot_service::{Client, ClientError, EventStream, Limits};
@@ -514,29 +512,22 @@ fn clones_and_their_removal_after_the_upstream_can_be_followed() {
         [(event::REPO_ADDED, "api")]
     );
 
-    let changes = RemotePatch {
-        clone_policy: Some(ClonePolicy::Manual),
-        prune_removed: Some(true),
-        ..RemotePatch::default()
-    };
-    client.set_remote("acme", changes).expect("prune");
     let missing = "acme/platform/api".to_string();
     api.missing.lock().expect("missing").insert(missing);
     let web = workspace.path("upstream/web.git");
     api.set_listing(Ok(listing_for(&["web"], &[web])));
-    client.sync_remote().expect("sync");
+    client.sync_remote_and_prune().expect("sync");
 
-    let events: Vec<Event> = (0..4).map(|_| next(&mut stream)).collect();
+    let events: Vec<Event> = (0..3).map(|_| next(&mut stream)).collect();
     assert_eq!(
         names(&events),
         [
-            event::CONFIG_CHANGED,
             event::SYNC_STARTED,
             event::REPO_REMOVED,
             event::SYNC_FINISHED
         ]
     );
-    assert_eq!(events[2].path, added.path);
+    assert_eq!(events[1].path, added.path);
 }
 
 #[test]

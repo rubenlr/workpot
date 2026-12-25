@@ -1621,23 +1621,14 @@ fn remotes_add_list_remove_roundtrip_without_sync() {
         .stdout(predicate::str::contains("policy=manual"))
         .stdout(predicate::str::contains("never"));
     workpot_cmd(home.path())
-        .args([
-            "remotes",
-            "set",
-            "platform",
-            "--policy",
-            "on-open",
-            "--prune-removed",
-            "true",
-        ])
+        .args(["remotes", "set", "platform", "--policy", "on-open"])
         .assert()
         .success();
     workpot_cmd(home.path())
         .args(["remotes", "list"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("policy=on_open"))
-        .stdout(predicate::str::contains("prune=on"));
+        .stdout(predicate::str::contains("policy=on_open"));
     workpot_cmd(home.path())
         .args(["remotes", "remove", "platform"])
         .assert()
@@ -2043,37 +2034,99 @@ fn search_remote_only_rows_filter_by_query_and_match_full_path() {
 
 // ---- remote catalog: flag mapping and errors ----------------------------------------------
 
-#[test]
-fn remotes_add_prune_removed_flag_is_stored() {
-    let home = Home::new();
-    let bare = seeded_bare(home.path(), "api-remote");
-    let cli_dir = fake_glab_dir(home.path(), &bare);
-    remotes_add_platform(
-        home.path(),
-        &cli_dir,
-        &home.path().join("clones"),
-        &["--no-sync", "--prune-removed"],
-    )
-    .success();
-    workpot_cmd(home.path())
-        .args(["remotes", "list"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("prune=on"));
+/// `glab` for a host that lists `projects`, answers 404 for all other repos, and knows the user.
+fn glab_with_login(home: &std::path::Path, projects: &[String]) -> PathBuf {
+    let dir = home.join("cli");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  *git_protocol*) echo https ;;\n  *groups/*) cat <<'JSON'\n[{}]\nJSON\n  ;;\n  *\" user\") echo '{{}}' ;;\n  *) echo 'glab: 404 Project Not Found (HTTP 404)' >&2 ; exit 1 ;;\nesac\n",
+        projects.join(",")
+    );
+    common::write_script(&dir.join("glab"), &script);
+    dir
+}
 
-    let other = Home::new();
-    remotes_add_platform(
-        other.path(),
-        &cli_dir,
-        &other.path().join("clones"),
-        &["--no-sync"],
-    )
-    .success();
-    workpot_cmd(other.path())
-        .args(["remotes", "list"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("prune=off"));
+/// `api`, `tool` and `web` are cloned, and then only `api` is left on the host. `tool` has a file
+/// that is nowhere else.
+fn home_with_deleted_repos() -> (Home, PathBuf) {
+    let home = Home::new();
+    let names = ["api", "tool", "web"];
+    let projects = names.map(|name| {
+        let bare = seeded_bare(home.path(), &format!("{name}-remote"));
+        gitlab_project_json(&bare, name, false)
+    });
+    let cli_dir = glab_with_login(home.path(), &projects);
+    let root = home.path().join("clones");
+    remotes_add_platform(home.path(), &cli_dir, &root, &[]).success();
+    for name in names {
+        workpot_cmd(home.path())
+            .args(["clone", name])
+            .assert()
+            .success();
+    }
+    fs::write(root.join("tool/notes.txt"), "mine").expect("notes");
+    glab_with_login(home.path(), &projects[..1]);
+    let root = root.canonicalize().expect("canonical");
+    (home, root)
+}
+
+#[test]
+fn only_sync_with_prune_local_deletes_clones_and_it_lists_them() {
+    for scope in [&["sync"][..], &["sync", "remote"]] {
+        let (home, root) = home_with_deleted_repos();
+        let (tool, web) = (root.join("tool"), root.join("web"));
+
+        for plain in [&["sync"][..], &["sync", "remote"], &["sync", "local"]] {
+            workpot_cmd(home.path())
+                .args(plain)
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("deleted:").not());
+        }
+        assert!(tool.exists() && web.exists());
+
+        let deleted = format!("deleted: {}\n", web.display());
+        let kept = format!("kept: {} (untracked files)\n", tool.display());
+        workpot_cmd(home.path())
+            .args(scope)
+            .arg("--prune-local")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("1 pruned"))
+            .stdout(predicate::str::ends_with(format!("{deleted}{kept}")));
+        assert!(!web.exists());
+        assert!(tool.join("notes.txt").exists() && root.join("api/.git").is_dir());
+    }
+}
+
+#[test]
+fn prune_local_without_anything_to_prune_says_so() {
+    let home = Home::new();
+    for args in [
+        &["sync", "--prune-local"][..],
+        &["sync", "remote", "--prune-local"],
+    ] {
+        workpot_cmd(home.path())
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::ends_with(
+                "no local clone of a deleted repo\n",
+            ));
+    }
+}
+
+#[test]
+fn prune_local_is_no_option_of_the_local_sync_and_no_setting() {
+    let home = Home::new();
+    for args in [
+        &["sync", "local", "--prune-local"][..],
+        &["sync", "--prune-local", "local"],
+        &["sync", "--prune-local", "remote"],
+        &["remotes", "set", "acme", "--prune-removed", "true"],
+        &["remotes", "set", "acme", "--prune-local"],
+    ] {
+        workpot_cmd(home.path()).args(args).assert().code(2);
+    }
 }
 
 #[test]
@@ -2242,13 +2295,6 @@ fn remotes_set_include_archived_toggles_and_hides_archived_repos() {
         config.contains("include_archived = false"),
         "set must store false:\n{config}"
     );
-    // The flag is include-archived, not prune-removed: prune stays at its default.
-    workpot_cmd(home.path())
-        .args(["remotes", "list"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("prune=off"));
-
     workpot_cmd(home.path())
         .env("WORKPOT_CLI_DIR", &cli_dir)
         .args(["sync", "remote"])

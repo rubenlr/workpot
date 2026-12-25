@@ -31,6 +31,9 @@ impl Scope {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SyncRequest {
     pub scope: Scope,
+    /// Whether to delete local clones whose repo is gone from its host. A part of the request, so
+    /// that nobody who asks for it joins a sync without it, or the other way round.
+    pub prune_local: bool,
     pub config: Config,
 }
 
@@ -127,10 +130,16 @@ impl Turns {
         }
     }
 
-    /// Run `sync`, or wait for a running one that does the same and return its outcome.
-    pub(crate) fn sync(&self, request: SyncRequest, sync: impl FnOnce() -> Outcome) -> Outcome {
+    /// Run `sync`, or wait for a running one that does the same and return its outcome. Does not
+    /// start one that is not `wanted` any more when its turn comes.
+    pub(crate) fn sync(
+        &self,
+        request: SyncRequest,
+        wanted: &dyn Fn() -> bool,
+        sync: impl FnOnce() -> Outcome,
+    ) -> Outcome {
         let scope = Some(request.scope);
-        match self.join_or_start(Some(request), scope)? {
+        match self.join_or_start(Some(request), scope, wanted)? {
             Place::Started(turn) => turn.work(sync),
             Place::Joined(run) => run.outcome.get().cloned().unwrap_or_else(|| {
                 Err(ErrorBody::new(
@@ -149,7 +158,7 @@ impl Turns {
         wanted: &dyn Fn() -> bool,
         work: impl FnOnce() -> Outcome,
     ) -> Outcome {
-        match self.join_or_start(None, scope)? {
+        match self.join_or_start(None, scope, &|| true)? {
             Place::Started(turn) if wanted() => turn.work(work),
             _ => Err(ErrorBody::cancelled()),
         }
@@ -219,6 +228,7 @@ impl Turns {
         &self,
         sync: Option<SyncRequest>,
         scope: Option<Scope>,
+        wanted: &dyn Fn() -> bool,
     ) -> Result<Place<'_>, ErrorBody> {
         let mut queue = self.queue();
         loop {
@@ -238,6 +248,10 @@ impl Turns {
                     queue.waiting -= 1;
                 }
             }
+        }
+        // Before the turn begins, because somebody could join it.
+        if !wanted() {
+            return Err(ErrorBody::cancelled());
         }
         Ok(Place::Started(self.start(queue, sync, scope)))
     }
@@ -289,9 +303,12 @@ mod tests {
     fn request(scope: Scope) -> SyncRequest {
         SyncRequest {
             scope,
+            prune_local: false,
             config: Config::default(),
         }
     }
+
+    const WANTED: &dyn Fn() -> bool = &|| true;
 
     /// A joiner holds the run beside the queue and the turn itself.
     fn wait_for_joiners(turns: &Turns, joiners: usize) {
@@ -309,7 +326,7 @@ mod tests {
         let (started, wait_for_start) = mpsc::channel();
         thread::scope(|scope| {
             let runner = scope.spawn(move || {
-                turns.sync(request(Scope::Full), || {
+                turns.sync(request(Scope::Full), WANTED, || {
                     started.send(()).expect("started");
                     wait_for_joiners(turns, JOINERS);
                     work()
@@ -318,8 +335,11 @@ mod tests {
             wait_for_start.recv().expect("the sync starts");
             let joiners: Vec<_> = (0..JOINERS)
                 .map(|_| {
-                    scope
-                        .spawn(|| turns.sync(request(Scope::Full), || panic!("must join, not run")))
+                    scope.spawn(|| {
+                        turns.sync(request(Scope::Full), WANTED, || {
+                            panic!("must join, not run")
+                        })
+                    })
                 })
                 .collect();
             let mut outcomes: Vec<Outcome> = joiners
@@ -353,7 +373,7 @@ mod tests {
         for outcome in outcomes {
             assert_eq!(outcome.expect_err("no result").code, error_code::INTERNAL);
         }
-        let next = turns.sync(request(Scope::Full), || Ok(json!(2)));
+        let next = turns.sync(request(Scope::Full), WANTED, || Ok(json!(2)));
         assert_eq!(next, Ok(json!(2)));
     }
 
@@ -376,13 +396,14 @@ mod tests {
 
         thread::scope(|scope| {
             for sync_scope in [Scope::Full, Scope::Local, Scope::Remote] {
-                scope.spawn(move || turns.sync(request(sync_scope), work));
+                scope.spawn(move || turns.sync(request(sync_scope), WANTED, work));
             }
             let after_a_change = SyncRequest {
                 scope: Scope::Full,
+                prune_local: false,
                 config: changed_config,
             };
-            scope.spawn(|| turns.sync(after_a_change, work));
+            scope.spawn(|| turns.sync(after_a_change, WANTED, work));
             for _ in 0..2 {
                 scope.spawn(|| turns.alone(None, &|| true, work));
             }
@@ -401,6 +422,53 @@ mod tests {
         assert_eq!(turns.alone(None, &|| true, || Ok(json!(1))), Ok(json!(1)));
     }
 
+    /// Whoever asks for pruning must get it, and nobody else may.
+    #[test]
+    fn syncs_with_and_without_pruning_are_never_joined() {
+        for (runs_first, comes_second) in [(false, true), (true, false)] {
+            for scope in [Scope::Full, Scope::Remote] {
+                let turns = &Turns::default();
+                let pruning = |prune_local| SyncRequest {
+                    prune_local,
+                    ..request(scope)
+                };
+                let (started, wait_for_start) = mpsc::channel();
+                thread::scope(|threads| {
+                    let first = threads.spawn(move || {
+                        turns.sync(pruning(runs_first), WANTED, || {
+                            started.send(()).expect("started");
+                            let deadline = Instant::now() + HANG;
+                            while turns.queue().waiting == 0 {
+                                assert!(Instant::now() < deadline, "the second one has joined");
+                                thread::sleep(Duration::from_millis(1));
+                            }
+                            Ok(json!(runs_first))
+                        })
+                    });
+                    wait_for_start.recv().expect("start");
+
+                    let second =
+                        turns.sync(pruning(comes_second), WANTED, || Ok(json!(comes_second)));
+
+                    assert_eq!(second, Ok(json!(comes_second)));
+                    assert_eq!(first.join().expect("first"), Ok(json!(runs_first)));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn sync_that_nobody_wants_any_more_does_not_start_and_does_not_count() {
+        let turns = Turns::default();
+
+        let outcome = turns.sync(request(Scope::Full), &|| false, || panic!("must not start"));
+
+        assert_eq!(outcome.expect_err("no result").code, error_code::CANCELLED);
+        assert_eq!(turns.full_syncs(), 0);
+        let next = turns.sync(request(Scope::Full), WANTED, || Ok(json!(1)));
+        assert_eq!(next, Ok(json!(1)));
+    }
+
     #[test]
     fn only_work_that_syncs_shows_as_a_running_sync() {
         let turns = Turns::default();
@@ -413,7 +481,7 @@ mod tests {
             (Scope::Local, "local"),
             (Scope::Remote, "remote"),
         ] {
-            assert_eq!(turns.sync(request(scope), look), Ok(json!(name)));
+            assert_eq!(turns.sync(request(scope), WANTED, look), Ok(json!(name)));
         }
         let adds_a_root = turns.alone(Some(Scope::Local), wanted, look);
         assert_eq!(adds_a_root, Ok(json!("local")));
@@ -468,7 +536,7 @@ mod tests {
             wait_for_start.recv().expect("start");
 
             // One that a user asks for does not join it.
-            let of_user = turns.sync(request(Scope::Full), || Ok(json!("of the user")));
+            let of_user = turns.sync(request(Scope::Full), WANTED, || Ok(json!("of the user")));
 
             assert_eq!(of_user, Ok(json!("of the user")));
             let made_way = background.join().expect("background");
@@ -486,7 +554,7 @@ mod tests {
         let (started, wait_for_start) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(move || {
-                turns.sync(request(Scope::Full), || {
+                turns.sync(request(Scope::Full), WANTED, || {
                     started.send(()).expect("started");
                     // Long enough for the other one to wait; if it is late, it proves nothing.
                     thread::sleep(Duration::from_millis(100));
@@ -519,10 +587,10 @@ mod tests {
         let fail = || Err(ErrorBody::new(error_code::INTERNAL, "disk full"));
 
         turns
-            .sync(request(Scope::Full), fail)
+            .sync(request(Scope::Full), WANTED, fail)
             .expect_err("the failure");
         turns
-            .sync(request(Scope::Local), || Ok(Value::Null))
+            .sync(request(Scope::Local), WANTED, || Ok(Value::Null))
             .expect("local");
 
         assert_eq!(turns.full_syncs(), 1);

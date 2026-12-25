@@ -16,12 +16,14 @@ Push/pull via tray/`repo_sync` is **not** a catalog sync scope — those command
 ```bash
 workpot sync         # full orchestrator: remote catalog, then local catalog
 workpot sync local   # local catalog sync only
-workpot sync remote  # remote catalog only (index, auto-clone, prune per source policy)
+workpot sync remote  # remote catalog only (index, auto-clone per source policy)
+
+workpot sync --prune-local  # also delete clones of deleted repos, in this run only
 ```
 
 Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Only the one of the panel [keeps repos](#what-gets-into-the-catalog) whose watch root is no longer configured. Concurrent runs in the tray are guarded so overlapping triggers skip.
 
-`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
+`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. Only with `--prune-local`, it does not start any more when it still waits for its turn, and deletes no further clones. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
 
 ## In the background
 
@@ -34,7 +36,7 @@ When the system lets the service watch no more folders, it looks at the remainin
 **Full sync.** 30 minutes after the last full sync has ended, the service runs the next one. It does the same as `workpot sync`, except that it lists a remote source only when the last listing is older than `remote_sync_ttl_minutes`. So:
 
 - It fetches every repo, and clones the new repos of sources with `clone_policy = "auto"`. With the default `fetch` command, remote-tracking branches that are gone from the remote go here as well (`--prune`), and your `FETCH_HEAD` stays as it is.
-- **It deletes clones** of sources with `prune_removed = true` whose repo is gone from the host, when all [the checks](#removing-local-repos-that-disappeared-upstream-prune_removed) pass. You are not asked, and nothing has to be running but the service.
+- It deletes no clones. Only a sync that you start with [`--prune-local`](#deleting-clones-of-deleted-repos---prune-local) does that.
 - It keeps repos that you have added with `workpot repo add` when their folder is missing, because that may be on a drive that is not connected. `workpot sync` removes them.
 - It makes way when you ask for something that needs its turn, such as `workpot sync`, and starts again a minute later.
 - A sync that failed is not repeated before the next 30 minutes are over. `workpot status` shows what went wrong, including clones that failed.
@@ -174,7 +176,7 @@ Workpot never handles credentials: it shells out to the `gh` / `glab` CLIs you a
 workpot remotes add acme/platform --provider gitlab --host gitlab.example.com \
   --clone-root ~/code/acme --policy on-open
 workpot remotes list
-workpot remotes set platform --policy auto --prune-removed true
+workpot remotes set platform --policy auto
 workpot remotes remove platform          # local clones stay as ordinary repos
 workpot clone acme/platform/billing-api  # clone one indexed repo (any policy)
 ```
@@ -185,7 +187,7 @@ Sources live in `config.toml` as `[[remotes]]` (see [SETTINGS.md](../SETTINGS.md
 
 1. **List** — `gh api` / `glab api` with pagination; no database lock is held while talking to the network.
 2. **Index** — upsert into `remote_repos`; repos missing from a _complete_ listing are marked gone. An empty listing, a listing above `limits.max_remote_repos`, or any CLI error leaves the existing index untouched.
-3. **Prune** (when `prune_removed = true`) — see below.
+3. **Prune** (only with `--prune-local`) — see below.
 4. **Auto-clone** (when `clone_policy = "auto"`) — up to 4 clones in parallel; repos matching your `excludes` are skipped so `workpot repo remove` is respected.
 
 ### Clone policies
@@ -202,11 +204,29 @@ The tray **Clone** button and `workpot clone` work under every policy. Clones la
 
 A repo counts as cloned when a cataloged checkout has the same normalized remote URL (SSH, HTTPS and `.git` forms match), so a repo you cloned by hand is recognised too. Not-cloned repos show in the tray under **Not cloned** and in `workpot list` / `search` as `☁️ … (not cloned)`.
 
-### Removing local repos that disappeared upstream (`prune_removed`)
+### Deleting clones of deleted repos (`--prune-local`)
 
-Off by default. When it is on, every sync can delete clones, also one that the service runs [in the background](#in-the-background). A local clone is deleted only when **all** of these hold; otherwise it is kept and shown as "removed upstream":
+When a repo disappears from its host, its local clone stays and is shown as "removed upstream". No sync deletes it: not `workpot sync`, not the tray, and not the service [in the background](#in-the-background). There is no setting that changes this.
 
-- it is absent from a complete listing **and** a direct lookup of that repo returns 404 (an API error never leads to deletion);
+To delete such clones, ask for it:
+
+```bash
+workpot sync --prune-local         # full sync
+workpot sync remote --prune-local  # remote catalog only
+```
+
+This counts for that one run. At its end, it lists every clone whose repo is gone, with a `deleted:` line, or a `kept:` line with the reason:
+
+```text
+deleted: /Users/me/code/acme/old-api
+kept: /Users/me/code/acme/old-web (branch wip has no upstream)
+```
+
+A clone is deleted only when **all** of these hold:
+
+- its repo is absent from a complete listing that is not empty, **and** a direct lookup of that repo returns 404 while you are logged in. A host that is not reachable, for example without a VPN, has not deleted anything; neither has one that answers with another error;
+- the source still points to the host that had the repo;
+- the `origin` of the clone is that repo, and not a fork of it;
 - it is a plain checkout under the source's `clone_root` (bare layouts and repos with linked worktrees are kept);
 - no uncommitted changes, no untracked files, no stash, and no merge/rebase/cherry-pick in progress or conflicted files;
 - every local branch has an upstream and nothing is ahead of it;
@@ -214,6 +234,8 @@ Off by default. When it is on, every sync can delete clones, also one that the s
 - no submodules (`.gitmodules` or a non-empty `.git/modules`).
 
 GitHub and GitLab also answer 404 for a repo that your account may not see. So a clone that is clean and fully pushed is deleted as well when you lose access to its repo, or log `gh` or `glab` in with another account.
+
+When you have changed a source in `config.toml` or with `workpot remotes` while the sync runs, it deletes nothing more for that source.
 
 Any check that cannot be completed (for example an unreadable linked worktree entry) keeps the clone.
 

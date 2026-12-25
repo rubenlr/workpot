@@ -7,7 +7,7 @@ mod common;
 mod core_common;
 
 use common::{HANG, Service, Workspace, git_repo};
-use core_common::{FakeRemoteApi, gitlab_source, remote_info};
+use core_common::{FakeRemoteApi, gitlab_source, listing_for, make_bare, remote_info};
 use serde_json::json;
 use std::fs;
 use std::net::{TcpListener, TcpStream};
@@ -81,6 +81,26 @@ impl Scene {
 
     fn root(&self) -> PathBuf {
         self.workspace.path("code")
+    }
+
+    /// Clones `web`, whose repo then disappears from its host. Opens the gate, and closes it again.
+    fn add_clone_of_a_deleted_repo(&self) -> PathBuf {
+        self.release();
+        let upstream = self.workspace.path("upstream");
+        fs::create_dir(&upstream).expect("mkdir");
+        let bares = ["api", "web"].map(|name| make_bare(&upstream, name));
+        self.api
+            .set_listing(Ok(listing_for(&["api", "web"], &bares)));
+        let source = gitlab_source("acme", "acme/platform", &self.workspace.path("clones"));
+        let mut client = self.client();
+        client.add_remote(&source).expect("add");
+        client.sync_remote().expect("index");
+        let clone = client.clone_repo("web").expect("clone").local_path;
+        self.api.set_listing(Ok(listing_for(&["api"], &bares)));
+        let missing = "acme/platform/web".to_string();
+        self.api.missing.lock().expect("missing").insert(missing);
+        fs::remove_file(self.workspace.path("open")).expect("close the gate");
+        clone
     }
 
     /// Call the service on a thread and a connection of its own.
@@ -181,6 +201,97 @@ fn full_syncs_at_the_same_time_are_one_run_with_one_summary() {
     assert_eq!((first.local.added, first.remote.sources), (1, 1));
     assert_eq!(scene.api.calls(), 1);
     assert_eq!(scene.sync_runs(), 1);
+}
+
+#[test]
+fn sync_that_prunes_waits_for_one_that_does_not_and_then_runs_itself() {
+    let scene = Scene::new();
+    let clone = scene.add_clone_of_a_deleted_repo();
+    let plain = scene.start_held_sync(Client::sync_full);
+    let pruning = scene.start(Client::sync_full_and_prune);
+    pruning.assert_waits();
+    assert!(clone.join(".git").is_dir());
+
+    scene.release();
+
+    let plain = plain.finish().remote;
+    assert_eq!((plain.pruned, plain.prune_local), (0, None));
+    let report = pruning.finish().remote.prune_local.expect("asked for");
+    assert_eq!(report.deleted, [clone.display().to_string()]);
+    assert!(!clone.exists());
+}
+
+#[test]
+fn sync_that_does_not_prune_never_joins_one_that_does() {
+    let scene = Scene::new();
+    let first = scene.add_clone_of_a_deleted_repo();
+    let pruning = scene.start_held_sync(Client::sync_full_and_prune);
+    assert!(!first.exists(), "pruned before the fetch");
+    let plain = scene.start(Client::sync_full);
+    plain.assert_waits();
+
+    scene.release();
+
+    assert_eq!(pruning.finish().remote.pruned, 1);
+    let plain = plain.finish().remote;
+    assert_eq!((plain.pruned, plain.prune_local), (0, None));
+}
+
+/// Ctrl-C while another sync runs. A sync that deletes nothing goes on in that case.
+#[test]
+fn waiting_sync_prunes_nothing_after_its_client_has_gone() {
+    let scene = Scene::new();
+    let clone = scene.add_clone_of_a_deleted_repo();
+    let running = scene.start_held_sync(Client::sync_full);
+    let mut pruning = scene.service.as_ref().expect("running").raw();
+    pruning.send(&request("sync.full", json!({"prune_local": true})));
+    thread::sleep(A_WHILE);
+    drop(pruning);
+
+    scene.release();
+    running.finish();
+    // Waits for whatever has the turn.
+    scene.start(Client::sync_local).finish();
+
+    assert!(clone.join(".git").is_dir());
+}
+
+#[test]
+fn prune_local_is_off_unless_it_is_true() {
+    let scene = Scene::new();
+    let clone = scene.add_clone_of_a_deleted_repo();
+    scene.release();
+    let mut raw = scene.service.as_ref().expect("running").raw();
+    for method in ["sync.remote", "sync.full"] {
+        for params in [
+            json!({}),
+            json!({"prune_local": false}),
+            json!({"prune": true}),
+        ] {
+            let answer = raw.ask(&request(method, params.clone()));
+            let result = &answer["result"];
+            let remote = if method == "sync.full" {
+                &result["remote"]
+            } else {
+                result
+            };
+            assert_eq!(remote["pruned"], 0, "{method} {params}: {answer}");
+            assert_eq!(remote.get("prune_local"), None, "{answer}");
+        }
+        for params in [json!({"prune_local": "yes"}), json!({"prune_local": null})] {
+            let answer = raw.ask(&request(method, params));
+            assert_eq!(answer["error"]["code"], error_code::INVALID_PARAMS);
+        }
+    }
+    raw.ask(&request("sync.local", json!({"prune_local": true})));
+    assert!(clone.join(".git").is_dir());
+
+    let answer = raw.ask(&request("sync.remote", json!({"prune_local": true})));
+    assert_eq!(
+        answer["result"]["prune_local"],
+        json!({"deleted": [clone], "kept": []})
+    );
+    assert!(!clone.exists());
 }
 
 #[test]
