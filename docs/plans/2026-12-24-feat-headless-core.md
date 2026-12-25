@@ -551,6 +551,7 @@ Changes that the service writes itself (`roots add`, `excludes remove`, `remotes
 
 ### S12: Release the CLI as tarballs and a Homebrew formula
 
+status: done
 risk: high
 
 #### Deliverable
