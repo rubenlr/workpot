@@ -254,6 +254,12 @@ fn release_yml_publishes_only_outside_a_dry_run() {
         assert!(!text.contains("secrets."), "{job} must not use a secret");
         assert!(!text.contains("contents: write"), "{job} must not write");
     }
+    // Nothing is uploaded unchecked, and nothing reaches the tap that is not uploaded.
+    assert!(
+        release_job("github-release").contains("\n    needs: [prepare, validate-version, check]\n")
+    );
+    assert!(release_job("tap-update").contains("\n    needs: [prepare, github-release]\n"));
+    assert!(workflow_text("release.yml").contains("\npermissions:\n  contents: read\n"));
     assert!(release_job("tap-update").contains("secrets.HOMEBREW_TAP_TOKEN"));
     assert!(!release_job("github-release").contains("HOMEBREW_TAP_TOKEN"));
 }
@@ -282,7 +288,7 @@ fn release_yml_scripts_contain_no_expressions() {
 /// macOS runners are often unavailable, so nothing that runs on a pull request may need one.
 #[test]
 fn pull_request_workflows_use_no_macos_runner() {
-    assert!(!workflow_text("ci.yml").contains("runs-on: macos"));
+    assert!(!workflow_text("ci.yml").contains("macos-"));
     assert!(!workflow_text("release.yml").contains("pull_request:"));
 }
 

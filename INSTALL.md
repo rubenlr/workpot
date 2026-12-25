@@ -20,7 +20,7 @@ brew install rubenlr/workpot/workpot
 brew services start workpot
 ```
 
-The second command keeps the service running and starts it again at login. You can leave it out: then the first `workpot` command that needs the service starts one, which runs until you stop it or log out.
+The second command keeps the service running and starts it again at login. You can leave it out: then the first `workpot` command that needs the service starts one, which runs until you stop it or the computer shuts down.
 
 If such a service is already running, the one from Homebrew waits for it to end. Hand over with `workpot serve --stop`. `workpot status` shows what is running.
 

@@ -111,12 +111,16 @@ gh workflow run release.yml --ref <branch> -f tag=v0.0.0-smoke -f dry_run=true
 
 ### Recovery
 
-| Situation                                       | Action                                                                        |
-| ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| Artifacts failed but tag + GitHub Release exist | **Actions → release → Run workflow** — set `tag` to `vX.Y.Z`, `dry_run` false |
-| Only the tap update failed                      | Re-run the failed job. It changes nothing if the tap already has the release  |
-| Wrong tag vs `version` file                     | Upload fails at `validate-version` (expected)                                 |
-| Re-test the build from a branch                 | Start the smoke build by hand (see above)                                     |
+| Situation                                                | Action                                                                                      |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| A job failed or got no runner                            | Re-run the failed jobs of that run. Finished builds are used again                          |
+| Tag + GitHub Release exist, but re-running does not help | **Actions → release → Run workflow** — set `tag` to `vX.Y.Z`, `dry_run` false               |
+| Only the tap update failed                               | Re-run the failed job. It changes nothing if the tap already has the release or a newer one |
+| A release script or the formula template has a bug       | Fix it and release a new patch version, because both are taken from the tag                 |
+| Wrong tag vs `version` file                              | Upload fails at `validate-version` (expected)                                               |
+| Re-test the build from a branch                          | Start the smoke build by hand (see above)                                                   |
+
+**Run workflow** builds everything again, and the new tarballs have other checksums than the published ones. Until its tap update is through, `brew install` fails with a checksum error, so see that run to its end.
 
 Do **not** push `v*` tags manually for routine releases.
 

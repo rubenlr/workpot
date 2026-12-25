@@ -193,6 +193,33 @@ fn a_second_tap_update_for_the_same_release_succeeds_without_a_commit() {
 }
 
 #[test]
+fn tap_update_for_an_older_release_leaves_the_tap_alone() {
+    // (version in the tap, whether 1.2.3 replaces it)
+    for (current, replaced) in [
+        ("1.2.2", true),
+        ("1.2.3-rc1", true),
+        ("1.2.4", false),
+        ("1.10.0", false),
+    ] {
+        let release = Release::packed();
+        let formula = release.path("tap/Formula/workpot.rb");
+        fs::create_dir(release.path("tap/Formula")).expect("create dir");
+        fs::write(
+            &formula,
+            format!("url \"https://example.com/releases/download/v{current}/workpot.tar.gz\"\n"),
+        )
+        .expect("write formula");
+        release.git(&["add", "."]);
+        release.git(&["commit", "-q", "-m", "current"]);
+
+        assert_ok(&release.update_tap(VERSION));
+        let commits = release.git(&["rev-list", "--count", "HEAD"]);
+        assert_eq!(commits.trim() == "3", replaced, "tap at {current}");
+        assert_eq!(release.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
 fn tap_update_refuses_the_checksum_file_of_the_other_target() {
     let release = Release::packed();
     fs::copy(release.checksum_file(LINUX), release.checksum_file(MACOS)).expect("copy checksum");

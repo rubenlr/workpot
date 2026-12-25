@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Write the formula and README of one release into a checkout of the Homebrew tap, remove the
-# old cask, and commit. Does not push. Running it again for the same release changes nothing.
+# old cask, and commit. Does not push. Running it again for the same release changes nothing,
+# and so does running it for an older one than the tap has.
 # Usage: update-homebrew-tap.sh <version> <artifact-dir> <tap-checkout>
 set -euo pipefail
 
@@ -18,6 +19,17 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
   exit 1
 fi
 bash "$scripts/check-release-artifacts.sh" "$version" "$artifacts"
+
+# Repairing the files of an old release must not take the tap back to it. Compared without the
+# prerelease part, because `sort -V` puts 1.0.0-rc1 after 1.0.0.
+if [[ -f "$tap/Formula/workpot.rb" ]]; then
+  current="$(sed -n 's|.*/releases/download/v\([^/]*\)/.*|\1|p' "$tap/Formula/workpot.rb" | head -1)"
+  newest="$(printf '%s\n' "${current%%-*}" "${version%%-*}" | sort -V | tail -1)"
+  if [[ "$newest" != "${version%%-*}" ]]; then
+    echo "the tap has v${current}, which is newer than v${version}; leaving it as it is"
+    exit 0
+  fi
+fi
 
 formula="$(sed "s/@VERSION@/${version}/g" "$files/Formula/workpot.rb")"
 for checksum in "$artifacts"/*.sha256; do
