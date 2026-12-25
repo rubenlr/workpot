@@ -8,9 +8,9 @@
 //! - the clone's `origin` is that repo
 //! - the clone is a plain (non-bare) checkout under the source's `clone_root` with no linked
 //!   worktrees
-//! - no tracked changes, none that git was told not to look for, no untracked files, no stash, and no merge/rebase/cherry-pick/revert in
-//!   progress or conflicted files
-//! - every local branch has an upstream and nothing ahead of it, and its tip is on a
+//! - no tracked changes, none that git was told not to look for, no untracked files, no stash, and
+//!   no merge/rebase/cherry-pick/revert in progress or conflicted files
+//! - every local branch has an upstream and nothing ahead of it, and every ref is on a
 //!   remote-tracking ref
 //! - HEAD is not detached at a commit missing from every remote-tracking ref, and no local tag
 //!   points at such a commit
@@ -39,8 +39,11 @@ use std::path::Path;
 /// Every clone of a repo that its host does not list any more.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PruneReport {
-    /// Paths of the clones that are gone now. The folder of one can have been missing before.
+    /// Paths of the clones that this run has deleted.
     pub deleted: Vec<String>,
+    /// Paths of clones whose folder was not there any more. Only the catalog has forgotten them.
+    #[serde(default)]
+    pub missing: Vec<String>,
     pub kept: Vec<KeptClone>,
 }
 
@@ -51,6 +54,10 @@ pub struct KeptClone {
 }
 
 impl PruneReport {
+    pub fn is_empty(&self) -> bool {
+        self.deleted.is_empty() && self.missing.is_empty() && self.kept.is_empty()
+    }
+
     fn keep(&mut self, path: String, reason: &str) {
         let reason = printable(reason);
         self.kept.push(KeptClone { path, reason });
@@ -58,24 +65,35 @@ impl PruneReport {
 
     pub(crate) fn append(&mut self, mut other: Self) {
         self.deleted.append(&mut other.deleted);
+        self.missing.append(&mut other.missing);
         self.kept.append(&mut other.kept);
     }
 }
 
 impl fmt::Display for PruneReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.deleted.is_empty() && self.kept.is_empty() {
+        if self.is_empty() {
             return f.write_str("no local clone of a deleted repo");
         }
         let deleted = self
             .deleted
             .iter()
             .map(|path| format!("deleted: {}", on_one_line(path)));
+        let missing = self.missing.iter().map(|path| {
+            let path = on_one_line(path);
+            format!("missing: {path} (there was no folder to delete; removed from the catalog)")
+        });
         let kept = self.kept.iter().map(|clone| {
             let (path, reason) = (on_one_line(&clone.path), on_one_line(&clone.reason));
             format!("kept: {path} ({reason})")
         });
-        f.write_str(&deleted.chain(kept).collect::<Vec<_>>().join("\n"))
+        f.write_str(
+            &deleted
+                .chain(missing)
+                .chain(kept)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 }
 
@@ -181,6 +199,10 @@ fn placement_blocker(canonical: &Path, root: &Path) -> Result<Option<String>> {
 
 /// Content checks: nothing uncommitted, untracked, stashed, or unpushed would be lost.
 fn repo_state_blocker(canonical: &Path) -> Result<Option<String>> {
+    // First, because it can take long, and the user can edit a file meanwhile.
+    if let Some(reason) = inner_repo_blocker(canonical) {
+        return Ok(Some(reason));
+    }
     let repo = Repository::open(canonical)
         .map_err(|_| WorkpotError::GitUnavailable(canonical.to_path_buf()))?;
     let dirty = git::detect_dirty(&repo).unwrap_or_else(|e| {
@@ -237,9 +259,7 @@ fn repo_state_blocker(canonical: &Path) -> Result<Option<String>> {
     if let Some(reason) = branch_sync_blocker(canonical)? {
         return Ok(Some(reason));
     }
-    Ok(unpushed_refs_blocker(canonical)
-        .or_else(|| submodule_blocker(canonical))
-        .or_else(|| inner_repo_blocker(canonical)))
+    Ok(unpushed_refs_blocker(canonical).or_else(|| submodule_blocker(canonical)))
 }
 
 fn branch_sync_blocker(canonical: &Path) -> Result<Option<String>> {
@@ -255,7 +275,7 @@ fn branch_sync_blocker(canonical: &Path) -> Result<Option<String>> {
     })
 }
 
-/// Detached-HEAD commits, local tags and branches not contained in any remote-tracking ref. Failing to
+/// Detached-HEAD commits and refs not contained in any remote-tracking ref. Failing to
 /// determine one keeps the clone.
 fn unpushed_refs_blocker(canonical: &Path) -> Option<String> {
     match git::has_unpushed_detached_head(canonical) {
@@ -281,22 +301,36 @@ fn unpushed_refs_blocker(canonical: &Path) -> Option<String> {
         }
     }
     match git::find_unpushed_branch(canonical) {
-        Ok(None) => None,
-        Ok(Some(branch)) => Some(format!("branch {branch} is not on any remote branch")),
+        Ok(None) => {}
+        Ok(Some(branch)) => return Some(format!("branch {branch} is not on any remote branch")),
         Err(e) => {
             log::warn!(
                 "prune: branch check failed for {}: {e}; keeping",
                 canonical.display()
             );
-            Some("could not verify local branches are pushed".into())
+            return Some("could not verify local branches are pushed".into());
+        }
+    }
+    match git::find_unpushed_other_ref(canonical) {
+        Ok(None) => None,
+        Ok(Some(name)) => Some(format!("ref {name} is not on any remote branch")),
+        Err(e) => {
+            log::warn!(
+                "prune: ref check failed for {}: {e}; keeping",
+                canonical.display()
+            );
+            Some("could not verify other refs are pushed".into())
         }
     }
 }
 
 fn inner_repo_blocker(canonical: &Path) -> Option<String> {
-    match git::contains_another_repo(canonical) {
-        Ok(false) => None,
-        Ok(true) => Some("another repo is inside it".into()),
+    match git::find_inner_repo(canonical) {
+        Ok(None) => None,
+        Ok(Some(inner)) => {
+            let inner = inner.strip_prefix(canonical).unwrap_or(&inner);
+            Some(format!("another repo is inside it: {}", inner.display()))
+        }
         Err(e) => {
             log::warn!(
                 "prune: search for inner repos failed for {}: {e}; keeping",
@@ -349,8 +383,9 @@ pub fn prune_source(
     let mut report = PruneReport::default();
     for (record, local) in candidates(pool, source)? {
         match prune_one(pool, api, source, &record, &local, is_current) {
-            Ok(None) => report.deleted.push(local),
-            Ok(Some(reason)) => {
+            Ok(Pruned::Deleted) => report.deleted.push(local),
+            Ok(Pruned::Missing) => report.missing.push(local),
+            Ok(Pruned::Kept(reason)) => {
                 log::info!("prune {}: keeping {local}: {reason}", source.name);
                 report.keep(local, &reason);
             }
@@ -363,7 +398,12 @@ pub fn prune_source(
     Ok(report)
 }
 
-/// `Ok(None)` = deleted; `Ok(Some(reason))` = kept.
+enum Pruned {
+    Deleted,
+    Missing,
+    Kept(String),
+}
+
 fn prune_one(
     pool: &DbPool,
     api: &dyn RemoteApi,
@@ -371,19 +411,19 @@ fn prune_one(
     record: &RemoteRepoRecord,
     local: &str,
     is_current: &dyn Fn() -> bool,
-) -> Result<Option<String>> {
+) -> Result<Pruned> {
     if let Some(reason) = host_blocker(source, record) {
-        return Ok(Some(reason));
+        return Ok(Pruned::Kept(reason));
     }
     // Confirm with the host; a transient/API error must never lead to deletion.
     if api.repo_exists(source, &record.full_path, is_current)? {
         pool.with_write(|conn| mark_present(conn, &record.source_id, &record.full_path))?;
-        return Ok(Some("still exists upstream".into()));
+        return Ok(Pruned::Kept("still exists upstream".into()));
     }
 
     let local_path = Path::new(local);
     let Some(_turn) = RepoTurn::take_if_free(local_path) else {
-        return Ok(Some("it is just being changed".into()));
+        return Ok(Pruned::Kept("it is just being changed".into()));
     };
     let _folders = pool.lock_folders();
     let clone_root = source.resolved_clone_root();
@@ -393,24 +433,24 @@ fn prune_one(
             .canonicalize()
             .is_ok_and(|root| local_path.starts_with(root))
         {
-            return Ok(Some(
+            return Ok(Pruned::Kept(
                 "its folder is missing, and not under a clone_root that is there".into(),
             ));
         }
         // Already gone from disk; just drop the catalog row.
         delete_location(pool, local)?;
-        return Ok(None);
+        return Ok(Pruned::Missing);
     }
     if let Some(reason) = deletion_blocker(local_path, &clone_root, record)? {
-        return Ok(Some(reason));
+        return Ok(Pruned::Kept(reason));
     }
     if !is_current() {
-        return Ok(Some(
+        return Ok(Pruned::Kept(
             "its remote source was changed meanwhile, or the sync was given up".into(),
         ));
     }
     if !is_cataloged(pool, local)? {
-        return Ok(Some(
+        return Ok(Pruned::Kept(
             "the user removed it from the catalog meanwhile".into(),
         ));
     }
@@ -425,7 +465,7 @@ fn prune_one(
         log::warn!("prune: {local} is deleted, but still in the catalog: {e}");
     }
     log::info!("pruned {local} (removed upstream: {})", record.full_path);
-    Ok(None)
+    Ok(Pruned::Deleted)
 }
 
 fn is_cataloged(pool: &DbPool, local: &str) -> Result<bool> {

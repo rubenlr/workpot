@@ -229,11 +229,13 @@ A clone is deleted only when **all** of these hold:
 - the `origin` of the clone is that repo, and not a fork of it;
 - it is a plain checkout under the source's `clone_root` (bare layouts and repos with linked worktrees are kept);
 - no uncommitted changes, no files whose changes git was told to ignore (`--skip-worktree`, `--assume-unchanged`, sparse checkout), no untracked files, no stash, and no merge/rebase/cherry-pick in progress or conflicted files;
-- every local branch has an upstream, nothing is ahead of it, and its commits are on a remote-tracking branch;
+- every local branch has an upstream, nothing is ahead of it, and the commits of every other ref are on a remote-tracking branch as well;
 - HEAD is not detached at a commit missing from every remote-tracking branch, and no local tag points at such a commit;
 - no submodules (`.gitmodules` or a non-empty `.git/modules`), and no other repo in one of its folders, ignored folders included.
 
 GitHub and GitLab also answer 404 for a repo that your account may not see. So a clone that is clean and fully pushed is deleted as well when you lose access to its repo, or log `gh` or `glab` in with another account.
+
+A clone whose folder does not exist gets a `missing:` line and leaves the catalog. When the `clone_root` is missing too, for example on a disk that is not mounted, the clone is kept.
 
 When you have changed a source in `config.toml` or with `workpot remotes` while the sync runs, it deletes nothing more for that source.
 

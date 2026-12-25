@@ -704,7 +704,11 @@ fn print_pruned(summary: &RemoteSyncSummary) -> anyhow::Result<()> {
     let Some(report) = &summary.prune_local else {
         anyhow::bail!("--prune-local was ignored: {}", errors::older_build());
     };
-    println!("{report}");
+    if report.is_empty() && summary.errors > 0 {
+        println!("found no local clone of a deleted repo, but not everything went well");
+    } else {
+        println!("{report}");
+    }
     Ok(())
 }
 

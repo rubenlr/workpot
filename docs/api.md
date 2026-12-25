@@ -123,7 +123,8 @@ The result of `sync.remote` then has the key `prune_local`, also when there was 
 
 | Key       | Type             | Meaning                                                                                  |
 | --------- | ---------------- | ---------------------------------------------------------------------------------------- |
-| `deleted` | array of strings | Paths of the clones that are gone now                                                    |
+| `deleted` | array of strings | Paths of the clones that this sync has deleted                                           |
+| `missing` | array of strings | Paths of clones whose folder was not there. They are only removed from the catalog       |
 | `kept`    | array of objects | Other clones whose repo is gone from the host: `path`, and `reason`, which is for people |
 
 - **When the key is missing,** the service is older than this parameter and has ignored it. Tell your user to restart the service.

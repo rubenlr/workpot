@@ -290,7 +290,7 @@ fn prune_local_is_off_unless_it_is_true() {
     let answer = raw.ask(&request("sync.remote", json!({"prune_local": true})));
     assert_eq!(
         answer["result"]["prune_local"],
-        json!({"deleted": [clone], "kept": []})
+        json!({"deleted": [clone], "missing": [], "kept": []})
     );
     assert!(!clone.exists());
 }

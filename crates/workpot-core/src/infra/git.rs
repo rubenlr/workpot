@@ -356,9 +356,9 @@ pub(crate) fn hides_changes(repo: &Repository) -> std::result::Result<bool, git2
     }))
 }
 
-/// True when a folder in the checkout, at any depth, is a repo of its own. Git says nothing about
-/// one in an ignored folder. Does not follow symbolic links.
-pub(crate) fn contains_another_repo(checkout: &Path) -> std::io::Result<bool> {
+/// The first folder in the checkout, at any depth, that is a repo of its own, if any. Git says
+/// nothing about one in an ignored folder. Does not follow symbolic links.
+pub(crate) fn find_inner_repo(checkout: &Path) -> std::io::Result<Option<PathBuf>> {
     let own_git_dir = checkout.join(".git");
     let mut folders = vec![checkout.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -369,20 +369,20 @@ pub(crate) fn contains_another_repo(checkout: &Path) -> std::io::Result<bool> {
                 continue;
             }
             if entry.file_name() == ".git" {
-                return Ok(true);
+                return Ok(Some(folder));
             }
             if entry.file_type()?.is_dir() {
                 let is_bare_repo = path.join("HEAD").is_file()
                     && path.join("objects").is_dir()
                     && path.join("refs").is_dir();
                 if is_bare_repo {
-                    return Ok(true);
+                    return Ok(Some(path));
                 }
                 folders.push(path);
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Return the first path under `repo_path` with untracked files, if any.
@@ -469,22 +469,34 @@ pub fn has_unpushed_detached_head(repo_path: &Path) -> Result<bool> {
 
 /// Name of the first local tag whose commit no remote-tracking ref contains, if any.
 pub fn find_unpushed_tag(repo_path: &Path) -> Result<Option<String>> {
-    find_unpushed(repo_path, "refs/tags/*")
+    find_unpushed(repo_path, |name| name.starts_with(b"refs/tags/"))
 }
 
 /// Name of the first local branch whose tip no remote-tracking ref contains, if any. Unlike
 /// [`check_all_branches_synced`], this is not misled by a branch that tracks another local one.
 pub(crate) fn find_unpushed_branch(repo_path: &Path) -> Result<Option<String>> {
-    find_unpushed(repo_path, "refs/heads/*")
+    find_unpushed(repo_path, |name| name.starts_with(b"refs/heads/"))
 }
 
-fn find_unpushed(repo_path: &Path, refs: &str) -> Result<Option<String>> {
+/// Name of the first ref whose commit no remote-tracking ref contains, if any. Leaves out branches,
+/// tags and the stash, which have checks of their own. Tools keep work under such refs.
+pub(crate) fn find_unpushed_other_ref(repo_path: &Path) -> Result<Option<String>> {
+    const CHECKED_ELSEWHERE: [&[u8]; 3] = [b"refs/remotes/", b"refs/heads/", b"refs/tags/"];
+    find_unpushed(repo_path, |name| {
+        name != b"refs/stash" && !CHECKED_ELSEWHERE.iter().any(|dir| name.starts_with(dir))
+    })
+}
+
+fn find_unpushed(repo_path: &Path, is_meant: impl Fn(&[u8]) -> bool) -> Result<Option<String>> {
     let repo = Repository::open(repo_path)
         .map_err(|_| WorkpotError::GitUnavailable(repo_path.to_path_buf()))?;
     let git_err = |_: git2::Error| WorkpotError::GitUnavailable(repo_path.to_path_buf());
     let tips = remote_tip_oids(&repo).map_err(git_err)?;
-    for reference in repo.references_glob(refs).map_err(git_err)? {
+    for reference in repo.references().map_err(git_err)? {
         let reference = reference.map_err(git_err)?;
+        if !is_meant(reference.name_bytes()) {
+            continue;
+        }
         let name = reference.shorthand().unwrap_or("<non-UTF-8>").to_string();
         let commit = match reference.peel_to_commit() {
             Ok(commit) => commit,

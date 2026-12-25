@@ -193,7 +193,7 @@ fn sync_one_source(
     }
 }
 
-/// Returns how many clones were deleted.
+/// Returns how many clones are gone.
 fn add_report(
     summary: &mut RemoteSyncSummary,
     source: &RemoteSource,
@@ -201,9 +201,9 @@ fn add_report(
 ) -> u32 {
     match report {
         Ok(report) => {
-            let deleted = u32::try_from(report.deleted.len()).unwrap_or(u32::MAX);
+            let gone = report.deleted.len() + report.missing.len();
             summary.prune_local.get_or_insert_default().append(report);
-            deleted
+            u32::try_from(gone).unwrap_or(u32::MAX)
         }
         Err(e) => {
             log::warn!("prune {}: {e}", source.name);

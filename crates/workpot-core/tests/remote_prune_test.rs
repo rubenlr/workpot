@@ -124,7 +124,7 @@ fn prune_deletes_clean_pushed_clone_removed_upstream() {
     assert_eq!(summary.pruned, 1);
     let report = PruneReport {
         deleted: vec![web.display().to_string()],
-        kept: Vec::new(),
+        ..PruneReport::default()
     };
     assert_eq!(summary.prune_local, Some(report));
     assert!(!web.exists());
@@ -876,6 +876,11 @@ fn prune_drops_the_catalog_row_when_the_checkout_is_already_gone_from_disk() {
     assert_eq!(summary.pruned, 1, "{summary:?}");
     assert_eq!(e.ctx.list_repos().expect("repos").len(), 1);
     assert!(e.ctx.removed_upstream_paths().expect("flags").is_empty());
+    let report = PruneReport {
+        missing: vec![web.display().to_string()],
+        ..PruneReport::default()
+    };
+    assert_eq!(summary.prune_local, Some(report), "nothing was deleted");
 }
 
 #[test]
@@ -907,7 +912,7 @@ fn prune_keeps_clone_with_another_repo_in_an_ignored_folder() {
                 std::fs::create_dir_all(&inner).expect("mkdir");
                 git_in(&inner, init);
             },
-            "another repo is inside it",
+            &format!("another repo is inside it: {folder}"),
         );
     }
 }
@@ -953,6 +958,35 @@ fn prune_keeps_clone_whose_branches_track_only_each_other() {
         },
         "branch a is not on any remote branch",
     );
+}
+
+#[test]
+fn prune_keeps_clone_with_commits_that_only_another_ref_holds() {
+    for name in ["wip/x", "stash-backup/x"] {
+        assert_kept(
+            |web| {
+                git_in(web, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+                git_in(web, &["update-ref", &format!("refs/{name}"), "HEAD"]);
+                git_in(web, &["reset", "-q", "--hard", "origin/main"]);
+            },
+            &format!("ref {name} is not on any remote branch"),
+        );
+    }
+}
+
+#[test]
+fn clones_that_cannot_be_looked_up_are_an_error() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let break_lookup = "ALTER TABLE project_remotes RENAME TO hidden";
+    let source = e.ctx.config().expect("config").remote("acme").cloned();
+    let db = e.ctx.db();
+    db.with_write(|conn| Ok(conn.execute_batch(break_lookup)?))
+        .expect("break");
+
+    let report = remote_prune::prune_source(db, e.api.as_ref(), &source.expect("source"), &|| true);
+
+    assert!(report.is_err(), "{report:?}");
+    assert!(web.join(".git").is_dir());
 }
 
 #[test]

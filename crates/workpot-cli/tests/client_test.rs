@@ -361,6 +361,24 @@ fn older_service_that_ignores_prune_local_is_no_success() {
 }
 
 #[test]
+fn prune_local_does_not_claim_that_there_was_nothing_when_it_could_not_look() {
+    const HELLO: &str =
+        r#"{"id":1,"result":{"service_version":"0.0.1","protocol":1,"pid":7,"started_at":1}}"#;
+    const REMOTE: &str = r#"{"id":2,"result":{"sources":1,"skipped_ttl":0,"indexed":1,"added":0,"gone":1,"cloned":0,"pruned":0,"errors":1,"source_errors":[{"source":"acme","message":"no answer"}],"prune_local":{"deleted":[],"missing":[],"kept":[]}}}"#;
+    let home = Home::new();
+    let service = answer_clients(&home, vec![vec![HELLO, REMOTE]]);
+
+    let output = home.output(&["sync", "remote", "--prune-local"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.ends_with("found no local clone of a deleted repo, but not everything went well\n"),
+        "{stdout}"
+    );
+    service.join().expect("service");
+}
+
+#[test]
 fn relative_paths_lead_from_the_directory_of_the_command() {
     let home = Home::new();
     let (one, two) = (home.path().join("one"), home.path().join("two"));
