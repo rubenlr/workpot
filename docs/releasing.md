@@ -22,7 +22,7 @@ Updates: `crates/workpot-core/Cargo.toml`, `crates/workpot-service/Cargo.toml`, 
 3. Run `just version` and commit `version`, `CHANGELOG.md`, and all synced files.
 4. Merge when CI is green (including **release-check**).
 
-On push to `master`, [`release-publish.yml`](../.github/workflows/release-publish.yml) compares `version` to the latest tag. If it increased, it creates tag `vX.Y.Z`, a GitHub Release from the changelog section, then chains [`release.yml`](../.github/workflows/release.yml) to build/upload macOS artifacts and update the Homebrew tap.
+On push to `master`, [`release-publish.yml`](../.github/workflows/release-publish.yml) compares `version` to the latest tag. If it increased, it creates tag `vX.Y.Z`, a GitHub Release from the changelog section, then chains [`release.yml`](../.github/workflows/release.yml) to build and upload the tarballs and update the Homebrew tap.
 
 **Feature PRs** that do not touch `version` or `CHANGELOG.md`: `release-check` skips — no bump required.
 
@@ -41,7 +41,7 @@ flowchart LR
   CI --> Merge[Merge to master]
   Merge --> Pub[release-publish]
   Pub -->|"version gt latest tag"| Tag["tag vX.Y.Z + GitHub Release"]
-  Tag --> Bin[release.yml: tarball + checksums + tap-update]
+  Tag --> Bin[release.yml: 2 tarballs + checksums + tap-update]
 ```
 
 ## PR gate: release-check
@@ -58,43 +58,63 @@ When a PR changes `version` or `CHANGELOG.md`, CI runs `scripts/check-release-pr
 
 ## Artifacts per release
 
-| Artifact                              | Runner         | Contents                                                                                                                        |
-| ------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `Workpot-X.Y.Z-aarch64.tar.gz`        | `macos-latest` | `Workpot.app` (with `workpot-tray` Tauri binary and `workpot` CLI binary at `Contents/MacOS/workpot`), managed by Homebrew cask |
-| `Workpot-X.Y.Z-aarch64.tar.gz.sha256` | `macos-latest` | SHA-256 checksum for the tarball                                                                                                |
+| Artifact                                               | Runner         | Contents                                                   |
+| ------------------------------------------------------ | -------------- | ---------------------------------------------------------- |
+| `workpot-X.Y.Z-aarch64-apple-darwin.tar.gz`            | `macos-latest` | The `workpot` binary for macOS on Apple silicon, `LICENSE` |
+| `workpot-X.Y.Z-aarch64-apple-darwin.tar.gz.sha256`     | `macos-latest` | SHA-256 checksum of that tarball                           |
+| `workpot-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz`        | `ubuntu-24.04` | The `workpot` binary for Linux on x86_64, `LICENSE`        |
+| `workpot-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz.sha256` | `ubuntu-24.04` | SHA-256 checksum of that tarball                           |
 
-## Signing and notarization policy
+The Ubuntu image decides which glibc the Linux binary needs. `scripts/check-release-binary.sh` allows 2.39 at most and no library beyond glibc and libgcc. If you change the image, change that script and [INSTALL.md](../INSTALL.md#requirements) with it.
 
-Workpot ships unsigned (no Apple Developer account). Distribution security is provided by Homebrew's `sha256` checksum verification on `brew install` and `brew upgrade`. The `postflight xattr -dr com.apple.quarantine` stanza in the Homebrew cask handles Gatekeeper. See `docs/distribution-strategy.md` for rationale.
+The binaries are not signed or notarised; Homebrew checks their SHA-256. See [distribution-strategy.md](distribution-strategy.md) for the reasons.
+
+## Release scripts
+
+`release.yml` calls these scripts, and `crates/workpot-cli/tests/release_scripts_test.rs` tests the three that pack and publish:
+
+| Script                               | Does                                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `scripts/check-release-binary.sh`    | Checks the libraries, and on Linux the glibc version, that a binary needs                                                            |
+| `scripts/package-release.sh`         | Packs one binary as a tarball with a checksum file                                                                                   |
+| `scripts/check-release-artifacts.sh` | Requires exactly two tarballs and two checksum files, and that each checksum belongs to its tarball                                  |
+| `scripts/update-homebrew-tap.sh`     | Writes `Formula/workpot.rb` and `README.md` from `docs/homebrew-tap-files` into a checkout of the tap, removes the cask, and commits |
+
+After a change to the formula template, check a rendered copy with `brew style` and `brew audit --strict`. Both need the file in a tap, and `brew style` turns on Homebrew's developer mode, so use a container (`ghcr.io/homebrew/brew`) rather than your own Homebrew.
 
 ## Release tag contract checklist
 
 For every release tag (`vX.Y.Z`), keep these contracts aligned:
 
-1. **Smoke build:** `release.yml`, started by hand with `dry_run` and tag `v0.0.0-smoke`, must pass and validate only: `Workpot-0.0.0-smoke-aarch64.tar.gz` + `.sha256`
-2. **Published release:** `release.yml` must upload: `Workpot-X.Y.Z-aarch64.tar.gz` + `.sha256`
-3. **Tap auto-update:** after GitHub Release upload, `tap-update` job must push a version bump commit to `rubenlr/homebrew-workpot`
+1. **Smoke build:** `release.yml`, started by hand with `dry_run` and tag `v0.0.0-smoke`, must pass with exactly the four files above, named for `0.0.0-smoke`.
+2. **Published release:** the same four files, named for `X.Y.Z`, are on the GitHub Release.
+3. **Tap:** the `tap-update` job has pushed a commit to `rubenlr/homebrew-workpot`, and the formula there has the version and checksums of the published files.
 
 If any of these three disagree on tag or artifact names, treat the release as failed.
 
 ## Testing releases
 
-| Phase        | Trigger                                                                         | Proves                                              | Does not create     |
-| ------------ | ------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------- |
-| **Smoke**    | [release.yml](../.github/workflows/release.yml), started by hand with `dry_run` | aarch64-only tarball names/checksums match contract | Tag, GitHub Release |
-| **PR**       | `release-check` (when bumping version)                                          | Version sync + changelog                            | Tag                 |
-| **master**   | [release-publish.yml](../.github/workflows/release-publish.yml) on version bump | Tag + GitHub Release + artifact upload + tap update | —                   |
-| **Recovery** | `workflow_dispatch` on `release.yml`                                            | Re-upload artifacts for existing tag                | New version         |
+| Phase        | Trigger                                                                         | Proves                                                                                      | Does not create                 |
+| ------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------- |
+| **Smoke**    | [release.yml](../.github/workflows/release.yml), started by hand with `dry_run` | Both targets build, the four files are right, and the tap update works on a copy of the tap | Tag, GitHub Release, tap commit |
+| **PR**       | `release-check` (when bumping version)                                          | Version sync + changelog                                                                    | Tag                             |
+| **master**   | [release-publish.yml](../.github/workflows/release-publish.yml) on version bump | Tag + GitHub Release + artifact upload + tap update                                         | —                               |
+| **Recovery** | `workflow_dispatch` on `release.yml`                                            | Re-upload artifacts for existing tag                                                        | New version                     |
 
 ### Smoke build (`dry_run`)
 
-Pull requests do not build the bundle, because they use no macOS runner. After a change to the release workflows or the bundle, start it by hand: **Actions → release → Run workflow**, choose the branch, set `tag` to `v0.0.0-smoke` and `dry_run` to true. It checks out that branch, skips tag validation and `gh release upload`, validates the aarch64 tarball contract, uploads smoke artifacts (7-day retention).
+Pull requests do not build the tarballs, because they use no macOS runner; they only test the scripts. After a change to the release workflow, start a smoke build by hand: **Actions → release → Run workflow**, choose the branch, set `tag` to `v0.0.0-smoke` and `dry_run` to true. It builds that branch, checks the files, rehearses the tap update on a fresh clone of the tap, and keeps the files as workflow artifacts for 7 days. The jobs that publish are skipped, and no secret is used.
+
+```bash
+gh workflow run release.yml --ref <branch> -f tag=v0.0.0-smoke -f dry_run=true
+```
 
 ### Recovery
 
 | Situation                                       | Action                                                                        |
 | ----------------------------------------------- | ----------------------------------------------------------------------------- |
 | Artifacts failed but tag + GitHub Release exist | **Actions → release → Run workflow** — set `tag` to `vX.Y.Z`, `dry_run` false |
+| Only the tap update failed                      | Re-run the failed job. It changes nothing if the tap already has the release  |
 | Wrong tag vs `version` file                     | Upload fails at `validate-version` (expected)                                 |
 | Re-test the build from a branch                 | Start the smoke build by hand (see above)                                     |
 
@@ -102,11 +122,11 @@ Do **not** push `v*` tags manually for routine releases.
 
 ## Workflows reference
 
-| Workflow                                                        | Role                                                                                   |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| [release-publish.yml](../.github/workflows/release-publish.yml) | Push to `master` → tag + GitHub Release + chain `release.yml` when `version` increases |
-| [release.yml](../.github/workflows/release.yml)                 | Smoke build (`dry_run`), macOS build, `gh release upload`, Homebrew tap update         |
-| [ci.yml](../.github/workflows/ci.yml)                           | PR tests, coverage, SonarCloud, release-check. Push to `master` → SonarCloud scan      |
+| Workflow                                                        | Role                                                                                     |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [release-publish.yml](../.github/workflows/release-publish.yml) | Push to `master` → tag + GitHub Release + chain `release.yml` when `version` increases   |
+| [release.yml](../.github/workflows/release.yml)                 | Smoke build (`dry_run`), macOS and Linux build, `gh release upload`, Homebrew tap update |
+| [ci.yml](../.github/workflows/ci.yml)                           | PR tests, coverage, SonarCloud, release-check. Push to `master` → SonarCloud scan        |
 
 ## Squash commit = PR title + description
 
@@ -120,6 +140,6 @@ Manual: **Settings → General → Pull requests** → _Allow squash merging_ �
 
 Conventional **PR titles** (`feat:`, `fix:`, …) group changelog entries you write manually; they do not auto-bump the version.
 
-## Distribution: Homebrew tap + cask
+## Distribution: Homebrew formula
 
-Workpot is distributed via `brew tap rubenlr/workpot` + `brew install rubenlr/workpot/workpot`. The cask installs `Workpot.app` in `/Applications` and symlinks the CLI binary onto `PATH`. See `docs/distribution-strategy.md` for the full decision record.
+Users install with `brew install rubenlr/workpot/workpot` and run the service with `brew services start workpot`. See [INSTALL.md](../INSTALL.md) for users and [distribution-strategy.md](distribution-strategy.md) for the decisions.

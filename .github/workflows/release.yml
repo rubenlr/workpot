@@ -1,7 +1,7 @@
 name: release
 
-# Builds macOS aarch64 combined Workpot.app+CLI tarball + checksum,
-# then uploads to an existing GitHub Release and updates the Homebrew tap.
+# Builds the `workpot` CLI for macOS (arm64) and Linux (x86_64) as tarballs with checksums,
+# then uploads them to an existing GitHub Release and updates the Homebrew tap.
 # Invoked by: release-publish.yml (after tagging) or workflow_dispatch (dry_run for a smoke build).
 # Not run on pull requests: they do not use macOS runners.
 
@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: Smoke mode — build matrix only, no release upload
+        description: Smoke mode — build and check only, publish nothing
         type: boolean
         default: false
   workflow_dispatch:
@@ -23,13 +23,12 @@ on:
         required: true
         type: string
       dry_run:
-        description: Smoke mode — build matrix only, no release upload
+        description: Smoke mode — build and check only, publish nothing
         type: boolean
         default: false
 
 env:
   CARGO_TERM_COLOR: always
-  RELEASE_TAG: ${{ inputs.tag || github.event.inputs.tag }}
 
 permissions:
   contents: read
@@ -37,7 +36,7 @@ permissions:
 # Real releases serialize per tag; dry_run smoke uses a unique group so a stuck
 # smoke build does not block a release.
 concurrency:
-  group: ${{ inputs.dry_run && format('release-smoke-{0}', github.run_id) || format('release-{0}', inputs.tag || github.event.inputs.tag) }}
+  group: ${{ inputs.dry_run && format('release-smoke-{0}', github.run_id) || format('release-{0}', inputs.tag) }}
   cancel-in-progress: ${{ inputs.dry_run }}
 
 jobs:
@@ -47,22 +46,37 @@ jobs:
     outputs:
       dry_run: ${{ steps.flags.outputs.dry_run }}
       checkout_ref: ${{ steps.flags.outputs.checkout_ref }}
+      tag: ${{ steps.flags.outputs.tag }}
+      version: ${{ steps.flags.outputs.version }}
     steps:
       - id: flags
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          if [ "${{ inputs.dry_run }}" = "true" ] || [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-            echo "dry_run=true" >> "$GITHUB_OUTPUT"
-            echo "checkout_ref=${{ github.sha }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "dry_run=false" >> "$GITHUB_OUTPUT"
-            echo "checkout_ref=${{ inputs.tag || github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "not a release tag: $TAG" >&2
+            exit 1
           fi
+          if [ "$DRY_RUN" = "true" ]; then
+            dry_run=true
+            checkout_ref="$GITHUB_SHA"
+          else
+            dry_run=false
+            checkout_ref="refs/tags/$TAG"
+          fi
+          {
+            echo "dry_run=$dry_run"
+            echo "checkout_ref=$checkout_ref"
+            echo "tag=$TAG"
+            echo "version=${TAG#v}"
+          } >> "$GITHUB_OUTPUT"
 
   ensure-master:
     name: ensure release is on master
     needs: prepare
-    if: needs.prepare.outputs.dry_run != 'true'
+    if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +86,7 @@ jobs:
 
       - name: Require version tag on master
         env:
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           git fetch origin master
@@ -86,128 +100,127 @@ jobs:
   validate-version:
     name: validate release version
     needs: [prepare, ensure-master]
-    if: needs.prepare.outputs.dry_run != 'true'
+    if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-          fetch-depth: 0
-
-      - id: version
-        env:
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
-        run: |
-          set -euo pipefail
-          tag_version="${RELEASE_TAG#v}"
-          manifest_version="$(bash scripts/read-workspace-version.sh)"
-          if [ -z "$manifest_version" ]; then
-            echo "could not read version file (scripts/read-workspace-version.sh)" >&2
-            exit 1
-          fi
-          if [ "$tag_version" != "$manifest_version" ]; then
-            echo "tag version v${tag_version} does not match version file ${manifest_version}" >&2
-            exit 1
-          fi
-          echo "version=${tag_version}" >> "$GITHUB_OUTPUT"
-
-  bundle:
-    name: macos aarch64 app bundle
-    needs: [prepare, validate-version]
-    if: always() && (needs.prepare.outputs.dry_run == 'true' || needs.validate-version.result == 'success')
-    runs-on: macos-latest
-    env:
-      # Workspace Cargo target dir is repo-root `target/` (src-tauri is a workspace member).
-      MACOS_TARGET: aarch64-apple-darwin
-      BUNDLE_MACOS_DIR: target/aarch64-apple-darwin/release/bundle/macos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
-          fetch-depth: 0
+          persist-credentials: false
 
+      - name: Require the version file to match the tag
+        env:
+          TAG_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          manifest_version="$(bash scripts/read-workspace-version.sh)"
+          if [ "$TAG_VERSION" != "$manifest_version" ]; then
+            echo "tag version v${TAG_VERSION} does not match version file ${manifest_version:-(empty)}" >&2
+            exit 1
+          fi
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: [prepare, validate-version]
+    if: always() && (needs.prepare.outputs.dry_run == 'true' || needs.validate-version.result == 'success')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          # Not ubuntu-latest: the image decides which glibc the binary needs (check-release-binary.sh).
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      # No caches here: a release is built from its sources only.
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           install_args: rust
           cache: "false"
 
-      - uses: ./.github/actions/rust-cache
-        with:
-          shared-key: release-bundle
-          key: aarch64
-
-      - uses: ./.github/actions/pnpm-install
-        with:
-          cache: "false"
-
       - name: Build release CLI binary
-        run: cargo build --release -p workpot-cli --target "${MACOS_TARGET}"
-
-      - name: Build release app bundle
-        run: |
-          pnpm run build
-          pnpm exec tauri build --bundles app --config src-tauri/tauri.ci-build.json --target "${MACOS_TARGET}"
-
-      - name: Verify app bundle path
-        run: test -d "${BUNDLE_MACOS_DIR}/Workpot.app"
-
-      - name: Inject CLI binary into app bundle
-        run: cp "target/${MACOS_TARGET}/release/workpot" "${BUNDLE_MACOS_DIR}/Workpot.app/Contents/MacOS/workpot"
-
-      - name: Verify both binaries present
-        run: |
-          test -f "${BUNDLE_MACOS_DIR}/Workpot.app/Contents/MacOS/workpot-tray"
-          test -f "${BUNDLE_MACOS_DIR}/Workpot.app/Contents/MacOS/workpot"
-
-      - name: Create release tarball
         env:
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          # Link zlib into the binary instead of depending on whichever one the runner has.
+          LIBZ_SYS_STATIC: "1"
+        run: cargo build --release --locked -p workpot-cli --target "$TARGET"
+
+      - name: Check what the binary needs
+        run: bash scripts/check-release-binary.sh "target/$TARGET/release/workpot"
+
+      - name: Run the binary
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          archive="Workpot-${version}-aarch64.tar.gz"
-          checksum="${archive}.sha256"
-          tar -C "${BUNDLE_MACOS_DIR}" -czf "$archive" Workpot.app
-          shasum -a 256 "$archive" > "$checksum"
+          printed="$("target/$TARGET/release/workpot" --version)"
+          expected="workpot $(bash scripts/read-workspace-version.sh)"
+          if [ "$printed" != "$expected" ]; then
+            echo "the binary prints '$printed', expected '$expected'" >&2
+            exit 1
+          fi
 
-      # Smoke contract: aarch64 tarball + checksum only (no DMG / x86).
-      - name: Validate aarch64-only artifact contract
-        if: needs.prepare.outputs.dry_run == 'true'
-        env:
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
-        run: |
-          set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          archive="Workpot-${version}-aarch64.tar.gz"
-          checksum="${archive}.sha256"
-          test -f "$archive"
-          test -f "$checksum"
-          shasum -a 256 -c "$checksum"
-          for artifact in Workpot-*; do
-            case "$artifact" in
-              "$archive"|"$checksum")
-                ;;
-              *)
-                echo "unexpected artifact in smoke output: $artifact" >&2
-                exit 1
-                ;;
-            esac
-          done
+      - name: Pack tarball and checksum
+        run: bash scripts/package-release.sh "$VERSION" "$TARGET" "target/$TARGET/release/workpot" dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ needs.prepare.outputs.dry_run == 'true' && 'smoke-workpot-bundle-aarch64' || 'workpot-bundle-aarch64' }}
-          path: |
-            Workpot-*-aarch64.tar.gz
-            Workpot-*-aarch64.tar.gz.sha256
+          name: ${{ needs.prepare.outputs.dry_run == 'true' && 'smoke-workpot' || 'workpot' }}-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
           retention-days: ${{ needs.prepare.outputs.dry_run == 'true' && 7 || 90 }}
+
+  # Runs for a smoke build and for a release, before anything is published.
+  check:
+    name: check artifacts and formula
+    needs: [prepare, build]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Require two tarballs and two checksum files
+        run: |
+          ls -l artifacts
+          bash scripts/check-release-artifacts.sh "$VERSION" artifacts
+
+      - name: Rehearse the tap update on a copy
+        env:
+          GIT_AUTHOR_NAME: rehearsal
+          GIT_AUTHOR_EMAIL: rehearsal@example.com
+          GIT_COMMITTER_NAME: rehearsal
+          GIT_COMMITTER_EMAIL: rehearsal@example.com
+        run: |
+          set -euo pipefail
+          tap="$RUNNER_TEMP/tap"
+          git clone --quiet https://github.com/rubenlr/homebrew-workpot "$tap"
+          bash scripts/update-homebrew-tap.sh "$VERSION" artifacts "$tap"
+          git -C "$tap" show --stat
+          cat "$tap/Formula/workpot.rb"
+          ruby -c "$tap/Formula/workpot.rb"
+          bash scripts/update-homebrew-tap.sh "$VERSION" artifacts "$tap"
 
   github-release:
     name: github release
-    needs: [prepare, bundle, validate-version]
-    if: needs.prepare.outputs.dry_run != 'true'
+    needs: [prepare, validate-version, check]
+    if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -215,36 +228,39 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
-          pattern: workpot-bundle-*
+          pattern: workpot-*
           merge-multiple: true
 
-      - name: Upload macOS artifacts to GitHub Release
+      - name: Upload artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "$RELEASE_TAG" artifacts/* --clobber --repo "${{ github.repository }}"
+          gh release upload "$RELEASE_TAG" artifacts/* --clobber --repo "$GITHUB_REPOSITORY"
           echo "Uploaded artifacts to release ${RELEASE_TAG}"
 
   tap-update:
     name: update homebrew tap
-    needs: [prepare, github-release, validate-version]
-    if: needs.prepare.outputs.dry_run != 'true'
+    needs: [prepare, github-release]
+    if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Compute artifact SHA256 from published release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      # From the release, not from the build: the formula must match what users download.
+      - name: Download the published artifacts
         env:
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          archive="Workpot-${version}-aarch64.tar.gz"
-          gh release download "${RELEASE_TAG}" --pattern "${archive}.sha256" --repo rubenlr/workpot
-          sha256="$(awk '{print $1}' "${archive}.sha256")"
-          echo "SHA256=${sha256}" >> "$GITHUB_ENV"
-          echo "VERSION=${version}" >> "$GITHUB_ENV"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "workpot-${VERSION}-*" --dir artifacts
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -252,27 +268,13 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-workpot
 
-      - name: Sync tap repo
-        working-directory: homebrew-workpot
+      - name: Commit and push the formula
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: github-actions[bot]@users.noreply.github.com
         run: |
           set -euo pipefail
-          git pull --rebase origin HEAD
-
-      - name: Patch cask version and sha256
-        working-directory: homebrew-workpot
-        run: |
-          set -euo pipefail
-          sed -i "s/version \".*\"/version \"${VERSION}\"/" Casks/workpot.rb
-          sed -i "s/sha256 \".*\"/sha256 \"${SHA256}\"/" Casks/workpot.rb
-          grep -q "version \"${VERSION}\"" Casks/workpot.rb
-          grep -q "sha256 \"${SHA256}\"" Casks/workpot.rb
-
-      - name: Commit and push tap update
-        working-directory: homebrew-workpot
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Casks/workpot.rb
-          git commit -m "chore: bump workpot to v${VERSION}"
-          git push
+          bash scripts/update-homebrew-tap.sh "$VERSION" artifacts homebrew-workpot
+          git -C homebrew-workpot push
