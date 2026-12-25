@@ -364,7 +364,8 @@ fn list_and_search_print_exactly_the_documented_keys() {
 
     let everything = json(&scene.home, &["search", " ", "--json"]);
     assert_eq!(everything, list);
-    let found = json(&scene.home, &["search", "web", "--json"]);
+    // The search also looks at paths, and "web" alone can be in the random name of the home.
+    let found = json(&scene.home, &["search", "platform/web", "--json"]);
     contract.check(&found);
     assert_eq!(found["repos"], serde_json::json!([]));
     assert_eq!(found["uncloned"].as_array().map(Vec::len), Some(1));
