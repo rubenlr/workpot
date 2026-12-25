@@ -113,7 +113,7 @@ fn has_own_ssh_command(repo: Option<&Path>) -> bool {
 
 /// Run a command that [`forbid_questions`] has prepared, for as long as it takes.
 pub(crate) fn run(command: Command) -> io::Result<Finished> {
-    run_and_wait(command, |child| child.wait())
+    run_and_wait(command, Child::wait)
 }
 
 /// As [`run`], but ends the command when the patience does. That is an error.
