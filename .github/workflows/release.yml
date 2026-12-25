@@ -45,7 +45,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       dry_run: ${{ steps.flags.outputs.dry_run }}
-      checkout_ref: ${{ steps.flags.outputs.checkout_ref }}
       tag: ${{ steps.flags.outputs.tag }}
       version: ${{ steps.flags.outputs.version }}
     steps:
@@ -61,14 +60,11 @@ jobs:
           fi
           if [ "$DRY_RUN" = "true" ]; then
             dry_run=true
-            checkout_ref="$GITHUB_SHA"
           else
             dry_run=false
-            checkout_ref="refs/tags/$TAG"
           fi
           {
             echo "dry_run=$dry_run"
-            echo "checkout_ref=$checkout_ref"
             echo "tag=$TAG"
             echo "version=${TAG#v}"
           } >> "$GITHUB_OUTPUT"
@@ -78,6 +74,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
+    # The later jobs check out this commit, not the tag, which somebody could move meanwhile.
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,17 +84,19 @@ jobs:
           fetch-depth: 0
 
       - name: Require version tag on master
+        id: tag
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           git fetch origin master
           git fetch origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          tag_sha="$(git rev-parse "${RELEASE_TAG}")"
+          tag_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
           if ! git merge-base --is-ancestor "$tag_sha" origin/master; then
             echo "tag ${RELEASE_TAG} is not on origin/master" >&2
             exit 1
           fi
+          echo "sha=${tag_sha}" >> "$GITHUB_OUTPUT"
 
   validate-version:
     name: validate release version
@@ -105,7 +106,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          ref: ${{ needs.ensure-master.outputs.sha }}
           persist-credentials: false
 
       - name: Require the version file to match the tag
@@ -121,7 +122,7 @@ jobs:
 
   build:
     name: build (${{ matrix.target }})
-    needs: [prepare, validate-version]
+    needs: [prepare, ensure-master, validate-version]
     if: "!cancelled() && (needs.prepare.outputs.dry_run == 'true' || needs.validate-version.result == 'success')"
     strategy:
       fail-fast: false
@@ -139,7 +140,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          ref: ${{ needs.prepare.outputs.dry_run == 'true' && github.sha || needs.ensure-master.outputs.sha }}
           persist-credentials: false
 
       # No caches here: a release is built from its sources only.
@@ -180,7 +181,7 @@ jobs:
   # Runs for a smoke build and for a release, before anything is published.
   check:
     name: check artifacts and formula
-    needs: [prepare, build]
+    needs: [prepare, ensure-master, build]
     if: "!cancelled() && needs.build.result == 'success'"
     runs-on: ubuntu-latest
     env:
@@ -188,7 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          ref: ${{ needs.prepare.outputs.dry_run == 'true' && github.sha || needs.ensure-master.outputs.sha }}
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -242,7 +243,7 @@ jobs:
 
   tap-update:
     name: update homebrew tap
-    needs: [prepare, github-release]
+    needs: [prepare, ensure-master, github-release]
     if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     env:
@@ -250,7 +251,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          ref: ${{ needs.ensure-master.outputs.sha }}
           persist-credentials: false
 
       # From the release, not from the build: the formula must match what users download.

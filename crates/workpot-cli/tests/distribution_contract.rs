@@ -258,10 +258,34 @@ fn release_yml_publishes_only_outside_a_dry_run() {
     assert!(
         release_job("github-release").contains("\n    needs: [prepare, validate-version, check]\n")
     );
-    assert!(release_job("tap-update").contains("\n    needs: [prepare, github-release]\n"));
+    assert!(
+        release_job("tap-update")
+            .contains("\n    needs: [prepare, ensure-master, github-release]\n")
+    );
     assert!(workflow_text("release.yml").contains("\npermissions:\n  contents: read\n"));
     assert!(release_job("tap-update").contains("secrets.HOMEBREW_TAP_TOKEN"));
     assert!(!release_job("github-release").contains("HOMEBREW_TAP_TOKEN"));
+}
+
+/// Every job builds the commit that was found on master, not whatever the tag names by then.
+#[test]
+fn release_yml_checks_out_the_verified_commit() {
+    let verified = "needs.ensure-master.outputs.sha }}";
+    let or_dispatched = "ref: ${{ needs.prepare.outputs.dry_run == 'true' && github.sha || ";
+    for (job, expected) in [
+        ("validate-version", format!("ref: ${{{{ {verified}")),
+        ("build", format!("{or_dispatched}{verified}")),
+        ("check", format!("{or_dispatched}{verified}")),
+        ("tap-update", format!("ref: ${{{{ {verified}")),
+    ] {
+        let text = release_job(job);
+        let refs: Vec<_> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("ref:"))
+            .collect();
+        assert_eq!(refs, [expected.as_str()], "{job}");
+    }
 }
 
 /// Inputs reach a script through `env`, never as text inside it.
