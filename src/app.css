@@ -1,19 +1,21 @@
 @import "tailwindcss";
+@import "./lib/styles/tokens.css";
 
 /* App follows OS appearance; Storybook sets data-theme to match preview background. */
+@custom-variant not-forced-light (html:not([data-theme="light"]) &);
+@custom-variant forced-dark (html[data-theme="dark"] &);
+
 @custom-variant dark {
   @media (prefers-color-scheme: dark) {
-    html:not([data-theme="light"]) & {
+    @variant not-forced-light {
       @slot;
     }
   }
 
-  html[data-theme="dark"] & {
+  @variant forced-dark {
     @slot;
   }
 }
-
-@import "./lib/styles/tokens.css";
 
 html {
   color-scheme: light dark;

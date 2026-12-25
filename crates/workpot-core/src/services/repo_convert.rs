@@ -10,6 +10,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek};
@@ -391,7 +392,7 @@ fn existing_worktree_dir_names(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::io::Result::ok)
         .filter_map(|entry| entry.file_name().to_str().map(String::from))
         .collect()
 }
@@ -401,7 +402,7 @@ fn worktree_parent_dir(config: &MigrationConfig, project: &str, parent_dir: &Pat
     parent_dir
         .join(sample)
         .parent()
-        .map_or_else(|| parent_dir.join(project), |p| p.to_path_buf())
+        .map_or_else(|| parent_dir.join(project), Path::to_path_buf)
 }
 
 fn worktree_name_for_branch(
@@ -919,7 +920,7 @@ fn resolve_conversion_layout(
     let project = resolve_project_name(&config.migration, record);
     let folder_name = canonical
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(OsStr::to_str)
         .ok_or_else(|| WorkpotError::InvalidPath("invalid folder name".into()))?;
     let temp_path =
         canonical.with_file_name(format!("{folder_name}{}", config.migration.temp_suffix));

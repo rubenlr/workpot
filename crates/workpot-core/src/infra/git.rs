@@ -1,6 +1,7 @@
 use crate::domain::{BRANCH_UNBORN, GitState};
 use crate::error::{Result, WorkpotError};
 use git2::{ErrorCode, Repository, RepositoryState, Status, StatusOptions};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,7 +25,7 @@ pub fn scrub_git_env(cmd: &mut Command) {
 fn program_is_git(program: &str) -> bool {
     Path::new(program)
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(OsStr::to_str)
         .is_some_and(|name| name == "git" || name.eq_ignore_ascii_case("git.exe"))
 }
 

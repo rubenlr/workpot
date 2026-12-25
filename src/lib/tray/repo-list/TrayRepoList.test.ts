@@ -166,7 +166,7 @@ describe("TrayRepoList", () => {
       rest: [repo("a"), repo("b")],
     });
     const rows = container.querySelectorAll("[data-row-index]");
-    expect(rows.length).toBe(2);
+    expect(rows).toHaveLength(2);
   });
 
   it("mouseenter updates selected row", async () => {

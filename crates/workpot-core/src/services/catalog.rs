@@ -5,6 +5,7 @@ use crate::infra::live_config::LiveConfig;
 use crate::services::git_state::unix_now_secs;
 use rusqlite::{Connection, Row, params};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 const REPO_ROW_SELECT: &str = "SELECT path, name, registered_at, source, git_common_dir,
@@ -92,7 +93,7 @@ pub fn register_manual(conn: &Connection, config: &Config, path: &Path) -> Resul
     let path_key = canonical.display().to_string();
     let name = canonical
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(OsStr::to_str)
         .unwrap_or("unknown")
         .to_string();
 
@@ -276,7 +277,7 @@ pub(crate) fn repo_path_key(conn: &Connection, path: &Path) -> Result<String> {
             {
                 return Ok(display_key);
             }
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if let Some(name) = path.file_name().and_then(OsStr::to_str) {
                 // Suffix match only (`%/{basename}`), not substring — avoids `/tmp/foo-extra`
                 // matching a lookup for `foo`.
                 let suffix_pattern = format!("/{}", escape_like(name));
@@ -291,7 +292,7 @@ pub(crate) fn repo_path_key(conn: &Connection, path: &Path) -> Result<String> {
                     .filter(|p| {
                         Path::new(p)
                             .file_name()
-                            .and_then(|n| n.to_str())
+                            .and_then(OsStr::to_str)
                             .is_some_and(|n| n == name)
                     })
                     .collect();
@@ -473,7 +474,7 @@ pub fn upsert_scan(conn: &Connection, path: &Path, git_common_dir: &str) -> Resu
 
     let name = canonical
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(OsStr::to_str)
         .unwrap_or("unknown")
         .to_string();
 

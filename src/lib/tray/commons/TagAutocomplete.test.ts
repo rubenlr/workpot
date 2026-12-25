@@ -43,7 +43,7 @@ describe("TagAutocomplete", () => {
       visible: true,
     });
     const options = getAllByRole("option");
-    expect(options.length).toBe(2);
+    expect(options).toHaveLength(2);
   });
 
   it("filters_tags_by_input_value", async () => {
@@ -55,7 +55,7 @@ describe("TagAutocomplete", () => {
     await fireEvent.input(input, { target: { value: "front" } });
     await waitFor(() => {
       const options = getAllByRole("option");
-      expect(options.length).toBe(1);
+      expect(options).toHaveLength(1);
       expect(options[0].textContent).toContain("frontend");
     });
   });
