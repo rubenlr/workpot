@@ -54,6 +54,10 @@ brew services start workpot
 - **Linked worktrees outside the watch roots** no longer leave the catalog, with their tags and notes, on every second sync.
 - **Repos on a volume that is not mounted** stay in the catalog when their watch root is missing.
 
+### Security
+
+- **zlib 1.4 is built into the binaries**, whatever version the system has. It has the fix for RUSTSEC-2026-0544, a heap buffer overflow in functions that Workpot does not use.
+
 ## [0.0.9] - 2026-12-24
 
 ### Fixed
