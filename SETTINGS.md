@@ -34,12 +34,17 @@ max_remote_repos = 2000
 launch_cmd = "cursor --new-window {path}"
 push_cmd = "git -C {path} push origin {branch}"
 pull_cmd = "git -C {path} pull origin {branch}"
-fetch = "git -C {path} fetch --prune --no-tags"
+fetch = "git -C {path} fetch --prune --no-tags --no-write-fetch-head"
 max_visible_rows = 15
 max_pinned = 5
 max_recent_days = 14
 min_recent_count = 3
 stale_dirty_days = 7
+
+[service]
+active_days = 14
+active_refresh_seconds = 60
+full_sync_minutes = 30
 
 [migration]
 temp_suffix = ".temp"
@@ -76,19 +81,29 @@ prune_removed = false
 include_archived = true
 ```
 
-| Key                       | Default              | Description                                                                                                      |
-| ------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `name`                    | —                    | Unique label (letters, digits, `.`, `_`, `-`).                                                                   |
-| `provider`                | —                    | `github` or `gitlab`.                                                                                            |
-| `host`                    | provider public host | `github.com` / `gitlab.com`. Set for GitHub Enterprise or self-hosted GitLab.                                    |
-| `path`                    | —                    | GitHub org/user (single segment), or GitLab group path; subgroups are included.                                  |
-| `clone_root`              | —                    | Directory clones go under (`~` allowed). Must not overlap another source's `clone_root`.                         |
-| `clone_policy`            | `"manual"`           | `manual`, `on_open` (clone when opened) or `auto` (clone during sync). The Clone button works in every mode.     |
-| `prune_removed`           | `false`              | Safe-only deletion of clean, fully pushed clones whose repo was removed upstream.                                |
-| `include_archived`        | `true`               | Show archived repos. They are always indexed, so archiving is never treated as removal.                          |
-| `protocol`                | CLI `git_protocol`   | Optional `ssh` / `https` override. By default Workpot follows `gh                                                | glab config get git_protocol --host <host>`. |
-| `remote_sync_ttl_minutes` | `15`                 | Minimum minutes between remote listings triggered by opening the panel (0 = always). Explicit sync always lists. |
-| `limits.max_remote_repos` | `2000`               | Per-source cap (hard max 50000). A larger listing is rejected and the existing index is kept.                    |
+| Key                       | Default              | Description                                                                                                                                                                      |
+| ------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                    | —                    | Unique label (letters, digits, `.`, `_`, `-`).                                                                                                                                   |
+| `provider`                | —                    | `github` or `gitlab`.                                                                                                                                                            |
+| `host`                    | provider public host | `github.com` / `gitlab.com`. Set for GitHub Enterprise or self-hosted GitLab.                                                                                                    |
+| `path`                    | —                    | GitHub org/user (single segment), or GitLab group path; subgroups are included.                                                                                                  |
+| `clone_root`              | —                    | Directory clones go under (`~` allowed). Must not overlap another source's `clone_root`.                                                                                         |
+| `clone_policy`            | `"manual"`           | `manual`, `on_open` (clone when opened) or `auto` (clone during sync). The Clone button works in every mode.                                                                     |
+| `prune_removed`           | `false`              | Safe-only deletion of clean, fully pushed clones whose repo was removed upstream.                                                                                                |
+| `include_archived`        | `true`               | Show archived repos. They are always indexed, so archiving is never treated as removal.                                                                                          |
+| `protocol`                | CLI `git_protocol`   | Optional `ssh` / `https` override. By default Workpot follows `gh                                                                                                                | glab config get git_protocol --host <host>`. |
+| `remote_sync_ttl_minutes` | `15`                 | Minimum minutes between remote listings triggered by opening the panel (0 = always). The syncs of the [service](#service-settings) respect it, too. `workpot sync` always lists. |
+| `limits.max_remote_repos` | `2000`               | Per-source cap (hard max 50000). A larger listing is rejected and the existing index is kept.                                                                                    |
+
+## Service settings
+
+What the [service](docs/FEATURES.md#service) does without being asked. It runs once a command has started it; see [docs/sync.md](docs/sync.md#in-the-background).
+
+| Key                              | Default | Description                                                                                                                                                                                                   |
+| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service.active_days`            | `14`    | A repo is active when it is pinned or was opened with Workpot in the last so many days (0 to 365; 0 = only pinned ones). The service shows changes in active repos within seconds.                            |
+| `service.active_refresh_seconds` | `60`    | How often it looks at the git state of the active repos, which also finds edited files (5 to 3600). It looks less often when that would take more than 2 % of the time, but at least every 10 minutes.        |
+| `service.full_sync_minutes`      | `30`    | Minutes from the end of a full sync to the next one that the service starts (0 to 1440; 0 = never). Such a sync fetches, clones for `clone_policy = "auto"`, and deletes clones where `prune_removed = true`. |
 
 ## Tray settings
 
@@ -110,11 +125,11 @@ include_archived = true
 
 Catalog sync and per-branch push/pull share this section. Catalog scopes (`sync` / `sync local` / `fetch`) are documented in [docs/sync.md](docs/sync.md). Push/pull are **not** catalog sync — they move commits for one branch.
 
-| Key        | Default                                   | Description                                                                                                                                                                                                                                  |
-| ---------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fetch`    | `"git -C {path} fetch --prune --no-tags"` | Shell command template for fetching remotes before git-state refresh. Empty string disables. `{path}` required when non-empty. Before fetch, Workpot verifies each remote has a multi-branch fetch refspec (repairs bare-convert leftovers). |
-| `push_cmd` | `"git -C {path} push origin {branch}"`    | Command template for pushing a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
-| `pull_cmd` | `"git -C {path} pull origin {branch}"`    | Command template for pulling a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
+| Key        | Default                                                         | Description                                                                                                                                                                                                                                  |
+| ---------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fetch`    | `"git -C {path} fetch --prune --no-tags --no-write-fetch-head"` | Shell command template for fetching remotes before git-state refresh. Empty string disables. `{path}` required when non-empty. Before fetch, Workpot verifies each remote has a multi-branch fetch refspec (repairs bare-convert leftovers). |
+| `push_cmd` | `"git -C {path} push origin {branch}"`                          | Command template for pushing a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
+| `pull_cmd` | `"git -C {path} pull origin {branch}"`                          | Command template for pulling a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
 
 `{path}` resolves to the catalog launch path (worktree for bare repos); for a pull, to the worktree that has the branch checked out. For push/pull, `{branch}` is the branch from the tray row or from `--branch`, else the current one, and both placeholders are required. Push/pull refresh the git state afterwards.
 

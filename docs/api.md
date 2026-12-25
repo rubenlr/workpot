@@ -113,7 +113,7 @@ When the service stops, it closes idle connections and subscribers at once. Runn
 | `events.subscribe`    | `{}`                                                                                                                            | `seq` (integer): number of the last event before the stream. See [events](#events)                                                                                       |
 | `db.reset`            | `{}`                                                                                                                            | `database`: path of the catalog, `deleted`: array of the files that were deleted. The configuration stays                                                                |
 
-**Waiting.** Syncs run one at a time. A sync that is asked for while the same one runs gets the result of that one. `repos.pull`, `repos.push`, `branches.switch` and `repos.convert` take turns on the same repo. `db.reset` waits for all running requests. If you disconnect while a pull, push, switch, conversion, `roots.add` or `db.reset` still waits for its turn, it does not start. Whatever has begun goes on, and so does a waiting sync.
+**Waiting.** Syncs run one at a time. A sync that is asked for while the same one runs gets the result of that one; the one that the service runs on its own stops instead and lets it start. `repos.pull`, `repos.push`, `branches.switch` and `repos.convert` take turns on the same repo. `db.reset` waits for all running requests. If you disconnect while a pull, push, switch, conversion, `roots.add` or `db.reset` still waits for its turn, it does not start. Whatever has begun goes on, and so does a waiting sync.
 
 ### Repo
 
@@ -125,6 +125,7 @@ When the service stops, it closes idle connections and subscribers at once. Runn
 | `source`               | string           | `scan` or `manual`                                                                   |
 | `git_common_dir`       | string           | Git directory that all its worktrees share                                           |
 | `branch`               | string or null   | Current branch, the short commit id without one, or `unborn` before the first commit |
+| `head_commit`          | string or null   | Id of the current commit. `null` before the first one                                |
 | `is_dirty`             | boolean or null  | Whether tracked files have uncommitted changes. `null` for a bare repo               |
 | `ahead`                | integer or null  | Commits that the upstream does not have. `null` without an upstream                  |
 | `behind`               | integer or null  | Commits of the upstream that the branch does not have. `null` without an upstream    |
@@ -262,15 +263,16 @@ Keys that do not belong to an event are left out. An event says **what to read a
 | `repo.added`       | A repo came into the catalog. No other event about the repo comes with it                                                                               | Everything about the repo, `repos.list_uncloned` |
 | `repo.removed`     | A repo left the catalog. No other event about the repo comes with it                                                                                    | `repos.list_uncloned`. Forget the repo           |
 | `repo.changed`     | A key of the [repo](#repo) has another value. `git_refreshed_at` does not count                                                                         | `repos.list`                                     |
-| `branch.changed`   | Branches came or went, point to another commit, or were hidden or shown                                                                                 | `branches.list`                                  |
+| `branch.changed`   | Branches came or went, point to another commit, or were hidden or shown. When it is the current branch that moved, `repo.changed` comes as well         | `branches.list`                                  |
 | `worktree.changed` | Worktrees came or went, or have another branch                                                                                                          | `branches.list`, for `checked_out`               |
 | `catalog.changed`  | Anything may be different, for example after `db.reset`                                                                                                 | Everything                                       |
-| `sync.started`     | A sync has begun. `roots.add` is one, too                                                                                                               | `service.status`                                 |
+| `sync.started`     | A sync has begun. `roots.add` is one, too, and so is the one that the service runs on its own                                                           | `service.status`                                 |
 | `sync.finished`    | It has ended. All events about what it changed came before. `ok` is also `true` when a host or a single repo had an error; `service.status` tells those | `service.status`, `repos.list_uncloned`          |
 | `events.lost`      | You did not keep up. All events up to this `seq` may be missing                                                                                         | Everything                                       |
 | `events.heartbeat` | Nothing has happened for 30 seconds. Repeats the `seq` of the event before                                                                              | Nothing                                          |
 
 - **Only real changes** give an event. A sync that finds everything as before sends `sync.started` and `sync.finished` and nothing else.
+- **Without a request**, there are events as well. The service keeps [active projects](sync.md#in-the-background) current, so a commit in one of them gives `repo.changed` within seconds. It also runs a full sync now and then. That one makes way for a request that needs its turn: it then ends with `ok: false`, and starts again a minute later.
 - **Converting a repo** gives `repo.removed` for the old path and `repo.added` for the new one, in any order. When the path stays the same, it gives `repo.changed`. **Cloning** gives `repo.added`. **Removing** a repo, a watch root or a clone that is gone from the host gives `repo.removed` for each repo that leaves the catalog.
 - **No event** comes for changes of the configuration, for a repo of a remote source that is not cloned (read `repos.list_uncloned` when the table says so), and for what the tray app changes, because it does not use the service yet.
 - A linked worktree can be a repo of the catalog itself. `worktree.changed` then comes with the path of only one of the two, so read `branches.list` again for every repo with the same `git_common_dir`.

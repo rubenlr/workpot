@@ -55,6 +55,8 @@ pub fn serve(when_locked: WhenLocked) -> Result<(), ServiceError> {
     // it in use, and relative names in requests must not find something there.
     std::env::set_current_dir("/").map_err(io_error("could not leave the working directory"))?;
 
+    allow_many_folders();
+
     // Listen last, so that an answer means that the catalog is open.
     let state = AppState::open()?;
     let server = Server::bind(&socket_path, state, lock, shutdown)?;
@@ -65,6 +67,32 @@ pub fn serve(when_locked: WhenLocked) -> Result<(), ServiceError> {
     );
     server.run()
 }
+
+/// macOS gives a process that a supervisor starts 256 file descriptors, and how many folders the
+/// watcher takes depends on that number: about 20 then, which is enough for 7 to 10 projects.
+#[cfg(target_os = "macos")]
+fn allow_many_folders() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    /// The most that every macOS accepts.
+    const FILES: u64 = 10_240;
+    let limit = getrlimit(Resource::Nofile);
+    let wanted = limit.maximum.map_or(FILES, |maximum| maximum.min(FILES));
+    if limit.current.is_none_or(|current| current >= wanted) {
+        return;
+    }
+    let raised = Rlimit {
+        current: Some(wanted),
+        ..limit
+    };
+    if let Err(e) = setrlimit(Resource::Nofile, raised) {
+        log::warn!("cannot raise the limit of open files to {wanted}: {e}");
+    }
+}
+
+/// A watched folder takes no file descriptor elsewhere.
+#[cfg(not(target_os = "macos"))]
+fn allow_many_folders() {}
 
 fn acquire_lock(
     lock_path: &Path,

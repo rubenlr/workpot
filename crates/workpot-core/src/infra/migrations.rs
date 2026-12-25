@@ -2,8 +2,8 @@ use crate::error::{Result, WorkpotError};
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
-/// Bootstrap (`001_bootstrap.sql`) + remote catalog (`002_remote_catalog.sql`). Bump when adding a new `M::up`.
-pub const LATEST_SCHEMA_VERSION: i32 = 2;
+/// Number of files in `migrations/`. Bump when adding a new `M::up`.
+pub const LATEST_SCHEMA_VERSION: i32 = 3;
 
 const SCHEMA_RESET_HINT: &str = "quit Workpot, run `workpot db reset`, then `workpot sync` (see docs/sync.md#database-wipe-schema-bootstrap)";
 
@@ -105,7 +105,12 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
 
     static MIGRATION_001: &str = include_str!("migrations/001_bootstrap.sql");
     static MIGRATION_002: &str = include_str!("migrations/002_remote_catalog.sql");
-    let steps = [M::up(MIGRATION_001), M::up(MIGRATION_002)];
+    static MIGRATION_003: &str = include_str!("migrations/003_background.sql");
+    let steps = [
+        M::up(MIGRATION_001),
+        M::up(MIGRATION_002),
+        M::up(MIGRATION_003),
+    ];
     let migrations = Migrations::from_slice(&steps);
     migrations.to_latest(conn)?;
     Ok(())
@@ -218,6 +223,7 @@ mod tests {
     }
 
     const MIGRATION_001: &str = include_str!("migrations/001_bootstrap.sql");
+    const MIGRATION_002: &str = include_str!("migrations/002_remote_catalog.sql");
 
     fn count_tables(conn: &Connection, names: &[&str]) -> usize {
         names
@@ -229,11 +235,11 @@ mod tests {
     #[test]
     fn latest_schema_version_is_pinned() {
         // Bump deliberately together with a new migration step (and its upgrade test).
-        assert_eq!(LATEST_SCHEMA_VERSION, 2);
+        assert_eq!(LATEST_SCHEMA_VERSION, 3);
     }
 
     #[test]
-    fn v1_database_upgrades_to_v2_and_keeps_its_data() {
+    fn v1_database_upgrades_and_keeps_its_data() {
         let mut conn = Connection::open_in_memory().expect("open");
         Migrations::from_slice(&[M::up(MIGRATION_001)])
             .to_latest(&mut conn)
@@ -248,7 +254,7 @@ mod tests {
 
         apply_migrations(&mut conn).expect("upgrade");
 
-        assert_eq!(user_version(&conn).expect("version"), 2);
+        assert_eq!(user_version(&conn).expect("version"), LATEST_SCHEMA_VERSION);
         assert_eq!(
             count_tables(&conn, &["remote_repos", "remote_sync_runs"]),
             2
@@ -261,6 +267,35 @@ mod tests {
             )
             .expect("count");
         assert_eq!(kept, 1, "v1 data survives the upgrade");
+    }
+
+    #[test]
+    fn v2_database_upgrades_and_keeps_its_data() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        let before = [M::up(MIGRATION_001), M::up(MIGRATION_002)];
+        Migrations::from_slice(&before)
+            .to_latest(&mut conn)
+            .expect("apply v1 and v2 only");
+        conn.execute_batch(
+            "INSERT INTO locations (path, name, registered_at) VALUES ('/p/a', 'a', 1);
+             INSERT INTO remote_repos (source_id, full_path, name, url_normalized, clone_path,
+                                       first_seen_at, last_seen_at)
+             VALUES ('s', 'x/b', 'b', 'h/x/b', '/c', 1, 1);",
+        )
+        .expect("seed");
+
+        apply_migrations(&mut conn).expect("upgrade");
+
+        assert_eq!(user_version(&conn).expect("version"), LATEST_SCHEMA_VERSION);
+        let kept: (String, Option<String>, String, Option<String>) = conn
+            .query_row(
+                "SELECT l.name, l.head_commit, r.name, r.clone_error
+                 FROM locations AS l, remote_repos AS r",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .expect("both rows");
+        assert_eq!(kept, ("a".into(), None, "b".into(), None));
     }
 
     #[test]

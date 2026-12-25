@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 const REPO_ROW_SELECT: &str = "SELECT path, name, registered_at, source, git_common_dir,
         branch, is_dirty, ahead, behind, git_refreshed_at, git_state_error, last_opened_at,
-        pinned, pin_order, notes, alias, convert_block_reason";
+        pinned, pin_order, notes, alias, convert_block_reason, head_commit";
 
 fn new_repo_record(
     path: PathBuf,
@@ -25,6 +25,7 @@ fn new_repo_record(
         source: source.to_string(),
         git_common_dir,
         branch: None,
+        head_commit: None,
         is_dirty: None,
         ahead: None,
         behind: None,
@@ -50,6 +51,7 @@ fn repo_record_from_row(row: &Row<'_>) -> rusqlite::Result<RepoRecord> {
         source: row.get(3)?,
         git_common_dir: row.get(4)?,
         branch: row.get(5)?,
+        head_commit: row.get(17)?,
         is_dirty: row.get::<_, Option<i64>>(6)?.map(|v| v != 0),
         ahead: row.get(7)?,
         behind: row.get(8)?,
@@ -186,6 +188,15 @@ pub fn get_repo_by_path(conn: &Connection, path_key: &str) -> Result<RepoRecord>
         rusqlite::Error::QueryReturnedNoRows => WorkpotError::NotFound(path_key.to_string()),
         e => WorkpotError::Database(e),
     })
+}
+
+pub(crate) fn is_listed(conn: &Connection, path_key: &str) -> Result<bool> {
+    let is_listed = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM locations WHERE path = ?1 AND excluded = 0)",
+        params![path_key],
+        |row| row.get(0),
+    )?;
+    Ok(is_listed)
 }
 
 /// Absolute path for a cataloged repo launch, after validating it is in the catalog.

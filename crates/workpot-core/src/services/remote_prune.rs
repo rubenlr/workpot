@@ -176,7 +176,7 @@ fn submodule_blocker(canonical: &Path) -> Option<String> {
 }
 
 /// Prune one source (no-op unless `prune_removed`). `is_current` tells right before a deletion
-/// whether the user still has `source` configured like this.
+/// whether the user still has `source` configured like this, and the sync is still wanted.
 pub fn prune_source(
     pool: &DbPool,
     api: &dyn RemoteApi,
@@ -223,7 +223,7 @@ fn prune_one(
     is_current: &dyn Fn() -> bool,
 ) -> Result<Option<String>> {
     // Confirm with the host; a transient/API error must never lead to deletion.
-    if api.repo_exists(source, &record.full_path)? {
+    if api.repo_exists(source, &record.full_path, is_current)? {
         pool.with_write(|conn| mark_present(conn, &record.source_id, &record.full_path))?;
         return Ok(Some("still exists upstream".into()));
     }

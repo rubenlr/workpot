@@ -318,3 +318,49 @@ fn broken_config_fails_the_start_without_leaving_a_socket() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("config error"));
     assert!(!home.socket().exists());
 }
+
+/// What launchd gives to a service. The watcher takes only 21 folders then.
+#[cfg(target_os = "macos")]
+#[test]
+fn low_limit_of_open_files_does_not_limit_what_is_watched() {
+    const REPOS: usize = 14;
+    let home = Home::new();
+    let config = home.config_file();
+    std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+    std::fs::write(config, format!("max_pinned = {REPOS}\n")).expect("config");
+    let command = home.command(&["serve"]);
+    let mut limited = Command::new("sh");
+    limited.args(["-c", "ulimit -S -n 256 && exec \"$0\" serve"]);
+    limited.arg(command.get_program());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => limited.env(name, value),
+            None => limited.env_remove(name),
+        };
+    }
+    limited.stdout(Stdio::null()).stderr(Stdio::null());
+    let service = Service {
+        child: limited.spawn().expect("start workpot"),
+    };
+    home.wait_for_service(service.pid());
+    let mut client = Client::connect(&home.socket()).expect("connect");
+    for number in 0..REPOS {
+        let repo = home.path().join(format!("repo{number}"));
+        let init = Command::new("git").args(["init", "-q"]).arg(&repo).status();
+        assert!(init.expect("git").success());
+        let path = client.add_repo(&repo).expect("add").path;
+        client
+            .set_pinned(path.to_str().expect("utf8"), true)
+            .expect("pin");
+    }
+    // Every project gets a first look, right after the attempt to watch it.
+    let mut all_looked_at = || {
+        let repos = client.list_repos().expect("list");
+        repos.iter().all(|repo| repo.git_refreshed_at.is_some())
+    };
+    wait_for("a look at each project", &mut all_looked_at);
+
+    let status = client.status(common::HANG).expect("status");
+
+    assert_eq!(status.problems, []);
+}

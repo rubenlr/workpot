@@ -78,3 +78,54 @@ fn apply_config_to_document_updates_values_not_comments() {
         "exclude key comment should remain:\n{updated}"
     );
 }
+
+#[test]
+fn service_settings_have_defaults_and_documented_limits() {
+    let old_file: Config = toml::from_str("watch_roots = []").expect("parse");
+    let service = &old_file.service;
+    assert_eq!(service.active_days, 14);
+    assert_eq!(service.active_refresh_seconds, 60);
+    assert_eq!(service.full_sync_minutes, 30);
+
+    for (key, lowest, highest) in [
+        ("active_days", 0, 365),
+        ("active_refresh_seconds", 5, 3600),
+        ("full_sync_minutes", 0, 1440),
+    ] {
+        let check = |value: u32| {
+            let config: Config =
+                toml::from_str(&format!("[service]\n{key} = {value}")).expect("parse");
+            config.validate()
+        };
+        assert_eq!(check(lowest), Ok(()));
+        assert_eq!(check(highest), Ok(()));
+        let too_high = check(highest + 1).expect_err("too high");
+        assert!(too_high.contains(&format!("service.{key}")), "{too_high}");
+        if lowest > 0 {
+            check(lowest - 1).expect_err("too low");
+        }
+    }
+}
+
+#[test]
+fn service_settings_are_written_and_commented() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "[service]\nactive_days = 3\n").expect("write");
+    let mut config: Config = toml::from_str("[service]\nactive_days = 3").expect("parse");
+    config.service.active_days = 1;
+    config.service.active_refresh_seconds = 20;
+    config.service.full_sync_minutes = 0;
+
+    let mut document = render_init_config(&config)
+        .parse::<toml_edit::DocumentMut>()
+        .expect("parse");
+    apply_config_to_document(&mut document, &config);
+    let written: Config = toml::from_str(&document.to_string()).expect("parse");
+    assert_eq!(written, config);
+
+    let mut document = load_document(&config_path).expect("load");
+    assert!(add_missing_comments(&mut document) > 0);
+    let commented = document.to_string();
+    assert!(commented.contains("# A repo is active"), "{commented}");
+}

@@ -1,3 +1,4 @@
+pub mod active_projects;
 pub mod branch_checkout;
 pub mod branches;
 pub mod catalog;

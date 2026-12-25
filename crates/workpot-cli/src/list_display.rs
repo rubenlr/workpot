@@ -106,6 +106,7 @@ mod tests {
             source: "manual".to_string(),
             git_common_dir: String::new(),
             branch: Some("main".to_string()),
+            head_commit: None,
             is_dirty: Some(false),
             ahead: None,
             behind: None,

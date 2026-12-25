@@ -18,6 +18,7 @@ fn repo_record_round_trips_field_assignment() {
         source: SOURCE_MANUAL.to_string(),
         git_common_dir: "/tmp/workpot-repo/.git".to_string(),
         branch: Some("main".to_string()),
+        head_commit: None,
         is_dirty: Some(false),
         ahead: Some(0),
         behind: Some(0),

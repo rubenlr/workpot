@@ -75,6 +75,10 @@ pub enum WorkpotError {
     /// A pull or push ran and failed. Holds what it printed, which can be many lines.
     #[error("git failed: {0}")]
     GitFailed(String),
+
+    /// Work that nobody has asked for made way for something else.
+    #[error("stopped, because something else had to run")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, WorkpotError>;

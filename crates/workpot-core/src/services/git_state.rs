@@ -46,14 +46,15 @@ pub fn persist_git_state_error_only(conn: &Connection, path_key: &str, error: &s
     Ok(())
 }
 
-/// Write git state fields back to the locations row for `path_key`.
-pub fn persist_git_state(conn: &Connection, path_key: &str, state: &GitState) -> Result<()> {
-    conn.execute(
-        "UPDATE locations SET branch=?1, is_dirty=?2, ahead=?3, behind=?4,
-                          git_refreshed_at=?5, git_state_error=?6
-         WHERE path=?7",
+/// Write git state fields back to the locations row for `path_key`. Returns whether there is one.
+pub fn persist_git_state(conn: &Connection, path_key: &str, state: &GitState) -> Result<bool> {
+    let updated = conn.execute(
+        "UPDATE locations SET branch=?1, head_commit=?2, is_dirty=?3, ahead=?4, behind=?5,
+                          git_refreshed_at=?6, git_state_error=?7
+         WHERE path=?8",
         params![
             state.branch,
+            state.head_commit,
             state.is_dirty.map(i64::from),
             state.ahead,
             state.behind,
@@ -62,7 +63,21 @@ pub fn persist_git_state(conn: &Connection, path_key: &str, state: &GitState) ->
             path_key,
         ],
     )?;
-    Ok(())
+    Ok(updated > 0)
+}
+
+/// As [`persist_git_state`], but keeps what is known about a repo that cannot be read at all.
+pub(crate) fn persist_readable_state(
+    conn: &Connection,
+    path_key: &str,
+    state: &GitState,
+) -> Result<()> {
+    if is_hard_refresh_failure(state) {
+        let error = state.error.as_deref().unwrap_or("unknown");
+        persist_git_state_error_only(conn, path_key, error)
+    } else {
+        persist_git_state(conn, path_key, state).map(|_| ())
+    }
 }
 
 /// Refresh git state from `query_path` and persist under the catalog `persist_path` key.
@@ -101,6 +116,21 @@ pub fn refresh_git_state(path: &Path) -> Result<GitState> {
     crate::infra::git::open_and_query(&canonical)
 }
 
+/// As [`refresh_git_state`], with a failure as [`GitState::error`].
+pub(crate) fn state_or_error(path: &Path) -> GitState {
+    refresh_git_state(path).unwrap_or_else(|e| {
+        log::debug!("git refresh {}: error {e}", path.display());
+        GitState {
+            branch: None,
+            head_commit: None,
+            is_dirty: None,
+            ahead: None,
+            behind: None,
+            error: Some(e.to_string()),
+        }
+    })
+}
+
 /// Refresh git state for all provided paths in parallel using rayon.
 ///
 /// Never aborts on individual failure — embeds error string in GitState.error (D-16).
@@ -110,10 +140,20 @@ pub fn refresh_git_state(path: &Path) -> Result<GitState> {
 /// Reads no state before the last fetch has ended. What a fetch or a pull has changed meanwhile
 /// would otherwise be overwritten with an older state when the results are saved.
 pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult> {
+    refresh_all_while(paths, fetch_cmd, &|| true)
+}
+
+/// As [`refresh_all`], but ends the running fetches and looks at no more repos when it is not
+/// `wanted` any more. Those are missing in the results.
+pub(crate) fn refresh_all_while(
+    paths: Vec<PathBuf>,
+    fetch_cmd: &str,
+    wanted: &(dyn Fn() -> bool + Sync),
+) -> Vec<GitRefreshResult> {
     let repo_count = paths.len();
     let batch_started = std::time::Instant::now();
     log::debug!("git refresh_all: batch start repos={repo_count}");
-    let mut fetch_errors = fetch_each_repo(&paths, fetch_cmd);
+    let mut fetch_errors = fetch_each_repo(&paths, fetch_cmd, wanted);
     let results: Vec<GitRefreshResult> = paths
         .into_iter()
         .map(|path| {
@@ -122,19 +162,11 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
         })
         .collect::<Vec<_>>()
         .into_par_iter()
+        .filter(|_| wanted())
         .map(|(path, fetch_error)| {
             let path_key = path.display().to_string();
             let repo_started = std::time::Instant::now();
-            let state = refresh_git_state(&path).unwrap_or_else(|e| {
-                log::debug!("git refresh {path_key}: error {e}");
-                GitState {
-                    branch: None,
-                    is_dirty: None,
-                    ahead: None,
-                    behind: None,
-                    error: Some(e.to_string()),
-                }
-            });
+            let state = state_or_error(&path);
             log::debug!(
                 "git refresh {path_key}: elapsed_ms={}",
                 repo_started.elapsed().as_millis()
@@ -154,7 +186,11 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
 }
 
 /// Fetch once for all worktrees of a repo. Returns why it failed, by the path it was tried in.
-fn fetch_each_repo(paths: &[PathBuf], fetch_cmd: &str) -> HashMap<PathBuf, String> {
+fn fetch_each_repo(
+    paths: &[PathBuf],
+    fetch_cmd: &str,
+    wanted: &(dyn Fn() -> bool + Sync),
+) -> HashMap<PathBuf, String> {
     if fetch_cmd.trim().is_empty() {
         return HashMap::new();
     }
@@ -167,8 +203,9 @@ fn fetch_each_repo(paths: &[PathBuf], fetch_cmd: &str) -> HashMap<PathBuf, Strin
     repos
         .into_values()
         .par_bridge()
+        .filter(|_| wanted())
         .filter_map(|path| {
-            let error = fetch_unless_busy(path, fetch_cmd).err()?;
+            let error = fetch_unless_busy(path, fetch_cmd, wanted).err()?;
             log::warn!("git fetch before refresh {}: {error}", path.display());
             Some((path.clone(), error))
         })
@@ -177,23 +214,36 @@ fn fetch_each_repo(paths: &[PathBuf], fetch_cmd: &str) -> HashMap<PathBuf, Strin
 
 /// Passes over a repo that is just pulled, pushed, switched or converted: waiting for that would
 /// hold up the whole sync. The next sync fetches it.
-fn fetch_unless_busy(path: &Path, fetch_cmd: &str) -> std::result::Result<(), String> {
+fn fetch_unless_busy(
+    path: &Path,
+    fetch_cmd: &str,
+    wanted: &dyn Fn() -> bool,
+) -> std::result::Result<(), String> {
     let Some(_turn) = RepoTurn::take_if_free(path) else {
         log::info!("not fetching {}, which is busy", path.display());
         return Ok(());
     };
-    crate::services::fetch_repo::fetch_repo(path, fetch_cmd)
+    crate::services::fetch_repo::fetch_while_wanted(path, fetch_cmd, wanted)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_hard_refresh_failure;
+    use super::{is_hard_refresh_failure, refresh_all_while};
     use crate::domain::GitState;
+    use std::path::PathBuf;
+
+    #[test]
+    fn repos_are_not_looked_at_for_nobody() {
+        let missing = || vec![PathBuf::from("/missing")];
+        assert_eq!(refresh_all_while(missing(), "", &|| true).len(), 1);
+        assert_eq!(refresh_all_while(missing(), "", &|| false).len(), 0);
+    }
 
     #[test]
     fn hard_failure_when_error_without_git_fields() {
         let state = GitState {
             branch: None,
+            head_commit: None,
             is_dirty: None,
             ahead: None,
             behind: None,
@@ -206,6 +256,7 @@ mod tests {
     fn not_hard_failure_when_branch_present_with_error() {
         let state = GitState {
             branch: Some("main".to_string()),
+            head_commit: None,
             is_dirty: Some(true),
             ahead: None,
             behind: None,
@@ -218,6 +269,7 @@ mod tests {
     fn not_hard_failure_on_success() {
         let state = GitState {
             branch: Some("main".to_string()),
+            head_commit: None,
             is_dirty: Some(false),
             ahead: Some(0),
             behind: Some(0),

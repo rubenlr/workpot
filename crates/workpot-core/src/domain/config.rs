@@ -10,6 +10,12 @@ const HARD_MAX_VISIBLE_ROWS: u32 = 100;
 const HARD_MAX_PINNED: u32 = 20;
 const HARD_MAX_RECENT_DAYS: u32 = 365;
 const HARD_MAX_STALE_DIRTY_DAYS: u32 = 365;
+const HARD_MAX_ACTIVE_DAYS: u32 = 365;
+/// Looking more often would keep the machine awake, and git's own files tell most changes anyway.
+const MIN_ACTIVE_REFRESH_SECONDS: u32 = 5;
+const HARD_MAX_ACTIVE_REFRESH_SECONDS: u32 = 3600;
+/// A day.
+const HARD_MAX_FULL_SYNC_MINUTES: u32 = 1440;
 
 /// Default `stale_dirty_days`; also the tray's fallback when config is unreadable.
 pub const DEFAULT_STALE_DIRTY_DAYS: u32 = 7;
@@ -35,7 +41,7 @@ fn default_pull_cmd() -> String {
 }
 
 fn default_fetch_cmd() -> String {
-    "git -C {path} fetch --prune --no-tags".to_string()
+    "git -C {path} fetch --prune --no-tags --no-write-fetch-head".to_string()
 }
 
 fn default_max_visible_rows() -> u32 {
@@ -164,6 +170,65 @@ fn default_max_remote_repos() -> u32 {
 
 fn default_remote_sync_ttl_minutes() -> u32 {
     15
+}
+
+fn default_active_days() -> u32 {
+    14
+}
+
+fn default_active_refresh_seconds() -> u32 {
+    60
+}
+
+fn default_full_sync_minutes() -> u32 {
+    30
+}
+
+/// What the service does without being asked.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceConfig {
+    /// A repo is active when it is pinned or was opened within this many days (0 = only pinned).
+    #[serde(default = "default_active_days")]
+    pub active_days: u32,
+    /// Seconds between two looks at the git state of all active repos.
+    #[serde(default = "default_active_refresh_seconds")]
+    pub active_refresh_seconds: u32,
+    /// Minutes between two full syncs (0 = never).
+    #[serde(default = "default_full_sync_minutes")]
+    pub full_sync_minutes: u32,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            active_days: default_active_days(),
+            active_refresh_seconds: default_active_refresh_seconds(),
+            full_sync_minutes: default_full_sync_minutes(),
+        }
+    }
+}
+
+impl ServiceConfig {
+    fn validate(&self) -> Result<(), String> {
+        validate_u32_range(
+            "service.active_days",
+            self.active_days,
+            0,
+            HARD_MAX_ACTIVE_DAYS,
+        )?;
+        validate_u32_range(
+            "service.active_refresh_seconds",
+            self.active_refresh_seconds,
+            MIN_ACTIVE_REFRESH_SECONDS,
+            HARD_MAX_ACTIVE_REFRESH_SECONDS,
+        )?;
+        validate_u32_range(
+            "service.full_sync_minutes",
+            self.full_sync_minutes,
+            0,
+            HARD_MAX_FULL_SYNC_MINUTES,
+        )
+    }
 }
 
 fn default_clone_policy() -> ClonePolicy {
@@ -427,9 +492,12 @@ pub struct Config {
     /// Threshold for stale-dirty tray icon: dirty repo last opened longer ago than this.
     #[serde(default = "default_stale_dirty_days")]
     pub stale_dirty_days: u32,
-    /// Minimum minutes between remote catalog listings triggered by panel open (0 = always).
+    /// Minimum minutes between remote catalog listings that nobody has asked for: when the panel
+    /// opens and when the service syncs (0 = always).
     #[serde(default = "default_remote_sync_ttl_minutes")]
     pub remote_sync_ttl_minutes: u32,
+    #[serde(default)]
+    pub service: ServiceConfig,
     #[serde(default)]
     pub migration: MigrationConfig,
     /// Remote catalog sources (`[[remotes]]`).
@@ -453,6 +521,7 @@ impl Default for Config {
             min_recent_count: default_min_recent_count(),
             stale_dirty_days: default_stale_dirty_days(),
             remote_sync_ttl_minutes: default_remote_sync_ttl_minutes(),
+            service: ServiceConfig::default(),
             migration: MigrationConfig::default(),
             remotes: Vec::new(),
         }
@@ -460,11 +529,13 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Validate limits, shell command templates, tray settings, migration and remote sources.
+    /// Validate limits, shell command templates, settings of the tray and the service, migration
+    /// and remote sources.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_index_limits()?;
         self.validate_shell_commands()?;
         self.validate_tray_settings()?;
+        self.service.validate()?;
         self.migration.validate()?;
         self.validate_remotes()?;
         Ok(())

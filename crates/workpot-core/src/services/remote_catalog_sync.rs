@@ -13,7 +13,7 @@ use crate::infra::remote_provider::{RemoteApi, RemoteRepoInfo};
 use crate::services::git_state::unix_now_secs;
 use crate::services::remote_catalog_store::{
     IndexedRepo, SourceOutcome, apply_listing, purge_gone_uncloned, purge_unconfigured_sources,
-    record_error_run, record_post_index,
+    record_error_run, record_post_index, record_unfinished,
 };
 use crate::services::sync::{self, CurrentConfig};
 use crate::services::{remote_clone, remote_prune};
@@ -134,21 +134,28 @@ fn sync_one_source(
     summary: &mut RemoteSyncSummary,
 ) {
     let started_at = unix_now_secs();
-    match sync_source(pool, config, api, source, started_at) {
+    match sync_source(pool, config, current_config, api, source, started_at) {
         Ok(outcome) => {
             summary.indexed += outcome.indexed;
             summary.added += outcome.added;
             summary.gone += outcome.gone;
             let (cloned, pruned) =
                 prune_and_clone_source(pool, current_config, api, source, summary);
+            let is_stopped = matches!(current_config(), Err(WorkpotError::Cancelled));
             if let Err(e) = pool.with_write(|conn| {
+                if is_stopped {
+                    record_unfinished(conn, &source.name, started_at)?;
+                }
                 record_post_index(conn, &source.name, started_at, cloned, pruned)
             }) {
                 log::warn!(
-                    "remote sync {}: failed to record clone/prune counts: {e}",
+                    "remote sync {}: failed to record how it ended: {e}",
                     source.name
                 );
             }
+        }
+        Err(_) if matches!(current_config(), Err(WorkpotError::Cancelled)) => {
+            log::debug!("remote sync {}: stopped", source.name);
         }
         Err(e) => {
             log::warn!("remote sync {}: {e}", source.name);
@@ -243,12 +250,13 @@ fn indexable_repos(source: &RemoteSource, listing: Vec<RemoteRepoInfo>) -> Vec<I
 fn sync_source(
     pool: &DbPool,
     config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
     started_at: i64,
 ) -> Result<SourceOutcome> {
     // Network: no DB lock held.
-    let listing = api.list_repos(source)?;
+    let listing = api.list_repos(source, &|| current_config().is_ok())?;
     let repos = indexable_repos(source, listing);
 
     let max = config.limits.max_remote_repos;

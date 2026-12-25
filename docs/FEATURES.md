@@ -33,6 +33,7 @@ Both read and write the same catalog, so a repo you tag in the tray shows its ta
 A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The tray does not use it yet and opens the catalog itself.
 
 - `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
+- While it runs, it keeps the catalog current: changes in the repos that you work with show up within seconds, and a full sync with fetch runs every 30 minutes. That one also clones and deletes where a remote source asks for it. See [docs/sync.md](sync.md#in-the-background).
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
 - The service works with the environment of the command that started it (`PATH`, SSH agent, `RUST_LOG`) and reads `config.toml` when it starts. After you edit that file by hand, run `workpot serve --stop`; the next command starts a service with the new settings. Until then the service keeps its own settings, and writes them over your edit when a command such as `workpot roots add` changes them.
@@ -68,13 +69,14 @@ The tray context menu has **Sync**, **Preferences…**, **About Workpot** and **
 
 ### Sync
 
-Sync is explicit; Workpot does not rescan on its own. These all run the same pipeline:
+These all run the same pipeline:
 
 - `workpot sync` (and `workpot sync local` / `workpot sync remote` for one scope)
 - Tray **Sync** menu item or `Cmd+R` in the panel
 - Opening the panel
+- The [service](#service), every 30 minutes while it runs (`service.full_sync_minutes`)
 
-Remote sources (if any) are indexed first; panel open respects `remote_sync_ttl_minutes`, explicit sync always lists. Local pipeline: discover watch roots, merge into the catalog and attach projects, optionally `git fetch`, refresh git state in parallel, then persist worktrees and branches. A failure on one repo is counted and logged without aborting the rest. Overlapping runs are skipped. Details: [docs/sync.md](sync.md).
+Remote sources (if any) are indexed first; panel open and the service respect `remote_sync_ttl_minutes`, explicit sync always lists. Local pipeline: discover watch roots, merge into the catalog and attach projects, optionally `git fetch`, refresh git state in parallel, then persist worktrees and branches. A failure on one repo is counted and logged without aborting the rest. Overlapping runs are skipped. Details: [docs/sync.md](sync.md).
 
 ## Remote catalog
 
@@ -89,7 +91,7 @@ Details: [docs/sync.md](sync.md#remote-catalog-sync-sync-remote-catalog).
 
 ## Git awareness
 
-Per repo, read through libgit2 (no `git` process per repo) and refreshed on sync:
+Per repo, read through libgit2 (no `git` process per repo) and refreshed on sync, for the repos that you work with also in between:
 
 - Current branch
 - Dirty or clean

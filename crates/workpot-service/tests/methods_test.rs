@@ -16,7 +16,7 @@ use std::sync::Arc;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol};
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget, PreflightResult};
-use workpot_service::protocol::{ErrorBody, RepoParams, SetAliasParams, error_code};
+use workpot_service::protocol::{ErrorBody, RepoParams, SetAliasParams, error_code, problem_code};
 use workpot_service::{ClientError, Limits};
 
 const TRUE_LAUNCH_CMD: &str = "/usr/bin/true {path}";
@@ -321,6 +321,41 @@ fn uncloned_repos_are_listed_cloned_and_then_ordinary() {
     fs::create_dir_all(&blocked).expect("mkdir");
     fs::write(blocked.join("file"), "in the way").expect("file");
     refused_with(client.clone_repo("web"), error_code::CLONE_FAILED);
+}
+
+#[test]
+fn failed_automatic_clones_are_one_problem_until_they_succeed() {
+    let remote = remote_with(&["api", "web"], ClonePolicy::Manual);
+    let mut client = remote.service.client();
+    let upstream = remote.workspace.path("upstream");
+    let elsewhere = remote.workspace.path("elsewhere");
+    fs::rename(&upstream, &elsewhere).expect("break the remote");
+    client
+        .set_remote(
+            "acme",
+            RemotePatch {
+                clone_policy: Some(ClonePolicy::Auto),
+                ..RemotePatch::default()
+            },
+        )
+        .expect("policy");
+    let problems = |client: &mut workpot_service::Client| {
+        client.status(common::HANG).expect("status").problems
+    };
+
+    client.sync_remote().expect("sync");
+
+    let failed = problems(&mut client);
+    let [problem] = failed.as_slice() else {
+        panic!("one for the source: {failed:?}");
+    };
+    assert_eq!(problem.code, problem_code::CLONE_FAILED);
+    let expected = "could not clone acme/platform/api of remote acme (and 1 more): ";
+    assert!(problem.message.starts_with(expected), "{problem:?}");
+
+    fs::rename(&elsewhere, &upstream).expect("mend the remote");
+    client.sync_remote().expect("sync");
+    assert_eq!(problems(&mut client), []);
 }
 
 #[test]

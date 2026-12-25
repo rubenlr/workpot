@@ -17,7 +17,7 @@ use failure::Failure;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
-use workpot_core::services::catalog_status::{CatalogStatus, SyncResult};
+use workpot_core::services::catalog_status::{CatalogStatus, FailedClone, SyncResult};
 use workpot_core::services::launch;
 use workpot_core::{
     AppState, RepoTurn, SyncDirection, WorkpotError, resolve_repo_identifier, sync_branch,
@@ -133,7 +133,7 @@ fn status(shared: &Shared) -> Outcome {
     let running = shared.turns.running_sync();
     let catalog = shared.state().catalog_status().or_fail()?;
     reply(&Status {
-        problems: sync_problems(&catalog),
+        problems: problems(&catalog, shared.background.problem()),
         sync: SyncStatus {
             running,
             last_local: catalog.last_local_sync,
@@ -143,7 +143,7 @@ fn status(shared: &Shared) -> Outcome {
     })
 }
 
-fn sync_problems(catalog: &CatalogStatus) -> Vec<Problem> {
+fn problems(catalog: &CatalogStatus, background: Option<Problem>) -> Vec<Problem> {
     let local = catalog
         .last_local_sync
         .iter()
@@ -161,7 +161,30 @@ fn sync_problems(catalog: &CatalogStatus) -> Vec<Problem> {
             let message = format!("the last sync of remote {remote} failed: {reason}");
             Problem::new(problem_code::REMOTE_SYNC_FAILED, message)
         });
-    local.chain(remote).collect()
+    let clones = catalog
+        .failed_clones
+        .chunk_by(|one, other| one.remote == other.remote)
+        .filter_map(clone_problem);
+    local
+        .chain(remote)
+        .chain(clones)
+        .chain(background)
+        .collect()
+}
+
+/// One for each remote source. It can have hundreds of repos that all fail for the same reason.
+fn clone_problem(failed: &[FailedClone]) -> Option<Problem> {
+    let FailedClone {
+        remote,
+        full_path,
+        reason,
+    } = failed.first()?;
+    let more = match failed.len() - 1 {
+        0 => String::new(),
+        others => format!(" (and {others} more)"),
+    };
+    let message = format!("could not clone {full_path} of remote {remote}{more}: {reason}");
+    Some(Problem::new(problem_code::CLONE_FAILED, message))
 }
 
 fn reason(error: &Option<String>) -> &str {
@@ -324,6 +347,22 @@ fn sync(shared: &Shared, scope: Scope) -> Outcome {
             Scope::Remote => reply(&state.run_remote_catalog_sync(true).or_fail()?),
         }
     })
+}
+
+/// The full sync that nobody has asked for.
+pub(crate) fn sync_in_background(shared: &Shared) -> Result<(), ErrorBody> {
+    let outcome = shared.turns.sync_in_background(|wanted| {
+        let summary = shared.state().run_background_sync(wanted).or_fail()?;
+        for failed in &summary.remote.source_errors {
+            log::warn!(
+                "background sync of remote {}: {}",
+                failed.source,
+                failed.message
+            );
+        }
+        reply(&summary)
+    });
+    outcome.map(|_| ())
 }
 
 fn list_remotes(shared: &Shared) -> Outcome {

@@ -27,8 +27,8 @@ pull_cmd = "git -C {path} pull origin {branch}"
 
 # Shell command to fetch remotes before git-state refresh. Must include {path}.
 # Set to "" to disable fetch during local catalog sync / git refresh.
-# Example: fetch = "git -C {path} fetch --prune --no-tags"
-fetch = "git -C {path} fetch --prune --no-tags"
+# Example: fetch = "git -C {path} fetch --prune --no-tags --no-write-fetch-head"
+fetch = "git -C {path} fetch --prune --no-tags --no-write-fetch-head"
 
 # Maximum repo rows shown in the tray panel before scrolling (1–100).
 max_visible_rows = 15
@@ -45,7 +45,8 @@ min_recent_count = 3
 # Days before a dirty repo triggers the stale-dirty tray icon (1–365).
 stale_dirty_days = 7
 
-# Minutes between remote catalog listings triggered by opening the tray panel (0–1440).
+# Minutes between remote catalog listings that nobody has asked for: when the tray panel opens and
+# when the service syncs in the background (0–1440; 0 = every time).
 # Explicit sync (tray Sync / Cmd+R, `workpot sync`) always lists remotes.
 remote_sync_ttl_minutes = 15
 
@@ -57,6 +58,17 @@ max_watch_roots = 100
 max_repos = 1000
 # Maximum remote repositories indexed per [[remotes]] source.
 max_remote_repos = 2000
+
+# What the service does in the background while it runs.
+[service]
+# A repo is active when it is pinned or was opened within this many days (0–365; 0 = only pinned).
+# Commits, branches and worktrees of active repos show up within seconds.
+active_days = 14
+# Seconds between two looks at the git state of all active repos (5–3600). Finds edited files.
+active_refresh_seconds = 60
+# Minutes between two full syncs with fetch (0–1440; 0 = never). They also clone and delete repos
+# of [[remotes]] sources that have clone_policy = "auto" or prune_removed = true.
+full_sync_minutes = 30
 
 # Repo layout conversion (`workpot repo convert`). Templates are global only.
 [migration]

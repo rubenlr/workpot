@@ -1,10 +1,11 @@
 //! What the catalog has stored about its repos and the last syncs, for `workpot status`.
 
 use crate::domain::Config;
+use crate::domain::config::{ClonePolicy, RemoteSource};
 use crate::error::Result;
 use crate::infra::unattended::printable;
-use crate::services::remote_catalog::{LastRun, last_run};
-use rusqlite::{Connection, OptionalExtension};
+use crate::services::remote_catalog::{CLONED_EXISTS, LastRun, last_run};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 const RUN_OK: &str = "ok";
@@ -16,6 +17,16 @@ pub struct CatalogStatus {
     pub last_local_sync: Option<LocalSyncRun>,
     /// One for each configured remote source, in the order of the configuration.
     pub last_remote_syncs: Vec<RemoteSyncRun>,
+    pub failed_clones: Vec<FailedClone>,
+}
+
+/// A repo of a remote source that the last sync should have cloned and could not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedClone {
+    /// Name of the remote source.
+    pub remote: String,
+    pub full_path: String,
+    pub reason: String,
 }
 
 /// Git state as the last refresh has found it.
@@ -87,7 +98,33 @@ pub(crate) fn read(conn: &Connection, config: &Config) -> Result<CatalogStatus> 
             .iter()
             .map(|source| last_remote_sync(&snapshot, &source.name))
             .collect::<Result<_>>()?,
+        failed_clones: failed_clones(&snapshot, config)?,
     })
+}
+
+/// Only of sources that still clone by themselves, and not of repos that got here another way.
+fn failed_clones(conn: &Connection, config: &Config) -> Result<Vec<FailedClone>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.source_id, r.full_path, r.clone_error FROM remote_repos AS r
+         WHERE r.source_id = ?1 AND r.state = 'present' AND r.clone_error IS NOT NULL
+           AND NOT {CLONED_EXISTS}
+         ORDER BY r.full_path"
+    ))?;
+    let clones_itself = |source: &&RemoteSource| source.clone_policy == ClonePolicy::Auto;
+    let mut failed = Vec::new();
+    for source in config.remotes.iter().filter(clones_itself) {
+        let rows = stmt.query_map(params![source.name], |row| {
+            Ok(FailedClone {
+                remote: row.get(0)?,
+                full_path: row.get(1)?,
+                reason: printable(&row.get::<_, String>(2)?),
+            })
+        })?;
+        for row in rows {
+            failed.push(row?);
+        }
+    }
+    Ok(failed)
 }
 
 fn count_repos(conn: &Connection) -> Result<RepoCounts> {

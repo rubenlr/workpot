@@ -32,11 +32,14 @@ fn program_is_git(program: &str) -> bool {
 ///
 /// Newer git / hk may set `safe.bareRepository=explicit`, which rejects even `git -C <bare> …`
 /// unless `--git-dir` is used. Workpot routinely targets bare repos; `-c safe.bareRepository=all`
-/// keeps fetch/convert/sync working.
+/// keeps fetch/convert/sync working. Git takes no lock that it can do without.
 pub fn prepare_git_command(cmd: &mut Command, program: &str) {
     scrub_git_env(cmd);
     if program_is_git(program) {
         cmd.args(["-c", "safe.bareRepository=all"]);
+        // `git status` would otherwise lock the index to refresh it, and make a commit that the
+        // user runs at the same time fail.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
 }
 
@@ -134,7 +137,9 @@ pub fn list_worktree_paths(repo_path: &Path) -> Result<Vec<PathBuf>> {
     list_worktrees(repo_path).map(|listing| listing.paths)
 }
 
-/// Open a repository at `path` and query branch, dirty flag, and ahead/behind.
+/// Open a repository at `path` and query branch, commit, dirty flag, and ahead/behind.
+///
+/// Changes nothing on disk: libgit2 only saves a refreshed index when it is told to.
 ///
 /// `path` must already be absolute and canonical (see `refresh_git_state`, T-03-01 / T-03-04).
 /// All git2 errors map to WorkpotError::GitUnavailable — git2::Error is never exposed.
@@ -147,53 +152,58 @@ pub fn open_and_query(path: &Path) -> Result<GitState> {
     let repo = Repository::open(path)
         .map_err(|e| WorkpotError::GitUnavailable(format!("{}: {e}", path.display()).into()))?;
 
+    let head_only = GitState {
+        branch: head_name(&repo).ok(),
+        head_commit: head_commit(&repo),
+        is_dirty: None,
+        ahead: None,
+        behind: None,
+        error: None,
+    };
     // D-13: bare repos skip dirty check; return branch if readable, is_dirty=None
     if repo.is_bare() {
-        let branch = head_name(&repo).ok();
-        return Ok(GitState {
-            branch,
-            is_dirty: None,
-            ahead: None,
-            behind: None,
-            error: None,
-        });
+        return Ok(head_only);
     }
-
-    let branch = head_name(&repo).ok();
 
     let is_dirty = match detect_dirty(&repo) {
         Ok(dirty) => Some(dirty),
         Err(e) => {
             return Ok(GitState {
-                branch,
-                is_dirty: None,
-                ahead: None,
-                behind: None,
                 error: Some(e.to_string()),
+                ..head_only
             });
         }
     };
-
-    let (ahead, behind) = match detect_ahead_behind(&repo) {
-        Ok(pair) => pair,
-        Err(e) => {
-            return Ok(GitState {
-                branch,
-                is_dirty,
-                ahead: None,
-                behind: None,
-                error: Some(e.to_string()),
-            });
-        }
+    let (ahead, behind, error) = match detect_ahead_behind(&repo) {
+        Ok((ahead, behind)) => (ahead, behind, None),
+        Err(e) => (None, None, Some(e.to_string())),
     };
-
     Ok(GitState {
-        branch,
         is_dirty,
         ahead,
         behind,
-        error: None,
+        error,
+        ..head_only
     })
+}
+
+/// `None` before the first commit, and when HEAD cannot be read; [`head_name`] fails then, too.
+fn head_commit(repo: &Repository) -> Option<String> {
+    let head = repo.head().ok()?;
+    head.target().map(|oid| oid.to_string())
+}
+
+/// Branch of a checkout as [`GitState::branch`] has it, without looking at its files.
+fn branch_of(checkout: &Path) -> Option<String> {
+    head_name(&Repository::open(checkout).ok()?).ok()
+}
+
+/// The git directory that belongs to this checkout alone: `.git`, or for a linked worktree its
+/// folder in the `worktrees` of the shared one.
+pub(crate) fn own_git_dir(checkout: &Path) -> Result<PathBuf> {
+    let unavailable = || WorkpotError::GitUnavailable(checkout.to_path_buf());
+    let repo = Repository::open(checkout).map_err(|_| unavailable())?;
+    repo.path().canonicalize().map_err(|_| unavailable())
 }
 
 /// Return the branch name (shorthand) or a 7-char OID for detached HEAD.
@@ -776,34 +786,43 @@ pub fn list_branch_refs(path: &Path) -> Result<Vec<BranchRef>> {
     Ok(out)
 }
 
+/// Path of a checkout, and its branch when that can be read.
+pub type WorktreeHead = (PathBuf, Option<String>);
+
+/// Every linked worktree with its branch.
+pub(crate) fn linked_worktree_heads(repo_path: &Path) -> Result<Vec<WorktreeHead>> {
+    let paths = list_worktree_paths(repo_path)?;
+    Ok(paths
+        .into_iter()
+        .map(|path| {
+            let branch = branch_of(&path);
+            (path, branch)
+        })
+        .collect())
+}
+
 /// Worktree checkout paths to persist for a catalog location.
 ///
 /// Non-bare: the location itself plus any linked worktrees.
 /// Bare: linked worktrees only (omits the bare store path).
-pub fn list_worktree_rows(location_path: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
-    let repo = Repository::open(location_path)
-        .map_err(|_| WorkpotError::GitUnavailable(location_path.to_path_buf()))?;
+pub fn list_worktree_rows(location_path: &Path) -> Result<Vec<WorktreeHead>> {
+    worktree_rows(location_path, linked_worktree_heads(location_path)?)
+}
 
-    let mut rows = Vec::new();
+/// As [`list_worktree_rows`], with the linked worktrees that one of the checkouts has listed: all
+/// of them list the same.
+pub(crate) fn worktree_rows(
+    location_path: &Path,
+    linked: Vec<WorktreeHead>,
+) -> Result<Vec<WorktreeHead>> {
+    let unavailable = || WorkpotError::GitUnavailable(location_path.to_path_buf());
+    let repo = Repository::open(location_path).map_err(|_| unavailable())?;
     if repo.is_bare() {
-        for wt in list_worktree_paths(location_path)? {
-            let head = open_and_query(&wt).ok().and_then(|s| s.branch);
-            rows.push((wt, head));
-        }
-    } else {
-        let canon = location_path
-            .canonicalize()
-            .map_err(|_| WorkpotError::GitUnavailable(location_path.to_path_buf()))?;
-        let head = open_and_query(&canon).ok().and_then(|s| s.branch);
-        rows.push((canon.clone(), head));
-        for wt in list_worktree_paths(location_path)? {
-            if wt == canon {
-                continue;
-            }
-            let head = open_and_query(&wt).ok().and_then(|s| s.branch);
-            rows.push((wt, head));
-        }
+        return Ok(linked);
     }
+    let itself = location_path.canonicalize().map_err(|_| unavailable())?;
+    let mut rows = vec![(itself.clone(), branch_of(&itself))];
+    rows.extend(linked.into_iter().filter(|(path, _)| *path != itself));
     Ok(rows)
 }
 

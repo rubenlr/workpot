@@ -15,11 +15,13 @@ mod methods;
 mod peer;
 pub mod protocol;
 pub mod report;
+mod scheduler;
 mod serve;
 mod server;
 mod shutdown;
 mod socket;
 mod turns;
+mod watch;
 mod wire;
 
 pub use client::{Client, ClientError, EventStream};

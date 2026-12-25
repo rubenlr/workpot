@@ -861,6 +861,7 @@ fn remote_as_repo_record(record: &RemoteRepoRecord) -> RepoRecord {
         source: "remote".to_string(),
         git_common_dir: String::new(),
         branch: None,
+        head_commit: None,
         is_dirty: None,
         ahead: None,
         behind: None,

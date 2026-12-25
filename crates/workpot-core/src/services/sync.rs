@@ -3,7 +3,7 @@ use crate::domain::config::RemoteSource;
 use crate::error::Result;
 use crate::infra::db::DbPool;
 use crate::infra::remote_provider::RemoteApi;
-use crate::services::local_catalog_sync::{self, LocalCatalogSyncSummary};
+use crate::services::local_catalog_sync::{self, LocalCatalogSyncSummary, MissingManual};
 use crate::services::remote_catalog_store::purge_unconfigured_sources;
 use crate::services::remote_catalog_sync::{self, RemoteSourceError, RemoteSyncSummary};
 use serde::{Deserialize, Serialize};
@@ -43,9 +43,10 @@ pub(crate) fn run_full(
     current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     force_remote: bool,
+    missing_manual: MissingManual,
 ) -> Result<FullSyncSummary> {
     let remote = run_remote(pool, current_config, api, force_remote)?;
-    let local = local_catalog_sync::run_phased(pool, current_config)?;
+    let local = local_catalog_sync::run_phased(pool, current_config, missing_manual)?;
     Ok(FullSyncSummary { local, remote })
 }
 
@@ -62,6 +63,8 @@ pub(crate) fn run_remote(
         return Ok(RemoteSyncSummary::default());
     }
     let summary = index_remotes(pool, &config, current_config, api, force);
+    // Whoever has nothing to run any more needs no summary of a part.
+    current_config()?;
     if let Err(e) = purge_sources_removed_meanwhile(pool, current_config) {
         log::warn!("remote sync: failed to purge sources that were removed meanwhile: {e}");
     }
@@ -101,7 +104,7 @@ fn index_remotes(
 mod tests {
     use super::*;
     use crate::domain::config::GitProtocol;
-    use crate::infra::remote_provider::{RemoteError, RemoteRepoInfo};
+    use crate::infra::remote_provider::{RemoteError, RemoteRepoInfo, Wanted};
     use crate::infra::store::open_pool;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -111,6 +114,7 @@ mod tests {
         fn list_repos(
             &self,
             _: &RemoteSource,
+            _: Wanted<'_>,
         ) -> std::result::Result<Vec<RemoteRepoInfo>, RemoteError> {
             Ok(vec![RemoteRepoInfo {
                 full_path: "acme/api".into(),
@@ -124,7 +128,12 @@ mod tests {
             }])
         }
 
-        fn repo_exists(&self, _: &RemoteSource, _: &str) -> std::result::Result<bool, RemoteError> {
+        fn repo_exists(
+            &self,
+            _: &RemoteSource,
+            _: &str,
+            _: Wanted<'_>,
+        ) -> std::result::Result<bool, RemoteError> {
             Ok(true)
         }
 

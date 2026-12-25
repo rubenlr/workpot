@@ -28,7 +28,7 @@ Built on Tauri with a CLI and menu-bar tray. v1 is a prioritized fuzzy finder wi
 | Rust                           | 1.96+ (2024 edition) | Indexer, git orchestration, shared library | One core crate used by Tauri + CLI; avoids duplicating git logic    |
 | SQLite (rusqlite)              | 0.32+                | Local repo index, tags, recipes, settings  | Embedded, fast, backup-friendly; fits local-only constraint         |
 | git2 (libgit2)                 | 0.19+                | Read git state without shelling out        | Stable ahead/behind, dirty detection; batch-friendly for many repos |
-| notify / notify-debouncer-full | 5.x / 0.4+           | Filesystem watch on roots                  | Debounced events; re-index on clone/pull outside Workpot            |
+| notify / notify-debouncer-full | 9.x / 0.8+           | Filesystem watch on roots                  | Debounced events; re-index on clone/pull outside Workpot            |
 | clap                           | 4.x                  | CLI (`workpot` binary)                     | Standard Rust CLI; subcommands mirror tray actions                  |
 | serde + toml                   | 1.x / 0.8+           | Config (watch roots, defaults, recipes)    | Human-editable; version in repo dotfile `~/.config/workpot/`        |
 
