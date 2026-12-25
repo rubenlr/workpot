@@ -48,10 +48,10 @@ When you are only adding a **new watch root**, prefer `workpot roots add <path>`
 
 Workpot walks each path in `watch_roots` (see [SETTINGS.md](../SETTINGS.md#discovery-settings)).
 
-- Roots that cannot be read are skipped with a warning; the rest of the run continues.
+- Roots that cannot be read are skipped with a warning; the rest of the run continues, and repos under such a root stay in the catalog.
 - Built-in exclude globs and your `excludes` list are applied during the walk (for example `**/node_modules/**`, `**/target/**`).
 - Descent stops when a git worktree or bare repository is found. Nested repos inside another repo are **not** cataloged as separate entries.
-- Bare repositories also pull in their linked worktrees as candidates.
+- Bare repositories also pull in their linked worktrees as candidates, even those outside every watch root.
 
 ### What gets into the catalog
 
@@ -60,7 +60,10 @@ After the walk, Workpot merges candidates into `locations`:
 - **New** scan paths are added.
 - **Existing** scan paths are updated (name / git common dir).
 - **Manual** registrations (`workpot repo add`) stay manual even if the same path is rediscovered under a watch root.
-- Rows are removed when a path has vanished from disk, when a scan-sourced repo is no longer under any configured watch root (orphan after editing roots), or when it was under a scannable root but was not seen this run (deleted, excluded, or no longer a git repo).
+- Rows are removed when one of these holds:
+  - The path has vanished from disk, unless it is under a watch root that cannot be read in this run (for example on a volume that is not mounted).
+  - The repo was found by a scan, is under a watch root that was scanned, and was not seen this run (deleted, excluded, or no longer a git repo).
+  - The repo was found by a scan and no configured watch root accounts for it any more, for example after editing the roots. A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
 - Manual repos **outside** all watch roots are kept if they still exist and are valid git; otherwise they are cleaned up.
 
 Then each location is attached to a **project** (remote-rooted identity). See [Projects](#projects-and-schema) below.
@@ -193,7 +196,7 @@ Git-ignored files (build output, a local `.env`) are deleted together with the c
 
 ## Related commands
 
-- `workpot roots add|remove` — roots decide what a local sync scans. Add syncs as part of the operation; remove may prune scan-sourced repos under that root (unless you pass `--skip-prune`).
+- `workpot roots add|remove` — roots decide what a local sync scans. Add syncs as part of the operation. Remove also drops the repos that a scan found only because of that root, including outside worktrees of its bare repositories (unless you pass `--skip-prune`). It works for a root whose folder is gone too.
 - `workpot repo add|remove` — manual add registers a path even when excludes would skip it; remove deletes the catalog row and adds exclude globs so a later rescan does not re-add it.
 - `workpot excludes` — manage scan-only exclude globs (list / remove).
 - Tray push/pull — per-branch `repo_sync`, not catalog sync.

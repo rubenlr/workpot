@@ -120,8 +120,17 @@ fn plan_changes(conn: &Connection, config: &Config, scan: DiskScan) -> Result<Di
     let configured_roots = &config.watch_roots;
 
     let mut removes = collect_stale_scan_paths(conn, configured_roots, &watch_roots, &seen_paths)?;
-    removes.extend(collect_orphan_scan_paths(conn, configured_roots)?);
-    removes.extend(catalog::missing_repo_paths(conn)?);
+    removes.extend(collect_orphan_scan_paths(
+        conn,
+        configured_roots,
+        &watch_roots,
+        &seen_paths,
+    )?);
+    // Below a root that cannot be read everything looks missing, as when a volume is not mounted.
+    let missing = catalog::missing_repo_paths(conn)?;
+    removes.extend(missing.into_iter().filter(|path_key| {
+        !is_under_skipped_root(Path::new(path_key), configured_roots, &watch_roots)
+    }));
     validate_manual_outside_roots(conn, configured_roots, &mut removes)?;
     removes.sort();
     removes.dedup();
@@ -609,17 +618,47 @@ fn under_any_root(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| paths::path_under_root(path, root))
 }
 
-/// Scan repos not under any configured watch root (orphans after config edits or partial failures).
+/// Whether `path` lies under a configured root that this run could not read.
+fn is_under_skipped_root(
+    path: &Path,
+    configured_roots: &[PathBuf],
+    scan_roots: &[PathBuf],
+) -> bool {
+    under_any_root(path, configured_roots) && !under_any_root(path, scan_roots)
+}
+
+/// Scan repos that no configured watch root accounts for (orphans after config edits or partial
+/// failures).
+///
+/// A scanned bare repo brings in its linked worktrees wherever they are, so being outside every
+/// root is not enough: the scan must not have seen the repo either. A bare repo that cannot be read
+/// in this run says nothing about its worktrees, so they stay.
 fn collect_orphan_scan_paths(
     conn: &Connection,
     configured_roots: &[PathBuf],
+    scan_roots: &[PathBuf],
+    seen: &HashSet<String>,
 ) -> Result<Vec<String>> {
-    let paths = scan_paths_by_source(conn, SOURCE_SCAN)?;
-
-    Ok(paths
+    Ok(catalog::list_scanned_repos(conn)?
         .into_iter()
-        .filter(|path_key| !under_any_root(Path::new(path_key), configured_roots))
+        .filter(|repo| {
+            !repo.is_excluded
+                && !under_any_root(Path::new(&repo.path_key), configured_roots)
+                && !seen.contains(&repo.path_key)
+                && !is_under_skipped_root(
+                    Path::new(&repo.git_common_dir),
+                    configured_roots,
+                    scan_roots,
+                )
+                && !is_unreadable_bare_repo(&repo.git_common_dir, seen)
+        })
+        .map(|repo| repo.path_key)
         .collect())
+}
+
+/// Whether the scan has found a bare repo here whose linked worktrees cannot be listed.
+fn is_unreadable_bare_repo(git_common_dir: &str, seen: &HashSet<String>) -> bool {
+    seen.contains(git_common_dir) && git::list_worktree_paths(Path::new(git_common_dir)).is_err()
 }
 
 fn validate_manual_outside_roots(
@@ -1316,14 +1355,16 @@ mod tests {
         let repo_key = format!("{}/myrepo", configured.display());
         let conn = conn_with_scan_path(&repo_key);
 
-        let orphans = collect_orphan_scan_paths(&conn, std::slice::from_ref(&configured))
-            .expect("collect orphans");
+        let seen = HashSet::new();
+        let orphans =
+            collect_orphan_scan_paths(&conn, std::slice::from_ref(&configured), &[], &seen)
+                .expect("collect orphans");
         assert!(
             orphans.is_empty(),
             "repos under a configured root must not be purged when the root is absent from the canonical set"
         );
 
-        let orphans_without_configured = collect_orphan_scan_paths(&conn, &[])
+        let orphans_without_configured = collect_orphan_scan_paths(&conn, &[], &[], &seen)
             .expect("collect orphans without configured roots");
         assert_eq!(orphans_without_configured, vec![repo_key]);
     }

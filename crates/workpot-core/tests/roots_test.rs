@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use workpot_core::domain::Config;
 use workpot_core::{AppContext, WorkpotError};
 
-fn git_worktree(parent: &Path, name: &str) -> std::path::PathBuf {
+fn git_worktree(parent: &Path, name: &str) -> PathBuf {
     let repo = parent.join(name);
     fs::create_dir_all(&repo).expect("repo dir");
     let status = common::git_cmd()
@@ -464,4 +464,94 @@ fn roots_remove_rolls_back_when_prune_fails() {
         on_disk.contains(watch_canon.to_str().expect("utf-8")),
         "config on disk must restore watch root after prune rollback: {on_disk}"
     );
+}
+
+fn open_app(dir: &Path) -> AppContext {
+    let config_path = dir.join("config.toml");
+    fs::write(&config_path, empty_config_marker()).expect("write config");
+    AppContext::open_with_paths(config_path, dir.join("workpot.db")).expect("open")
+}
+
+/// A folder below `dir`, as the catalog names it.
+fn folder(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::create_dir_all(&path).expect("create folder");
+    path.canonicalize().expect("canonicalize folder")
+}
+
+fn repo_paths(ctx: &AppContext) -> Vec<PathBuf> {
+    let repos = ctx.list_repos().expect("list repos");
+    repos.into_iter().map(|repo| repo.path).collect()
+}
+
+/// A bare repo in `bare_root` with a linked worktree in `worktree_folder`.
+fn bare_repo_with_worktree(bare_root: &Path, worktree_folder: &Path) -> (PathBuf, PathBuf) {
+    let bare = common::make_bare(bare_root, "store");
+    let worktree = worktree_folder.join("checkout");
+    common::add_worktree(&bare, &worktree, "topic");
+    (bare, worktree)
+}
+
+#[test]
+fn roots_remove_prunes_the_outside_worktree_of_a_bare_repo_under_the_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = open_app(dir.path());
+    let root = folder(dir.path(), "watch");
+    let (bare, worktree) = bare_repo_with_worktree(&root, &folder(dir.path(), "elsewhere"));
+    ctx.roots_add(&root).expect("add root");
+    let mut added = repo_paths(&ctx);
+    added.sort();
+    assert_eq!(added, [worktree, bare]);
+
+    ctx.roots_remove(&root, false).expect("remove root");
+
+    assert_eq!(repo_paths(&ctx), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn roots_remove_keeps_a_worktree_that_another_root_still_accounts_for() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = open_app(dir.path());
+    let bare_root = folder(dir.path(), "bare");
+    let worktree_root = folder(dir.path(), "worktrees");
+    let (bare, worktree) = bare_repo_with_worktree(&bare_root, &worktree_root);
+    ctx.roots_add(&bare_root).expect("add bare root");
+    ctx.roots_add(&worktree_root).expect("add worktree root");
+    let worktree_key = worktree.display().to_string();
+    ctx.set_tags(&worktree_key, &["kept"]).expect("tag");
+
+    // Its bare repo stays under a root, and that brings it in.
+    ctx.roots_remove(&worktree_root, false)
+        .expect("remove worktree root");
+    assert!(repo_paths(&ctx).contains(&worktree));
+
+    // It lies under a root itself.
+    ctx.roots_add(&worktree_root)
+        .expect("add worktree root again");
+    ctx.roots_remove(&bare_root, false)
+        .expect("remove bare root");
+    assert_eq!(repo_paths(&ctx), std::slice::from_ref(&worktree));
+    assert!(!repo_paths(&ctx).contains(&bare));
+
+    let summary = ctx.run_sync().expect("sync");
+    assert_eq!((summary.added, summary.removed), (0, 0));
+    assert_eq!(
+        ctx.list_tags_for_repo(&worktree_key).expect("tags"),
+        ["kept"]
+    );
+}
+
+#[test]
+fn roots_remove_accepts_a_root_whose_folder_is_gone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = open_app(dir.path());
+    let root = folder(dir.path(), "watch");
+    bare_repo_with_worktree(&root, &folder(dir.path(), "elsewhere"));
+    ctx.roots_add(&root).expect("add root");
+    fs::remove_dir_all(&root).expect("delete root");
+
+    ctx.roots_remove(&root, false).expect("remove root");
+
+    assert_eq!(ctx.roots_list().expect("roots"), Vec::<PathBuf>::new());
+    assert_eq!(repo_paths(&ctx), Vec::<PathBuf>::new());
 }

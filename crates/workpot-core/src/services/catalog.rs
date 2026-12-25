@@ -505,6 +505,35 @@ pub fn upsert_scan(conn: &Connection, path: &Path, git_common_dir: &str) -> Resu
     Ok(!existed)
 }
 
+/// A repo that the scan of the watch roots has added.
+pub(crate) struct ScannedRepo {
+    pub path_key: String,
+    pub git_common_dir: String,
+    /// The bare repo that it is a linked worktree of, when that is in the catalog too.
+    pub bare_repo: Option<String>,
+    pub is_excluded: bool,
+}
+
+pub(crate) fn list_scanned_repos(conn: &Connection) -> Result<Vec<ScannedRepo>> {
+    let mut stmt = conn.prepare(
+        "SELECT repo.path, repo.git_common_dir, bare.path, repo.excluded
+         FROM locations repo
+         LEFT JOIN locations bare ON bare.path = repo.git_common_dir AND bare.path <> repo.path
+         WHERE repo.source = ?1",
+    )?;
+    let repos = stmt
+        .query_map(params![SOURCE_SCAN], |row| {
+            Ok(ScannedRepo {
+                path_key: row.get(0)?,
+                git_common_dir: row.get(1)?,
+                bare_repo: row.get(2)?,
+                is_excluded: row.get::<_, i64>(3)? != 0,
+            })
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(repos)
+}
+
 /// Catalog branch rows for a location (`branches` table). Empty when never synced (Wave 4 fallback).
 pub fn list_location_branches(conn: &Connection, location_path: &str) -> Result<Vec<BranchRef>> {
     let mut stmt = conn.prepare(
