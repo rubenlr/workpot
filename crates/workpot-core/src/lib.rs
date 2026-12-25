@@ -19,6 +19,7 @@ use crate::infra::paths;
 use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
 use crate::infra::store;
 use crate::services::active_projects::{self, ActiveProject, ProjectSnapshot};
+use crate::services::local_catalog_sync::MissingManual;
 use crate::services::{
     branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, org,
     remote_catalog, remotes, repo_convert, roots, sync,
@@ -210,10 +211,12 @@ impl AppState {
             &|| self.config_snapshot(),
             self.remote_api.as_ref(),
             force_remote,
+            MissingManual::Remove,
         )
     }
 
-    /// Full sync that nobody has asked for. Honours `remote_sync_ttl_minutes`, and ends early with
+    /// Full sync that nobody has asked for. Honours `remote_sync_ttl_minutes`, keeps repos that
+    /// the user has added when their folder is missing, and ends early with
     /// [`WorkpotError::Cancelled`] when it is not `wanted` any more.
     pub fn run_background_sync(
         &self,
@@ -226,7 +229,13 @@ impl AppState {
                 Err(WorkpotError::Cancelled)
             }
         };
-        sync::run_full(&self.db, &current_config, self.remote_api.as_ref(), false)
+        sync::run_full(
+            &self.db,
+            &current_config,
+            self.remote_api.as_ref(),
+            false,
+            MissingManual::Keep,
+        )
     }
 
     /// The projects that the user works with, as `service.active_days` tells. Does not wait for
@@ -338,7 +347,7 @@ impl AppState {
 
     /// Local catalog sync (watch-root rescan + git refresh).
     pub fn run_local_catalog_sync(&self) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
-        local_catalog_sync::run_phased(&self.db, &|| self.config_snapshot())
+        local_catalog_sync::run_phased(&self.db, &|| self.config_snapshot(), MissingManual::Remove)
     }
 
     pub fn config_mut(&self) -> Result<RwLockWriteGuard<'_, Config>> {

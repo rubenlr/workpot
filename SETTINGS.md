@@ -34,7 +34,7 @@ max_remote_repos = 2000
 launch_cmd = "cursor --new-window {path}"
 push_cmd = "git -C {path} push origin {branch}"
 pull_cmd = "git -C {path} pull origin {branch}"
-fetch = "git -C {path} fetch --prune --no-tags"
+fetch = "git -C {path} fetch --prune --no-tags --no-write-fetch-head"
 max_visible_rows = 15
 max_pinned = 5
 max_recent_days = 14
@@ -125,11 +125,11 @@ What the [service](docs/FEATURES.md#service) does without being asked. It runs o
 
 Catalog sync and per-branch push/pull share this section. Catalog scopes (`sync` / `sync local` / `fetch`) are documented in [docs/sync.md](docs/sync.md). Push/pull are **not** catalog sync — they move commits for one branch.
 
-| Key        | Default                                   | Description                                                                                                                                                                                                                                  |
-| ---------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fetch`    | `"git -C {path} fetch --prune --no-tags"` | Shell command template for fetching remotes before git-state refresh. Empty string disables. `{path}` required when non-empty. Before fetch, Workpot verifies each remote has a multi-branch fetch refspec (repairs bare-convert leftovers). |
-| `push_cmd` | `"git -C {path} push origin {branch}"`    | Command template for pushing a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
-| `pull_cmd` | `"git -C {path} pull origin {branch}"`    | Command template for pulling a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
+| Key        | Default                                                         | Description                                                                                                                                                                                                                                  |
+| ---------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fetch`    | `"git -C {path} fetch --prune --no-tags --no-write-fetch-head"` | Shell command template for fetching remotes before git-state refresh. Empty string disables. `{path}` required when non-empty. Before fetch, Workpot verifies each remote has a multi-branch fetch refspec (repairs bare-convert leftovers). |
+| `push_cmd` | `"git -C {path} push origin {branch}"`                          | Command template for pushing a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
+| `pull_cmd` | `"git -C {path} pull origin {branch}"`                          | Command template for pulling a branch. Each `{path}` and `{branch}` is replaced inside its argument.                                                                                                                                         |
 
 `{path}` resolves to the catalog launch path (worktree for bare repos); for a pull, to the worktree that has the branch checked out. For push/pull, `{branch}` is the branch from the tray row or from `--branch`, else the current one, and both placeholders are required. Push/pull refresh the git state afterwards.
 

@@ -37,6 +37,8 @@ struct FakeSystem {
     watched: Mutex<BTreeSet<PathBuf>>,
     on_events: Mutex<Option<OnEvents>>,
     has_no_watcher: AtomicBool,
+    /// The system has ended all watches.
+    is_broken: AtomicBool,
 }
 
 struct FakeWatcher(Arc<FakeSystem>);
@@ -45,6 +47,11 @@ impl Watcher for FakeWatcher {
     fn update(&mut self, operations: Vec<PathOp>) -> Result<(), Box<UpdatePathsError>> {
         let limit = self.0.limit.lock().expect("limit").unwrap_or(usize::MAX);
         let mut watched = self.0.watched.lock().expect("watched");
+        if self.0.is_broken.load(Ordering::SeqCst) {
+            watched.clear();
+            let source = notify::Error::generic("broken");
+            return Err(Box::new(UpdatePathsError::new(source, None, Vec::new())));
+        }
         let mut operations = operations.into_iter();
         while let Some(operation) = operations.next() {
             let path = operation.as_path().to_path_buf();
@@ -382,6 +389,28 @@ fn without_a_watcher_everything_is_looked_at_regularly() {
     assert!(message.contains("no watcher today"), "{message}");
     let new = commit(&repo);
     env.wait_for_commit(&repo, &new, 2 * MINUTE);
+}
+
+#[test]
+fn watcher_that_breaks_is_replaced_for_all_projects() {
+    let mut env = Env::new(NO_SYNC);
+    let (first, second) = (env.repo("first"), env.repo("second"));
+    env.start();
+    env.pin(&first);
+    let watches = |repo: &Path| env.system.watches(&repo.join(".git"));
+    wait_for("the first watch", || watches(&first));
+
+    env.system.is_broken.store(true, Ordering::SeqCst);
+    env.pin(&second);
+
+    wait_for("the problem", || !env.problems().is_empty());
+    let message = env.problems().remove(0).message;
+    assert!(message.starts_with("2 of 2"), "{message}");
+
+    env.system.is_broken.store(false, Ordering::SeqCst);
+    env.pass(11 * MINUTE);
+    wait_for("both watches", || watches(&first) && watches(&second));
+    wait_for("the end of the problem", || env.problems().is_empty());
 }
 
 #[test]

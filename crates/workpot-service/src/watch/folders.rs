@@ -144,13 +144,14 @@ impl From<&notify::Error> for Failure {
 
 /// Apply all `operations` that can be applied, and return the folders that are not watched now
 /// but should be. `operations` begin with what is not to be watched any more.
+///
+/// Fails when nobody knows what the watcher still watches.
 pub(crate) fn apply(
     watcher: &mut dyn Watcher,
     mut operations: Vec<PathOp>,
-) -> HashMap<PathBuf, Failure> {
+) -> Result<HashMap<PathBuf, Failure>, Failure> {
     let mut failed = HashMap::new();
     while !operations.is_empty() {
-        let all = to_watch(&operations);
         let Err(error) = watcher.update(operations) else {
             break;
         };
@@ -159,11 +160,7 @@ pub(crate) fn apply(
             failed.extend(paths.into_iter().map(|path| (path, failure.clone())));
         };
         match error.origin {
-            // Nobody knows how far it got.
-            None => {
-                give_up(all);
-                break;
-            }
+            None => return Err(failure),
             Some(PathOp::Unwatch(path)) => {
                 // The folder is gone, and the watch with it.
                 log::debug!("cannot stop watching {}: {failure:?}", path.display());
@@ -177,7 +174,7 @@ pub(crate) fn apply(
             operations.retain(|operation| matches!(operation, PathOp::Unwatch(_)));
         }
     }
-    failed
+    Ok(failed)
 }
 
 fn to_watch(operations: &[PathOp]) -> Vec<PathBuf> {
@@ -293,7 +290,8 @@ mod tests {
                 PathOp::watch_recursive("/four"),
                 PathOp::watch_recursive("/five"),
             ],
-        );
+        )
+        .expect("known state");
 
         let expected = ["/one", "/two", "/three"].map(PathBuf::from);
         assert_eq!(watcher.watched, expected);

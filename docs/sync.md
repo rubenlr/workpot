@@ -33,15 +33,16 @@ When the system lets the service watch no more folders, it looks at the remainin
 
 **Full sync.** 30 minutes after the last full sync has ended, the service runs the next one. It does the same as `workpot sync`, except that it lists a remote source only when the last listing is older than `remote_sync_ttl_minutes`. So:
 
-- It fetches every repo, and clones the new repos of sources with `clone_policy = "auto"`.
+- It fetches every repo, and clones the new repos of sources with `clone_policy = "auto"`. With the default `fetch` command, remote-tracking branches that are gone from the remote go here as well (`--prune`), and your `FETCH_HEAD` stays as it is.
 - **It deletes clones** of sources with `prune_removed = true` whose repo is gone from the host, when all [the checks](#removing-local-repos-that-disappeared-upstream-prune_removed) pass. You are not asked, and nothing has to be running but the service.
+- It keeps repos that you have added with `workpot repo add` when their folder is missing, because that may be on a drive that is not connected. `workpot sync` removes them.
 - It makes way when you ask for something that needs its turn, such as `workpot sync`, and starts again a minute later.
 - A sync that failed is not repeated before the next 30 minutes are over. `workpot status` shows what went wrong, including clones that failed.
 - After the machine wakes up, a sync that is overdue runs once.
 
 Set `full_sync_minutes = 0` to turn it off.
 
-**Nobody is there to answer.** Git, `gh` and `glab` cannot ask for anything in the service; they fail instead. SSH runs with `BatchMode=yes`, unless you have set an SSH command of your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which is used as it is. A fetch ends after 10 minutes, a listing after 5, and a clone after an hour.
+**Nobody is there to answer.** Git, `gh` and `glab` cannot ask for anything in the service; they fail instead. SSH runs with `BatchMode=yes`, unless you have set an SSH command of your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which is used as it is. A program that they use can still ask you, though: an SSH agent that wants every use of a key confirmed, a security key that waits for a touch, or a keychain. If that comes up every 30 minutes, set `full_sync_minutes = 0`, or `fetch = ""`. A fetch ends after 10 minutes, a listing after 5, and a clone after an hour.
 
 ## Local catalog sync (`sync-local-catalog`)
 
@@ -81,7 +82,7 @@ After the walk, Workpot merges candidates into `locations`:
 - **Existing** scan paths are updated (name / git common dir).
 - **Manual** registrations (`workpot repo add`) stay manual even if the same path is rediscovered under a watch root.
 - Rows are removed when one of these holds:
-  - The path has vanished from disk, unless it is under a watch root that cannot be read in this run (for example on a volume that is not mounted).
+  - The path has vanished from disk, unless a sync [in the background](#in-the-background) finds that for a manual repo, or it is under a watch root that cannot be read in this run (for example on a volume that is not mounted).
   - The repo was found by a scan, is under a watch root that was scanned, and was not seen this run (deleted, excluded, or no longer a git repo).
   - The repo was found by a scan and no configured watch root accounts for it any more, for example after editing the roots. A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
 - Manual repos **outside** all watch roots are kept if they still exist and are valid git; otherwise they are cleaned up.
@@ -148,7 +149,7 @@ After all attaches:
 
 ## Fetch-repo (`fetch-repo`)
 
-`Config.fetch` defaults to `git -C {path} fetch --prune --no-tags`. During batch git refresh (local catalog sync / tray background sync), Workpot runs this template per location before querying git state.
+`Config.fetch` defaults to `git -C {path} fetch --prune --no-tags --no-write-fetch-head`. During batch git refresh (local catalog sync / tray background sync), Workpot runs this template per location before querying git state.
 
 - Set `fetch = ""` to disable.
 - Non-empty values must include `{path}`.
@@ -209,6 +210,8 @@ Off by default. When it is on, every sync can delete clones, also one that the s
 - every local branch has an upstream and nothing is ahead of it;
 - HEAD is not detached at a commit missing from every remote-tracking branch, and no local tag points at such a commit;
 - no submodules (`.gitmodules` or a non-empty `.git/modules`).
+
+GitHub and GitLab also answer 404 for a repo that your account may not see. So a clone that is clean and fully pushed is deleted as well when you lose access to its repo, or log `gh` or `glab` in with another account.
 
 Any check that cannot be completed (for example an unreadable linked worktree entry) keeps the clone.
 

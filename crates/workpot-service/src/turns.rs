@@ -158,17 +158,22 @@ impl Turns {
     /// Run `work`, a full sync that nobody has asked for, once nobody else waits for a turn. It
     /// gets a function that tells whether it may go on, and should end soon when it may not.
     ///
-    /// Nobody joins it: a sync that a user asks for does more.
+    /// Nobody joins it: a sync that a user asks for does more. When one of those has ended while
+    /// this waited, it is not needed any more and counts as cancelled.
     pub(crate) fn sync_in_background(
         &self,
         work: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Outcome,
     ) -> Outcome {
         let mut queue = self.queue();
+        let full_syncs = queue.full_syncs;
         while !queue.closed && (queue.current.is_some() || queue.waiting > 0) {
             queue = self.wait(queue);
         }
         if queue.closed {
             return Err(ErrorBody::stopping());
+        }
+        if queue.full_syncs != full_syncs {
+            return Err(ErrorBody::cancelled());
         }
         let turn = self.start(queue, None, Some(Scope::Full));
         turn.work(|| {
@@ -473,6 +478,25 @@ mod tests {
         let undisturbed = turns.sync_in_background(|may_go_on| Ok(json!(may_go_on())));
         assert_eq!(undisturbed, Ok(json!(true)));
         assert_eq!(turns.full_syncs(), 2);
+    }
+
+    #[test]
+    fn background_sync_is_not_needed_after_the_one_of_a_user() {
+        let turns = &Turns::default();
+        let (started, wait_for_start) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                turns.sync(request(Scope::Full), || {
+                    started.send(()).expect("started");
+                    // Long enough for the other one to wait; if it is late, it proves nothing.
+                    thread::sleep(Duration::from_millis(100));
+                    Ok(Value::Null)
+                })
+            });
+            wait_for_start.recv().expect("start");
+            let outcome = turns.sync_in_background(|_| panic!("must not start"));
+            assert_eq!(outcome.expect_err("late").code, error_code::CANCELLED);
+        });
     }
 
     #[test]

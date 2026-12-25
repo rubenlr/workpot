@@ -476,6 +476,7 @@ Rules:
 
 ### S10: Keep the catalog current in the background
 
+status: done
 risk: high
 
 #### Deliverable

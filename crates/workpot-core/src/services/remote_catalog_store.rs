@@ -177,6 +177,16 @@ pub(crate) fn record_error_run(
     Ok(())
 }
 
+/// A run that was stopped before it had pruned and cloned counts for nothing when somebody asks
+/// how long ago the last one was.
+pub(crate) fn record_unfinished(conn: &Connection, source_id: &str, started_at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE remote_sync_runs SET finished_at = NULL WHERE source_id = ?1 AND started_at = ?2",
+        params![source_id, started_at],
+    )?;
+    Ok(())
+}
+
 /// Attach clone/prune counts to the run row written by [`apply_listing`].
 pub(crate) fn record_post_index(
     conn: &Connection,

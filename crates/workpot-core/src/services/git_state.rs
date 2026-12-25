@@ -143,8 +143,8 @@ pub fn refresh_all(paths: Vec<PathBuf>, fetch_cmd: &str) -> Vec<GitRefreshResult
     refresh_all_while(paths, fetch_cmd, &|| true)
 }
 
-/// As [`refresh_all`], but starts no more fetches, and ends the running ones, when it is not
-/// `wanted` any more.
+/// As [`refresh_all`], but ends the running fetches and looks at no more repos when it is not
+/// `wanted` any more. Those are missing in the results.
 pub(crate) fn refresh_all_while(
     paths: Vec<PathBuf>,
     fetch_cmd: &str,
@@ -162,6 +162,7 @@ pub(crate) fn refresh_all_while(
         })
         .collect::<Vec<_>>()
         .into_par_iter()
+        .filter(|_| wanted())
         .map(|(path, fetch_error)| {
             let path_key = path.display().to_string();
             let repo_started = std::time::Instant::now();
@@ -227,8 +228,16 @@ fn fetch_unless_busy(
 
 #[cfg(test)]
 mod tests {
-    use super::is_hard_refresh_failure;
+    use super::{is_hard_refresh_failure, refresh_all_while};
     use crate::domain::GitState;
+    use std::path::PathBuf;
+
+    #[test]
+    fn repos_are_not_looked_at_for_nobody() {
+        let missing = || vec![PathBuf::from("/missing")];
+        assert_eq!(refresh_all_while(missing(), "", &|| true).len(), 1);
+        assert_eq!(refresh_all_while(missing(), "", &|| false).len(), 0);
+    }
 
     #[test]
     fn hard_failure_when_error_without_git_fields() {

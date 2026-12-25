@@ -10,6 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use workpot_core::WorkpotError;
+use workpot_core::domain::Config;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol};
 use workpot_core::services::catalog_status::{FailedClone, SyncResult};
 use workpot_core::services::remotes::RemotePatch;
@@ -83,6 +84,75 @@ fn sync_that_is_not_wanted_any_more_stops_and_leaves_no_failure() {
     for name in ["api", "web"] {
         assert!(env.clone_root.join(name).join(".git").is_dir(), "{name}");
     }
+}
+
+/// Otherwise the clones that are still missing would have to wait until the hosts are listed again.
+#[test]
+fn next_sync_finishes_what_a_stopped_one_has_left() {
+    for may_go_on in 0.. {
+        let env = clone_env(&["api"]);
+        always_list(&env);
+        set_policy(&env, ClonePolicy::Auto, true);
+        let forget = env.ctx.db().with_write(|conn| {
+            conn.execute("DELETE FROM remote_sync_runs", [])?;
+            Ok(())
+        });
+        forget.expect("forget the first listing");
+        let asked = AtomicU32::new(0);
+        let wanted = || asked.fetch_add(1, Ordering::SeqCst) < may_go_on;
+        let outcome = env.ctx.run_background_sync(&wanted);
+        env.ctx
+            .config_mut()
+            .expect("config")
+            .remote_sync_ttl_minutes = 60;
+
+        sync(&env);
+
+        let clone = env.clone_root.join("api/.git");
+        assert!(clone.is_dir(), "stopped after {may_go_on}");
+        if outcome.is_ok() {
+            return;
+        }
+    }
+}
+
+#[test]
+fn only_a_sync_of_the_user_removes_added_repos_that_are_missing() {
+    let env = clone_env(&[]);
+    let (repo, elsewhere) = (env.dir.path().join("code"), env.dir.path().join("moved"));
+    fs::create_dir(&repo).expect("mkdir");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    env.ctx.register_manual(&repo).expect("add");
+    let listed = || env.ctx.list_repos().expect("list").len();
+
+    fs::rename(&repo, &elsewhere).expect("disconnect the drive");
+    assert_eq!(sync(&env).local.removed, 0);
+    assert_eq!(listed(), 1);
+
+    assert_eq!(env.ctx.run_sync().expect("sync").removed, 1);
+    assert_eq!(listed(), 0);
+}
+
+#[test]
+fn background_fetch_leaves_fetch_head_alone() {
+    let env = clone_env(&["api"]);
+    let repo = env.dir.path().join("work");
+    let url = env.bares[0].to_str().expect("utf8");
+    git_in(
+        env.dir.path(),
+        &["clone", "-q", url, repo.to_str().expect("utf8")],
+    );
+    env.ctx.register_manual(&repo).expect("add");
+    env.ctx.config_mut().expect("config").fetch = Config::default().fetch;
+    git_in(&repo, &["fetch", "-q", "origin", "main"]);
+    let fetch_head = || fs::read_to_string(repo.join(".git/FETCH_HEAD")).expect("FETCH_HEAD");
+    // As if it were another branch, which the user is about to merge.
+    fs::write(repo.join(".git/FETCH_HEAD"), "of the user").expect("write");
+
+    let summary = sync(&env).local;
+
+    assert_eq!((summary.git_errors, summary.warnings), (0, Vec::new()));
+    assert_eq!(fetch_head(), "of the user");
 }
 
 #[test]

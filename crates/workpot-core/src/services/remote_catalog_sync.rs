@@ -13,7 +13,7 @@ use crate::infra::remote_provider::{RemoteApi, RemoteRepoInfo};
 use crate::services::git_state::unix_now_secs;
 use crate::services::remote_catalog_store::{
     IndexedRepo, SourceOutcome, apply_listing, purge_gone_uncloned, purge_unconfigured_sources,
-    record_error_run, record_post_index,
+    record_error_run, record_post_index, record_unfinished,
 };
 use crate::services::sync::{self, CurrentConfig};
 use crate::services::{remote_clone, remote_prune};
@@ -141,11 +141,15 @@ fn sync_one_source(
             summary.gone += outcome.gone;
             let (cloned, pruned) =
                 prune_and_clone_source(pool, current_config, api, source, summary);
+            let is_stopped = matches!(current_config(), Err(WorkpotError::Cancelled));
             if let Err(e) = pool.with_write(|conn| {
+                if is_stopped {
+                    record_unfinished(conn, &source.name, started_at)?;
+                }
                 record_post_index(conn, &source.name, started_at, cloned, pruned)
             }) {
                 log::warn!(
-                    "remote sync {}: failed to record clone/prune counts: {e}",
+                    "remote sync {}: failed to record how it ended: {e}",
                     source.name
                 );
             }

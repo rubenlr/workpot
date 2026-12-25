@@ -78,9 +78,18 @@ struct DiskScan {
     warnings: Vec<String>,
 }
 
+/// What to do with repos that the user has added by hand and whose folder is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MissingManual {
+    /// They leave the catalog, with their pin, tags and notes.
+    Remove,
+    /// The folder may be on a drive that is not connected. Nobody can ask the user.
+    Keep,
+}
+
 /// Phase 1: scan watch roots and plan catalog changes (read connection only).
 pub fn discover_phase(conn: &Connection, config: &Config) -> Result<DiscoveryPlan> {
-    plan_changes(conn, config, scan_disk(config)?)
+    plan_changes(conn, config, scan_disk(config)?, MissingManual::Remove)
 }
 
 /// Walks whole directory trees, so it runs without a database lock.
@@ -106,7 +115,12 @@ fn scan_disk(config: &Config) -> Result<DiskScan> {
 }
 
 /// Compare the scan with the catalog.
-fn plan_changes(conn: &Connection, config: &Config, scan: DiskScan) -> Result<DiscoveryPlan> {
+fn plan_changes(
+    conn: &Connection,
+    config: &Config,
+    scan: DiskScan,
+    missing_manual: MissingManual,
+) -> Result<DiscoveryPlan> {
     let DiskScan {
         started_at,
         watch_roots,
@@ -132,6 +146,12 @@ fn plan_changes(conn: &Connection, config: &Config, scan: DiskScan) -> Result<Di
         !is_under_skipped_root(Path::new(path_key), configured_roots, &watch_roots)
     }));
     validate_manual_outside_roots(conn, configured_roots, &mut removes)?;
+    if missing_manual == MissingManual::Keep {
+        let manual: HashSet<String> = scan_paths_by_source(conn, SOURCE_MANUAL)?
+            .into_iter()
+            .collect();
+        removes.retain(|path_key| !manual.contains(path_key) || Path::new(path_key).exists());
+    }
     removes.sort();
     removes.dedup();
 
@@ -353,18 +373,19 @@ fn update_git_columns(
 pub(crate) fn run_phased(
     pool: &DbPool,
     current_config: CurrentConfig<'_>,
+    missing_manual: MissingManual,
 ) -> Result<LocalCatalogSyncSummary> {
     let started_at = git_state::unix_now_secs();
     run_local_catalog_sync_with_audit(
         "run_phased",
         || {
             run_local_catalog_sync_pipeline(
-                || scan_and_merge(pool, current_config),
+                || scan_and_merge(pool, current_config, missing_manual),
                 || pool.with_read(local_catalog_git_paths),
                 |paths, fetch_cmd| {
                     let wanted = || current_config().is_ok();
                     let results = refresh_git_states(paths, fetch_cmd, &wanted);
-                    // Says why, when the fetches were cut short.
+                    // Says why, when it was cut short.
                     current_config().map(|_| results)
                 },
                 |config, run, git_results| {
@@ -380,12 +401,16 @@ pub(crate) fn run_phased(
 /// back a repo or watch root that the user has just removed.
 ///
 /// Returns the configuration that the merge followed.
-fn scan_and_merge(pool: &DbPool, current_config: CurrentConfig<'_>) -> Result<(Config, MergedRun)> {
+fn scan_and_merge(
+    pool: &DbPool,
+    current_config: CurrentConfig<'_>,
+    missing_manual: MissingManual,
+) -> Result<(Config, MergedRun)> {
     let mut config = current_config()?;
     loop {
         let _folders = pool.lock_folders();
         let scan = scan_disk(&config)?;
-        let plan = pool.with_read(|conn| plan_changes(conn, &config, scan))?;
+        let plan = pool.with_read(|conn| plan_changes(conn, &config, scan, missing_manual))?;
         // Checked under the write lock: a removal that comes later finds the merged rows and
         // deletes them itself.
         let merged = pool.with_write(|conn| {
@@ -1457,7 +1482,8 @@ mod tests {
             Ok(if first { before } else { after }.clone())
         };
 
-        let (used, _summary) = scan_and_merge(&pool, &current_config).expect("merge");
+        let (used, _summary) =
+            scan_and_merge(&pool, &current_config, MissingManual::Remove).expect("merge");
 
         assert_eq!(&used, after);
         let paths = pool.with_read(local_catalog_git_paths).expect("paths");

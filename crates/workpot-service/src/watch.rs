@@ -122,10 +122,12 @@ struct Watch<'a> {
     /// Most important first.
     projects: Vec<Watched>,
     next_list: Option<Duration>,
-    round_started: Duration,
+    /// Time from one round to the next one, as configured.
+    interval: Duration,
+    /// `None` before the first round.
+    round_started: Option<Duration>,
     /// Time spent on the looks of this round.
     round_cost: Duration,
-    next_round: Duration,
     next_attempt: Duration,
 }
 
@@ -141,25 +143,19 @@ pub(crate) fn run(shared: &Weak<Shared>, background: &Background) {
         }
         let now = background.clock.now();
         watch.open(mail, now);
-        if watch.next_round <= now {
+        {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
-            watch.start_round(&shared, now);
-        } else if watch.next_list.is_some_and(|time| time <= now) {
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            watch.list(&shared);
-        }
-        let Some(is_syncing) = shared
-            .upgrade()
-            .map(|shared| shared.turns.running_sync().is_some())
-        else {
-            return;
-        };
-        if !is_syncing {
-            watch.repeat_after_sync();
+            watch.read_interval(&shared);
+            if watch.next_round() <= now {
+                watch.start_round(&shared, now);
+            } else if watch.next_list.is_some_and(|time| time <= now) {
+                watch.list(&shared);
+            }
+            if shared.turns.running_sync().is_none() {
+                watch.repeat_after_sync();
+            }
         }
         if let Some(index) = watch.next_project(now) {
             watch.look(shared, index);
@@ -177,9 +173,9 @@ impl<'a> Watch<'a> {
             watcher: None,
             projects: Vec::new(),
             next_list: None,
-            round_started: Duration::ZERO,
+            interval: LONGEST_PAUSE,
+            round_started: None,
             round_cost: Duration::ZERO,
-            next_round: Duration::ZERO,
             next_attempt: Duration::ZERO,
         }
     }
@@ -248,41 +244,57 @@ impl<'a> Watch<'a> {
     }
 
     fn apply(&mut self, operations: Vec<PathOp>) -> HashMap<PathBuf, Failure> {
-        self.watcher
-            .as_deref_mut()
-            .map(|watcher| apply(watcher, operations))
-            .unwrap_or_default()
+        let Some(watcher) = self.watcher.as_deref_mut() else {
+            return HashMap::new();
+        };
+        apply(watcher, operations).unwrap_or_else(|failure| {
+            // Start over with a new one later.
+            self.watcher = None;
+            for watched in &mut self.projects {
+                watched.folders.clear();
+                watched.failure = Some(failure.clone());
+            }
+            HashMap::new()
+        })
     }
 
     /// Look at the state of all projects, and at everything that events may not have told.
     fn start_round(&mut self, shared: &Shared, now: Duration) {
-        self.round_started = now;
+        self.round_started = Some(now);
         self.round_cost = Duration::ZERO;
-        self.next_round = now + self.interval(shared);
+        self.list(shared);
         if self.next_attempt <= now {
             for watched in &mut self.projects {
                 watched.failure = None;
             }
             self.next_attempt = now + WATCH_AGAIN;
         }
-        self.list(shared);
         let all: Vec<usize> = (0..self.projects.len()).collect();
         for index in self.watch_folders(&all) {
             self.projects[index].look_at(Look::EVERYTHING, false);
         }
+        self.tell_unwatched();
         for watched in &mut self.projects {
             watched.look_at(Look::STATES, false);
         }
     }
 
-    fn interval(&self, shared: &Shared) -> Duration {
+    fn read_interval(&mut self, shared: &Shared) {
         match shared.state().config() {
-            Ok(config) => Duration::from_secs(config.service.active_refresh_seconds.into()),
-            Err(e) => {
-                log::error!("cannot read the configuration: {e}");
-                LONGEST_PAUSE
+            Ok(config) => {
+                let seconds = config.service.active_refresh_seconds;
+                self.interval = Duration::from_secs(seconds.into());
             }
+            Err(e) => log::error!("cannot read the configuration: {e}"),
         }
+    }
+
+    fn next_round(&self) -> Duration {
+        let Some(started) = self.round_started else {
+            return Duration::ZERO;
+        };
+        let rest = (self.round_cost * POLL_SHARE).min(LONGEST_PAUSE);
+        started + self.interval.max(rest)
     }
 
     /// Find out which projects are active now.
@@ -434,7 +446,7 @@ impl<'a> Watch<'a> {
             .map(|watched| watched.not_before)
             .chain(self.next_list)
             .chain(after_sync.then(|| now + ASK_AGAIN))
-            .fold(self.next_round, Duration::min)
+            .fold(self.next_round(), Duration::min)
     }
 
     /// Look at one project, and store what has changed.
@@ -486,8 +498,6 @@ impl<'a> Watch<'a> {
             self.projects[index].not_before = self.background.clock.now() + pause;
         } else {
             self.round_cost += cost;
-            let pause = (self.round_cost * POLL_SHARE).min(LONGEST_PAUSE);
-            self.next_round = self.next_round.max(self.round_started + pause);
         }
     }
 }
@@ -535,15 +545,23 @@ mod tests {
             git_common_dir: PathBuf::from("/code/api/.git"),
             locations: Vec::new(),
         }));
-        watch.round_started = 100 * SECOND;
-        watch.next_round = 160 * SECOND;
+        watch.round_started = Some(100 * SECOND);
+        watch.interval = 60 * SECOND;
 
         watch.rest_after(0, false, SECOND);
-        assert_eq!(watch.next_round, 160 * SECOND, "takes less than its share");
+        assert_eq!(
+            watch.next_round(),
+            160 * SECOND,
+            "takes less than its share"
+        );
         watch.rest_after(0, false, SECOND);
-        assert_eq!(watch.next_round, 200 * SECOND, "2 of 100 seconds");
+        assert_eq!(watch.next_round(), 200 * SECOND, "2 of 100 seconds");
         watch.rest_after(0, false, 60 * SECOND);
-        assert_eq!(watch.next_round, 700 * SECOND, "at least every 10 minutes");
+        assert_eq!(
+            watch.next_round(),
+            700 * SECOND,
+            "at least every 10 minutes"
+        );
 
         let before = background.clock.now();
         watch.rest_after(0, true, 2 * SECOND);
