@@ -70,7 +70,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   ensure-master:
-    name: ensure release is on master
+    name: ensure release is on master and has the version of its tag
     needs: prepare
     if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
@@ -83,10 +83,11 @@ jobs:
           ref: master
           fetch-depth: 0
 
-      - name: Require version tag on master
+      - name: Require version tag on master, matching the version file
         id: tag
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          TAG_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           git fetch origin master
@@ -96,34 +97,17 @@ jobs:
             echo "tag ${RELEASE_TAG} is not on origin/master" >&2
             exit 1
           fi
-          echo "sha=${tag_sha}" >> "$GITHUB_OUTPUT"
-
-  validate-version:
-    name: validate release version
-    needs: [prepare, ensure-master]
-    if: needs.prepare.outputs.dry_run == 'false'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.ensure-master.outputs.sha }}
-          persist-credentials: false
-
-      - name: Require the version file to match the tag
-        env:
-          TAG_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          manifest_version="$(bash scripts/read-workspace-version.sh)"
+          manifest_version="$(git show "${tag_sha}:version" | tr -d '[:space:]')"
           if [ "$TAG_VERSION" != "$manifest_version" ]; then
             echo "tag version v${TAG_VERSION} does not match version file ${manifest_version:-(empty)}" >&2
             exit 1
           fi
+          echo "sha=${tag_sha}" >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.target }})
-    needs: [prepare, ensure-master, validate-version]
-    if: "!cancelled() && (needs.prepare.outputs.dry_run == 'true' || needs.validate-version.result == 'success')"
+    needs: [prepare, ensure-master]
+    if: "!cancelled() && (needs.prepare.outputs.dry_run == 'true' || needs.ensure-master.result == 'success')"
     strategy:
       fail-fast: false
       matrix:
@@ -212,6 +196,8 @@ jobs:
           set -euo pipefail
           tap="$RUNNER_TEMP/tap"
           git clone --quiet https://github.com/rubenlr/homebrew-workpot "$tap"
+          # The script keeps a newer formula, so without this a smoke version would test nothing.
+          rm -f "$tap/Formula/workpot.rb"
           bash scripts/update-homebrew-tap.sh "$VERSION" artifacts "$tap"
           git -C "$tap" show --stat
           cat "$tap/Formula/workpot.rb"
@@ -220,7 +206,7 @@ jobs:
 
   github-release:
     name: github release
-    needs: [prepare, validate-version, check]
+    needs: [prepare, check]
     if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:

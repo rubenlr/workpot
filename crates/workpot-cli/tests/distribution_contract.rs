@@ -238,12 +238,7 @@ fn release_job(name: &str) -> String {
 /// A smoke build must not be able to publish, and only the jobs that publish see a secret.
 #[test]
 fn release_yml_publishes_only_outside_a_dry_run() {
-    for job in [
-        "ensure-master",
-        "validate-version",
-        "github-release",
-        "tap-update",
-    ] {
+    for job in ["ensure-master", "github-release", "tap-update"] {
         assert!(
             release_job(job).contains("\n    if: needs.prepare.outputs.dry_run == 'false'\n"),
             "{job} must not run in a dry run"
@@ -255,9 +250,7 @@ fn release_yml_publishes_only_outside_a_dry_run() {
         assert!(!text.contains("contents: write"), "{job} must not write");
     }
     // Nothing is uploaded unchecked, and nothing reaches the tap that is not uploaded.
-    assert!(
-        release_job("github-release").contains("\n    needs: [prepare, validate-version, check]\n")
-    );
+    assert!(release_job("github-release").contains("\n    needs: [prepare, check]\n"));
     assert!(
         release_job("tap-update")
             .contains("\n    needs: [prepare, ensure-master, github-release]\n")
@@ -273,7 +266,6 @@ fn release_yml_checks_out_the_verified_commit() {
     let verified = "needs.ensure-master.outputs.sha }}";
     let or_dispatched = "ref: ${{ needs.prepare.outputs.dry_run == 'true' && github.sha || ";
     for (job, expected) in [
-        ("validate-version", format!("ref: ${{{{ {verified}")),
         ("build", format!("{or_dispatched}{verified}")),
         ("check", format!("{or_dispatched}{verified}")),
         ("tap-update", format!("ref: ${{{{ {verified}")),
@@ -285,7 +277,28 @@ fn release_yml_checks_out_the_verified_commit() {
             .filter(|line| line.starts_with("ref:"))
             .collect();
         assert_eq!(refs, [expected.as_str()], "{job}");
+        // Without it the ref would be empty, and checkout would take the head of a branch.
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("    needs: [") && line.contains("ensure-master")),
+            "{job} must need ensure-master"
+        );
     }
+    let source = release_job("ensure-master");
+    assert!(source.contains("\n      sha: ${{ steps.tag.outputs.sha }}\n"));
+    assert!(source.contains("\n        id: tag\n"));
+    assert!(source.contains("echo \"sha=${tag_sha}\" >> \"$GITHUB_OUTPUT\""));
+}
+
+/// The tap script skips a version older than the one in the tap, which a smoke version always is.
+#[test]
+fn release_yml_rehearses_the_tap_update_without_the_published_formula() {
+    let check = release_job("check");
+    let (_, rehearsal) = check.split_once("git clone").expect("clone of the tap");
+    let (before_update, _) = rehearsal
+        .split_once("update-homebrew-tap.sh")
+        .expect("rehearsal");
+    assert!(before_update.contains("rm -f \"$tap/Formula/workpot.rb\""));
 }
 
 /// Inputs reach a script through `env`, never as text inside it.

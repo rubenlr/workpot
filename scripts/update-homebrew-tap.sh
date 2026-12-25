@@ -21,11 +21,12 @@ fi
 bash "$scripts/check-release-artifacts.sh" "$version" "$artifacts"
 
 # Repairing the files of an old release must not take the tap back to it. Compared without the
-# prerelease part, because `sort -V` puts 1.0.0-rc1 after 1.0.0.
+# prerelease part, because `sort -V` puts 1.0.0-rc1 after 1.0.0; the second test covers that.
 if [[ -f "$tap/Formula/workpot.rb" ]]; then
   current="$(sed -n 's|.*/releases/download/v\([^/]*\)/.*|\1|p' "$tap/Formula/workpot.rb" | head -1)"
-  newest="$(printf '%s\n' "${current%%-*}" "${version%%-*}" | sort -V | tail -1)"
-  if [[ "$newest" != "${version%%-*}" ]]; then
+  final="${version%%-*}"
+  newest="$(printf '%s\n' "${current%%-*}" "$final" | sort -V | tail -1)"
+  if [[ "$newest" != "$final" || ("$current" == "$final" && "$version" != "$final") ]]; then
     echo "the tap has v${current}, which is newer than v${version}; leaving it as it is"
     exit 0
   fi

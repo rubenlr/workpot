@@ -19,6 +19,10 @@ impl Release {
     /// Tarballs of both targets, each with another stand-in for the binary, and a tap as 0.0.9
     /// left it.
     fn packed() -> Self {
+        Self::packed_as(VERSION)
+    }
+
+    fn packed_as(version: &str) -> Self {
         let release = Self {
             dir: TempDir::new().expect("temp dir"),
         };
@@ -28,7 +32,7 @@ impl Release {
             assert_ok(&script(
                 "package-release.sh",
                 &[
-                    VERSION,
+                    version,
                     target,
                     arg(&binary),
                     arg(&release.path("artifacts")),
@@ -194,14 +198,16 @@ fn a_second_tap_update_for_the_same_release_succeeds_without_a_commit() {
 
 #[test]
 fn tap_update_for_an_older_release_leaves_the_tap_alone() {
-    // (version in the tap, whether 1.2.3 replaces it)
-    for (current, replaced) in [
-        ("1.2.2", true),
-        ("1.2.3-rc1", true),
-        ("1.2.4", false),
-        ("1.10.0", false),
+    // (version in the tap, version of the release, whether it replaces the one in the tap)
+    for (current, version, replaced) in [
+        ("1.2.2", "1.2.3", true),
+        ("1.2.3-rc1", "1.2.3", true),
+        ("1.2.4", "1.2.3", false),
+        ("1.10.0", "1.2.3", false),
+        ("1.2.2", "1.2.3-rc1", true),
+        ("1.2.3", "1.2.3-rc1", false),
     ] {
-        let release = Release::packed();
+        let release = Release::packed_as(version);
         let formula = release.path("tap/Formula/workpot.rb");
         fs::create_dir(release.path("tap/Formula")).expect("create dir");
         fs::write(
@@ -212,9 +218,13 @@ fn tap_update_for_an_older_release_leaves_the_tap_alone() {
         release.git(&["add", "."]);
         release.git(&["commit", "-q", "-m", "current"]);
 
-        assert_ok(&release.update_tap(VERSION));
+        assert_ok(&release.update_tap(version));
         let commits = release.git(&["rev-list", "--count", "HEAD"]);
-        assert_eq!(commits.trim() == "3", replaced, "tap at {current}");
+        assert_eq!(
+            commits.trim() == "3",
+            replaced,
+            "{version} on a tap at {current}"
+        );
         assert_eq!(release.git(&["status", "--porcelain"]), "");
     }
 }
