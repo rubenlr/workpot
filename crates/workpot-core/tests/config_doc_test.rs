@@ -129,3 +129,51 @@ fn service_settings_are_written_and_commented() {
     let commented = document.to_string();
     assert!(commented.contains("# A repo is active"), "{commented}");
 }
+
+/// The comment on the same line belongs to the element before the comma.
+#[test]
+fn comments_in_a_list_stay_with_their_elements() {
+    for (before, excludes, after) in [
+        ("[]", vec!["a", "b"], r#"["a", "b"]"#),
+        (r#"["a"]"#, vec![], "[]"),
+        (r#"["a", "b", "c"]"#, vec!["b", "c"], r#"["b", "c"]"#),
+        (r#"["a", "b", "c"]"#, vec!["a", "c"], r#"["a", "c"]"#),
+        (r#"["a", "b"]"#, vec!["b", "a"], r#"["b", "a"]"#),
+        (r#"["a", "b"]"#, vec!["a"], r#"["a"]"#),
+        (r#"["a", "b"]"#, vec!["a", "c"], r#"["a", "c"]"#),
+        (
+            "[\n  \"a\", # A\n  # of b\n  \"b\", # B\n  \"c\", # C\n]",
+            vec!["a", "c"],
+            "[\n  \"a\", # A\n  \"c\", # C\n]",
+        ),
+        (
+            "[\n  \"a\", # A\n  \"b\", # B\n]",
+            vec!["a"],
+            "[\n  \"a\", # A\n]",
+        ),
+        (
+            "[\n  \"a\", # A\n  \"b\", # B\n]",
+            vec!["b", "c"],
+            "[\n  \"b\", # B\n  \"c\",\n]",
+        ),
+        ("[\"a\", # A\n]", vec!["a", "b"], "[\"a\", # A\n\"b\",\n]"),
+        (
+            "[\"a\", # A\n \"b\", \"c\"]",
+            vec!["a", "c"],
+            "[\"a\", # A\n\"c\"]",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        fs::write(&config_path, format!("excludes = {before} # list\n")).expect("write");
+        let config = Config {
+            excludes: excludes.into_iter().map(String::from).collect(),
+            ..Config::default()
+        };
+
+        save_config(&config_path, &config).expect("save");
+
+        let text = fs::read_to_string(&config_path).expect("read");
+        assert_eq!(text, format!("excludes = {after} # list\n"), "{before}");
+    }
+}

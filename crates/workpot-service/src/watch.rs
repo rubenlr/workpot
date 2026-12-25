@@ -8,7 +8,7 @@ mod folders;
 
 use crate::scheduler::Background;
 use crate::server::Shared;
-use folders::{Failure, Folder, apply, can_matter, folders_of, what_to_look_at};
+use folders::{Failure, can_matter, folders_of, what_to_look_at};
 use notify::PathOp;
 use notify_debouncer_full::DebounceEventResult;
 use std::collections::{BTreeSet, HashMap};
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use workpot_core::RepoTurn;
 use workpot_core::services::active_projects::{ActiveProject, Look};
 
-pub(crate) use folders::{OnEvents, StartWatcher, Watcher, start_watcher};
+pub(crate) use folders::{Folder, OnEvents, StartWatcher, Watcher, apply, start_watcher};
 
 /// A sync changes many repos, and each of them could make another project active.
 const LIST_DELAY: Duration = Duration::from_millis(250);
@@ -533,13 +533,12 @@ fn deliver(background: &Background, result: DebounceEventResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scheduler::SystemClock;
 
     const SECOND: Duration = Duration::from_secs(1);
 
     #[test]
     fn projects_that_take_long_are_looked_at_less_often() {
-        let background = Background::new(Box::new(SystemClock), start_watcher());
+        let background = Background::of_this_system();
         let mut watch = Watch::new(&background);
         watch.projects.push(Watched::new(ActiveProject {
             git_common_dir: PathBuf::from("/code/api/.git"),

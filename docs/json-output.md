@@ -129,6 +129,7 @@ workpot status --json | jq -r '.problems[].message'
 | `remote_sync_failed`      | The last sync of a remote source failed. One problem for each source                                                                                        |
 | `clone_failed`            | The last sync could not clone a repo that `clone_policy = "auto"` asks for. One problem for each source, with the reason of the first repo                  |
 | `projects_not_watched`    | The system does not let the service watch all active projects, or fails to. Their changes show up later, as they are only looked at regularly               |
+| `config_invalid`          | `config.toml` is missing, empty or invalid. The values from before stay in use                                                                              |
 | `service_version_differs` | The service runs another version than the command, mostly after an upgrade. When the versions do not understand each other, `sync` and `catalog` are `null` |
 | `service_outdated`        | The service is too old to tell its status                                                                                                                   |
 | `service_incompatible`    | The service speaks another protocol than the command                                                                                                        |

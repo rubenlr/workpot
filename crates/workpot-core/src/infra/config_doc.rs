@@ -2,11 +2,14 @@
 
 use crate::domain::Config;
 use crate::domain::config::{ProjectNameSource, RemoteSource, RepoLayout};
-use crate::error::{Result, WorkpotError};
+use crate::error::Result;
+use crate::infra::config_file;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+use toml_edit::{
+    Array, ArrayOfTables, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value,
+};
 
 const SETTINGS_TEMPLATE: &str = include_str!("settings.template.toml");
 
@@ -125,16 +128,25 @@ fn key_prefix_is_empty(key: &toml_edit::KeyMut<'_>, table_header: bool) -> bool 
     }
 }
 
+/// Replace the value and keep what is written around it, such as a comment on the same line.
+fn assign(item: &mut Item, value: impl Into<Value>) {
+    let mut value = value.into();
+    if let Some(old) = item.as_value() {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
+}
+
 fn assign_string(item: &mut Item, text: &str) {
-    *item = value(text);
+    assign(item, text);
 }
 
 fn assign_u32(item: &mut Item, n: u32) {
-    *item = value(i64::from(n));
+    assign(item, i64::from(n));
 }
 
 fn assign_bool(item: &mut Item, enabled: bool) {
-    *item = value(enabled);
+    assign(item, enabled);
 }
 
 fn project_name_source_str(source: &ProjectNameSource) -> &'static str {
@@ -401,17 +413,33 @@ const CONFIG_FIELDS: &[ConfigFieldSpec] = &[
     },
 ];
 
-fn apply_config_field(root: &mut Table, config: &Config, spec: &ConfigFieldSpec) {
-    if spec.is_section {
-        ensure_table(root, spec.key);
+/// Write one setting where it differs, also when the document does not have its key yet.
+fn apply_config_field(root: &mut Table, before: &Config, after: &Config, spec: &ConfigFieldSpec) {
+    let text_of = |config: &Config| {
+        let mut item = Item::None;
+        (spec.write)(config, &mut item);
+        item.to_string()
+    };
+    if spec.is_section || text_of(before) == text_of(after) {
         return;
     }
-    let table = match spec.section {
-        None => root,
-        Some(section) => ensure_table(root, section),
+    let table: Option<&mut dyn TableLike> = match spec.section {
+        None => Some(root),
+        Some(section) => root
+            .entry(section)
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_like_mut(),
+    };
+    let Some(table) = table else {
+        log::warn!("{} is not in a table", spec.comment_path);
+        return;
     };
     if let Some(item) = table.get_mut(spec.key) {
-        (spec.write)(config, item);
+        (spec.write)(after, item);
+    } else {
+        let mut item = Item::None;
+        (spec.write)(after, &mut item);
+        table.insert(spec.key, item);
     }
 }
 
@@ -469,29 +497,91 @@ fn add_comment_for_field(root: &mut Table, spec: &ConfigFieldSpec) -> usize {
     }
 }
 
+/// Change only the elements that differ, because others can have comments between them.
 fn set_string_array(item: &mut Item, values: &[String]) {
-    if !item.is_array() {
-        *item = value(toml_edit::Array::new());
+    let Some(array) = item.as_array_mut() else {
+        *item = Item::Value(values.iter().map(String::as_str).collect::<Array>().into());
+        return;
+    };
+    for index in (0..array.len()).rev() {
+        let text = array.get(index).and_then(Value::as_str);
+        if !text.is_some_and(|text| values.iter().any(|value| value == text)) {
+            remove_element(array, index);
+        }
     }
-    let arr = item.as_array_mut().expect("array item");
-    arr.clear();
-    for v in values {
-        arr.push(v.as_str());
+    let is_beginning = array.len() <= values.len()
+        && array
+            .iter()
+            .zip(values)
+            .all(|(element, value)| element.as_str() == Some(value.as_str()));
+    if !is_beginning {
+        array.clear();
     }
+    for value in &values[array.len()..] {
+        push_element(array, value.into());
+    }
+}
+
+/// What the document has between two elements begins with the rest of the line of the first one,
+/// where a comment on that one can be. The parser counts all of it to the second one.
+fn split_line(between: Option<&RawString>) -> (&str, &str) {
+    let between = between.and_then(RawString::as_str).unwrap_or_default();
+    between.split_at(between.find('\n').unwrap_or(between.len()))
+}
+
+fn join_lines(line: &str, rest: &str) -> String {
+    let end = if line.contains('#') && rest.is_empty() {
+        "\n"
+    } else {
+        ""
+    };
+    format!("{line}{end}{rest}")
+}
+
+/// With the comments on it, but not with the one on the element before.
+fn remove_element(array: &mut Array, index: usize) {
+    let removed = array.remove(index);
+    let (line_before, _) = split_line(removed.decor().prefix());
+    if let Some(next) = array.get_mut(index) {
+        let between = join_lines(line_before, split_line(next.decor().prefix()).1);
+        next.decor_mut().set_prefix(between);
+    } else {
+        // Without the space that goes between two elements.
+        let end = join_lines(line_before.trim_end(), split_line(Some(array.trailing())).1);
+        array.set_trailing(end);
+    }
+}
+
+/// On a line of its own when the last element has one.
+fn push_element(array: &mut Array, element: Value) {
+    let last = array.iter().last();
+    let own_line = last.and_then(|last| {
+        let prefix = last.decor().prefix()?.as_str()?;
+        Some(prefix[prefix.rfind('\n')?..].to_string())
+    });
+    let indent = match own_line {
+        Some(indent) => indent,
+        None if array.is_empty() => String::new(),
+        None => " ".to_string(),
+    };
+    let (line_before, end) = split_line(Some(array.trailing()));
+    let (prefix, end) = if line_before.contains('#') {
+        let indent = if indent.starts_with('\n') {
+            &indent
+        } else {
+            ""
+        };
+        (join_lines(line_before, indent), end.to_string())
+    } else {
+        (indent, format!("{line_before}{end}"))
+    };
+    array.set_trailing(end);
+    array.push_formatted(element.decorated(prefix, ""));
 }
 
 fn set_path_array(item: &mut Item, values: &[PathBuf]) {
     let paths: Vec<String> = values.iter().map(|p| p.display().to_string()).collect();
     set_string_array(item, &paths);
-}
-
-fn ensure_table<'a>(parent: &'a mut Table, key: &str) -> &'a mut Table {
-    if !parent.contains_key(key) {
-        parent.insert(key, Item::Table(Table::new()));
-    }
-    parent[key]
-        .as_table_mut()
-        .expect("table item should be a table")
 }
 
 /// Fresh documented config file with canonical comments and the given values.
@@ -504,86 +594,138 @@ pub fn render_init_config(config: &Config) -> String {
 /// Parse an existing config file, or build a documented default when missing.
 pub fn load_document(path: &Path) -> Result<DocumentMut> {
     if !path.exists() {
-        let mut doc = template_cache().doc.clone();
-        apply_config_to_document(&mut doc, &Config::default());
-        return Ok(doc);
+        return Ok(template_cache().doc.clone());
     }
-    let contents = std::fs::read_to_string(path)?;
-    contents
-        .parse::<DocumentMut>()
-        .map_err(|e| WorkpotError::Config(e.to_string()))
+    parse_document(&std::fs::read_to_string(path)?)
+}
+
+pub(crate) fn parse_document(raw: &str) -> Result<DocumentMut> {
+    raw.parse()
+        .map_err(|e: toml_edit::TomlError| config_file::error(raw, e.message(), e.span()))
 }
 
 /// Update values in-place without modifying key decorations.
 pub fn apply_config_to_document(doc: &mut DocumentMut, config: &Config) {
+    // What is not a configuration yet has none of the values.
+    let before = toml::from_str(&doc.to_string()).unwrap_or_default();
+    apply_changes(doc, &before, config);
+}
+
+/// Write what differs between `before`, which the document says now, and `after`. Everything else
+/// stays as somebody has written it, unknown keys included.
+pub(crate) fn apply_changes(doc: &mut DocumentMut, before: &Config, after: &Config) {
     let root = doc.as_table_mut();
     for spec in CONFIG_FIELDS {
-        apply_config_field(root, config, spec);
+        apply_config_field(root, before, after, spec);
     }
-    apply_remotes(root, &config.remotes);
+    if before.remotes != after.remotes {
+        apply_remotes(root, before, &after.remotes);
+    }
 }
 
 /// Sync `[[remotes]]` with `sources`: update matching tables in place (keeps their comments),
 /// drop tables for removed sources, append new ones.
-fn apply_remotes(root: &mut Table, sources: &[RemoteSource]) {
+fn apply_remotes(root: &mut Table, before: &Config, sources: &[RemoteSource]) {
     if sources.is_empty() {
         root.remove(REMOTES_KEY);
         return;
     }
-    if !root.get(REMOTES_KEY).is_some_and(Item::is_array_of_tables) {
-        root.insert(REMOTES_KEY, Item::ArrayOfTables(ArrayOfTables::new()));
+    let item = root.entry(REMOTES_KEY).or_insert(Item::None);
+    // Also written as `remotes = [{ ... }]`.
+    if let Some(array) = item.as_array_mut().filter(|array| !array.is_empty()) {
+        apply_inline_remotes(array, before, sources);
+        return;
     }
-    let Some(tables) = root
-        .get_mut(REMOTES_KEY)
-        .and_then(Item::as_array_of_tables_mut)
-    else {
+    if !item.is_array_of_tables() {
+        *item = Item::ArrayOfTables(ArrayOfTables::new());
+    }
+    let Some(tables) = item.as_array_of_tables_mut() else {
         return;
     };
-    tables.retain(|t| {
-        t.get(SOURCE_NAME_KEY)
-            .and_then(Item::as_str)
-            .is_some_and(|n| sources.iter().any(|s| s.name == n))
-    });
+    tables.retain(|table| is_among(table, sources));
     for source in sources {
-        let existing = tables
-            .iter_mut()
-            .find(|t| t.get(SOURCE_NAME_KEY).and_then(Item::as_str) == Some(source.name.as_str()));
-        match existing {
-            Some(table) => write_remote_table(table, source),
-            None => {
-                let mut table = Table::new();
-                write_remote_table(&mut table, source);
-                tables.push(table);
-            }
+        if let Some(table) = tables.iter_mut().find(|table| is_table_of(*table, source)) {
+            write_remote_table(table, before.remote(&source.name), source);
+        } else {
+            let mut table = Table::new();
+            write_remote_table(&mut table, None, source);
+            tables.push(table);
         }
     }
 }
 
-fn write_remote_table(table: &mut Table, source: &RemoteSource) {
-    table.insert(SOURCE_NAME_KEY, value(source.name.as_str()));
-    table.insert("provider", value(source.provider.as_str()));
-    match source.host.as_deref() {
-        Some(host) => {
-            table.insert("host", value(host));
-        }
-        None => {
-            table.remove("host");
+fn apply_inline_remotes(array: &mut Array, before: &Config, sources: &[RemoteSource]) {
+    for index in (0..array.len()).rev() {
+        let table = array.get(index).and_then(Value::as_inline_table);
+        if !table.is_some_and(|table| is_among(table, sources)) {
+            remove_element(array, index);
         }
     }
-    table.insert("path", value(source.path.as_str()));
-    table.insert(
-        "clone_root",
-        value(source.clone_root.display().to_string().as_str()),
-    );
-    table.insert("clone_policy", value(source.clone_policy.as_str()));
-    table.insert("prune_removed", value(source.prune_removed));
-    table.insert("include_archived", value(source.include_archived));
-    match source.protocol {
-        Some(protocol) => {
-            table.insert("protocol", value(protocol.as_str()));
+    for source in sources {
+        if let Some(table) = array
+            .iter_mut()
+            .filter_map(Value::as_inline_table_mut)
+            .find(|table| is_table_of(*table, source))
+        {
+            write_remote_table(table, before.remote(&source.name), source);
+        } else {
+            let mut table = InlineTable::new();
+            write_remote_table(&mut table, None, source);
+            push_element(array, table.into());
         }
-        None => {
-            table.remove("protocol");
+    }
+}
+
+fn is_table_of(table: &dyn TableLike, source: &RemoteSource) -> bool {
+    table.get(SOURCE_NAME_KEY).and_then(Item::as_str) == Some(source.name.as_str())
+}
+
+fn is_among(table: &dyn TableLike, sources: &[RemoteSource]) -> bool {
+    sources.iter().any(|source| is_table_of(table, source))
+}
+
+/// Keys and values of a source. `None` stands for a key that is not to be there.
+fn remote_fields(source: &RemoteSource) -> [(&'static str, Option<Value>); 9] {
+    [
+        (SOURCE_NAME_KEY, Some(source.name.as_str().into())),
+        ("provider", Some(source.provider.as_str().into())),
+        ("host", source.host.as_deref().map(Value::from)),
+        ("path", Some(source.path.as_str().into())),
+        (
+            "clone_root",
+            Some(source.clone_root.display().to_string().into()),
+        ),
+        ("clone_policy", Some(source.clone_policy.as_str().into())),
+        ("prune_removed", Some(source.prune_removed.into())),
+        ("include_archived", Some(source.include_archived.into())),
+        ("protocol", source.protocol.map(|p| p.as_str().into())),
+    ]
+}
+
+/// Write the fields that differ from `before`, or all of them without one.
+fn write_remote_table(
+    table: &mut dyn TableLike,
+    before: Option<&RemoteSource>,
+    source: &RemoteSource,
+) {
+    let text = |value: &Option<Value>| value.as_ref().map(Value::to_string);
+    let old = before.map(remote_fields);
+    for (index, (key, value)) in remote_fields(source).into_iter().enumerate() {
+        if let Some(old) = &old
+            && text(&old[index].1) == text(&value)
+        {
+            continue;
+        }
+        match value {
+            Some(value) => match table.get_mut(key) {
+                Some(item) => assign(item, value),
+                None => {
+                    table.insert(key, Item::Value(value));
+                }
+            },
+            None => {
+                table.remove(key);
+            }
         }
     }
 }
@@ -596,11 +738,6 @@ pub fn add_missing_comments(doc: &mut DocumentMut) -> usize {
         added += add_comment_for_field(root, spec);
     }
     added
-}
-
-/// Serialize and atomically write a config document.
-pub(crate) fn write_document(path: &Path, doc: &DocumentMut) -> Result<()> {
-    crate::write_atomic(path, &doc.to_string())
 }
 
 #[cfg(test)]

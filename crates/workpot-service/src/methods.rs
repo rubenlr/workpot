@@ -131,9 +131,16 @@ fn paths(shared: &Shared) -> Outcome {
 fn status(shared: &Shared) -> Outcome {
     // First: a sync that ends in between shows twice then, and not nowhere.
     let running = shared.turns.running_sync();
-    let catalog = shared.state().catalog_status().or_fail()?;
+    let state = shared.state();
+    let catalog = state.catalog_status().or_fail()?;
+    let mut problems = problems(&catalog, shared.background.problem());
+    if let Some(reason) = state.config_problem() {
+        let message =
+            format!("config.toml is not in use as it is now, the values from before are: {reason}");
+        problems.insert(0, Problem::new(problem_code::CONFIG_INVALID, message));
+    }
     reply(&Status {
-        problems: problems(&catalog, shared.background.problem()),
+        problems,
         sync: SyncStatus {
             running,
             last_local: catalog.last_local_sync,
@@ -338,6 +345,10 @@ fn repo_turn(shared: &Shared, repo: &Path, wanted: Wanted<'_>) -> Result<RepoTur
 }
 
 fn sync(shared: &Shared, scope: Scope) -> Outcome {
+    // First, or this could join a sync that does not know an edit of a moment ago.
+    if let Err(e) = shared.state().reload_config() {
+        log::warn!("syncing with the configuration from before: {e}");
+    }
     let config = shared.state().config_snapshot().or_fail()?;
     shared.turns.sync(SyncRequest { scope, config }, || {
         let state = shared.state();
@@ -349,10 +360,14 @@ fn sync(shared: &Shared, scope: Scope) -> Outcome {
     })
 }
 
-/// The full sync that nobody has asked for.
-pub(crate) fn sync_in_background(shared: &Shared) -> Result<(), ErrorBody> {
+/// The full sync that nobody has asked for. See [`AppState::run_background_sync`] for
+/// `config_edits`.
+///
+/// [`AppState::run_background_sync`]: workpot_core::AppState::run_background_sync
+pub(crate) fn sync_in_background(shared: &Shared, config_edits: u64) -> Result<(), ErrorBody> {
     let outcome = shared.turns.sync_in_background(|wanted| {
-        let summary = shared.state().run_background_sync(wanted).or_fail()?;
+        let state = shared.state();
+        let summary = state.run_background_sync(config_edits, wanted).or_fail()?;
         for failed in &summary.remote.source_errors {
             log::warn!(
                 "background sync of remote {}: {}",

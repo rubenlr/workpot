@@ -83,6 +83,8 @@ impl Events {
     pub(crate) fn publish_change(&self, change: Change) {
         self.publish(match change {
             Change::Catalog => Event::new(event::CATALOG_CHANGED),
+            Change::Config => Event::new(event::CONFIG_CHANGED),
+            Change::ConfigInvalid => Event::new(event::CONFIG_INVALID),
             Change::Repo { path, change } => {
                 let name = match change {
                     RepoChange::Added => event::REPO_ADDED,

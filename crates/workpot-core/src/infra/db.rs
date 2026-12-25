@@ -39,14 +39,19 @@ impl DbPool {
         self.changes.set_listener(listener);
     }
 
+    /// Tell the listener something that is not in the database. Not under any lock.
+    pub(crate) fn tell(&self, changes: Vec<Change>) {
+        if self.changes.put(changes) {
+            self.changes.deliver();
+        }
+    }
+
     /// Delete the database at `path`, which must be the one that this pool has open, and open a
     /// fresh one.
     pub(crate) fn reset(&mut self, path: &Path) -> Result<DatabaseReset> {
         let reset = self.replace_database(path);
         // Also after a failure, which may have deleted a part of the files.
-        if self.changes.put(vec![Change::Catalog]) {
-            self.changes.deliver();
-        }
+        self.tell(vec![Change::Catalog]);
         reset
     }
 

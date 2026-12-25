@@ -74,12 +74,14 @@ impl Scene {
 
 fn repo_changes(told: &Receiver<Change>) -> Vec<(RepoChange, String)> {
     told.try_iter()
-        .map(|change| match change {
-            Change::Repo { path, change } => (
+        .filter_map(|change| match change {
+            Change::Repo { path, change } => Some((
                 change,
                 path.file_name().expect("name").display().to_string(),
-            ),
+            )),
+            Change::Config => None,
             Change::Catalog => panic!("nobody replaced the catalog"),
+            Change::ConfigInvalid => panic!("nobody broke the configuration"),
         })
         .collect()
 }

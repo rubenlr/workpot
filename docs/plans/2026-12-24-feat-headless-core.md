@@ -522,6 +522,8 @@ Current versions on crates.io are `notify` 9 and `notify-debouncer-full` 0.8; th
 
 ### S11: Reload the configuration when the file changes
 
+status: done
+
 #### Deliverable
 
 The service watches the directory of `config.toml`, because editors and Workpot itself replace the file instead of writing into it. A valid change is applied at once, including the timers and the watched set from S10. A broken file keeps the last valid configuration, logs a warning, and shows the error in `workpot status` until the file is fixed. New events: `config.changed` and `config.invalid`.

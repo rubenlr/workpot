@@ -234,7 +234,7 @@ The result has one key. `converted` is an object with the paths `from` and `to`.
 | `switch_refused`            | Switching the branch could lose work, or is not possible now                                    |
 | `git_failed`                | A pull or push ran and failed. `detail` is what it printed                                      |
 | `open_failed`               | The repo was found but cannot be opened: it is not cloned, or cloning it failed                 |
-| `invalid_config`            | The change would make the configuration invalid                                                 |
+| `invalid_config`            | The change would make the configuration invalid, or `config.toml` cannot be used                |
 
 ## Events
 
@@ -258,23 +258,26 @@ The result has one key. `converted` is an object with the paths `from` and `to`.
 
 Keys that do not belong to an event are left out. An event says **what to read again, not what is new**. It holds no error texts and no URLs.
 
-| Event              | Meaning                                                                                                                                                 | Read again                                       |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `repo.added`       | A repo came into the catalog. No other event about the repo comes with it                                                                               | Everything about the repo, `repos.list_uncloned` |
-| `repo.removed`     | A repo left the catalog. No other event about the repo comes with it                                                                                    | `repos.list_uncloned`. Forget the repo           |
-| `repo.changed`     | A key of the [repo](#repo) has another value. `git_refreshed_at` does not count                                                                         | `repos.list`                                     |
-| `branch.changed`   | Branches came or went, point to another commit, or were hidden or shown. When it is the current branch that moved, `repo.changed` comes as well         | `branches.list`                                  |
-| `worktree.changed` | Worktrees came or went, or have another branch                                                                                                          | `branches.list`, for `checked_out`               |
-| `catalog.changed`  | Anything may be different, for example after `db.reset`                                                                                                 | Everything                                       |
-| `sync.started`     | A sync has begun. `roots.add` is one, too, and so is the one that the service runs on its own                                                           | `service.status`                                 |
-| `sync.finished`    | It has ended. All events about what it changed came before. `ok` is also `true` when a host or a single repo had an error; `service.status` tells those | `service.status`, `repos.list_uncloned`          |
-| `events.lost`      | You did not keep up. All events up to this `seq` may be missing                                                                                         | Everything                                       |
-| `events.heartbeat` | Nothing has happened for 30 seconds. Repeats the `seq` of the event before                                                                              | Nothing                                          |
+| Event              | Meaning                                                                                                                                                 | Read again                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `repo.added`       | A repo came into the catalog. No other event about the repo comes with it                                                                               | Everything about the repo, `repos.list_uncloned`                              |
+| `repo.removed`     | A repo left the catalog. No other event about the repo comes with it                                                                                    | `repos.list_uncloned`. Forget the repo                                        |
+| `repo.changed`     | A key of the [repo](#repo) has another value. `git_refreshed_at` does not count                                                                         | `repos.list`                                                                  |
+| `branch.changed`   | Branches came or went, point to another commit, or were hidden or shown. When it is the current branch that moved, `repo.changed` comes as well         | `branches.list`                                                               |
+| `worktree.changed` | Worktrees came or went, or have another branch                                                                                                          | `branches.list`, for `checked_out`                                            |
+| `catalog.changed`  | Anything may be different, for example after `db.reset`                                                                                                 | Everything                                                                    |
+| `config.changed`   | A setting has another value, whoever changed it, or a file that could not be used is fixed                                                              | `config.get`, `roots.list`, `excludes.list`, `remotes.list`, `service.status` |
+| `config.invalid`   | `config.toml` cannot be used, for a new reason. The values from before stay in use                                                                      | `service.status`                                                              |
+| `sync.started`     | A sync has begun. `roots.add` is one, too, and so is the one that the service runs on its own                                                           | `service.status`                                                              |
+| `sync.finished`    | It has ended. All events about what it changed came before. `ok` is also `true` when a host or a single repo had an error; `service.status` tells those | `service.status`, `repos.list_uncloned`                                       |
+| `events.lost`      | You did not keep up. All events up to this `seq` may be missing                                                                                         | Everything                                                                    |
+| `events.heartbeat` | Nothing has happened for 30 seconds. Repeats the `seq` of the event before                                                                              | Nothing                                                                       |
 
 - **Only real changes** give an event. A sync that finds everything as before sends `sync.started` and `sync.finished` and nothing else.
 - **Without a request**, there are events as well. The service keeps [active projects](sync.md#in-the-background) current, so a commit in one of them gives `repo.changed` within seconds. It also runs a full sync now and then. That one makes way for a request that needs its turn: it then ends with `ok: false`, and starts again a minute later.
 - **Converting a repo** gives `repo.removed` for the old path and `repo.added` for the new one, in any order. When the path stays the same, it gives `repo.changed`. **Cloning** gives `repo.added`. **Removing** a repo, a watch root or a clone that is gone from the host gives `repo.removed` for each repo that leaves the catalog.
-- **No event** comes for changes of the configuration, for a repo of a remote source that is not cloned (read `repos.list_uncloned` when the table says so), and for what the tray app changes, because it does not use the service yet.
+- **`config.changed` comes once for every change** of the configuration, through a request or by an edit of the file. An edit of comments gives none. After `config.invalid`, methods that change the configuration fail with `invalid_config` and leave the file alone, until `config.changed` says that it is fixed.
+- **No event** comes for a repo of a remote source that is not cloned (read `repos.list_uncloned` when the table says so), and for what the tray app changes, because it does not use the service yet.
 - A linked worktree can be a repo of the catalog itself. `worktree.changed` then comes with the path of only one of the two, so read `branches.list` again for every repo with the same `git_common_dir`.
 
 ### Order and gaps

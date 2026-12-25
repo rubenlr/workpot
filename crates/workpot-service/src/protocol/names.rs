@@ -197,6 +197,12 @@ pub mod event {
         WORKTREE_CHANGED = "worktree.changed";
         /// Anything in the catalog may have changed, for example because of `db.reset`.
         CATALOG_CHANGED = "catalog.changed";
+        /// The configuration has other values, whoever changed them, or a broken `config.toml` was
+        /// fixed.
+        CONFIG_CHANGED = "config.changed";
+        /// `config.toml` cannot be used, for another reason than before. The values from before stay
+        /// in use.
+        CONFIG_INVALID = "config.invalid";
         /// Carries [`Event::scope`](crate::protocol::Event::scope).
         SYNC_STARTED = "sync.started";
         /// Carries [`Event::scope`](crate::protocol::Event::scope) and
@@ -220,6 +226,8 @@ pub mod problem_code {
         /// The last sync could not clone repos of a remote source with `clone_policy = "auto"`.
         /// One problem for each source.
         CLONE_FAILED = "clone_failed";
+        /// `config.toml` is missing, empty or invalid, so the values from before stay in use.
+        CONFIG_INVALID = "config_invalid";
         /// The changes of some active projects are not noticed at once, for example because the
         /// system watches no more folders. The service looks at them regularly instead.
         PROJECTS_NOT_WATCHED = "projects_not_watched";
