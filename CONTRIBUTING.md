@@ -60,7 +60,7 @@ CI enforces the jobs in `.github/workflows/ci.yml`:
 
 | Job             | What it does                                                                                                          |
 | --------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `code-quality`  | `cargo fmt --check`, clippy with warnings as errors, and the results of clippy, OSSAR and Scorecard for code scanning |
+| `code-quality`  | `cargo fmt --check`, clippy with warnings as errors, and the results of clippy and Scorecard for code scanning        |
 | `test`          | `cargo test --workspace --all-targets` on Ubuntu                                                                      |
 | `coverage`      | Test coverage of all crates                                                                                           |
 | `sonarcloud`    | SonarCloud scan with that coverage. Fails when the quality gate fails                                                 |
