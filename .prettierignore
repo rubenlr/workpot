@@ -1,9 +1,0 @@
-.svelte-kit/
-build/
-src-tauri/gen/
-node_modules/
-target/
-.planning/
-.claude/worktrees/
-pnpm-lock.yaml
-package-lock.json

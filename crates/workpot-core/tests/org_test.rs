@@ -28,32 +28,14 @@ fn insert_repo(conn: &Connection, path: &str) {
 const MAX_PINNED: u32 = 5;
 
 #[test]
-fn test_tag_crud_set_and_list() {
+fn test_tags_are_listed_in_order() {
     let (_dir, conn) = temp_db();
     let path = "/tmp/org-tag-crud";
     insert_repo(&conn, path);
-    org::set_tags(&conn, path, &["backend", "infra"]).expect("set_tags");
+    org::add_tag(&conn, path, "infra").expect("add infra");
+    org::add_tag(&conn, path, "backend").expect("add backend");
     let tags = org::list_tags_for_repo(&conn, path).expect("list");
     assert_eq!(tags, vec!["backend", "infra"]);
-}
-
-#[test]
-fn test_set_tags_replaces_all_tags() {
-    let (_dir, conn) = temp_db();
-    let path = "/tmp/org-tag-replace";
-    insert_repo(&conn, path);
-    org::set_tags(&conn, path, &["backend", "infra"]).expect("set_tags");
-    org::set_tags(&conn, path, &["frontend"]).expect("replace");
-    let tags = org::list_tags_for_repo(&conn, path).expect("list");
-    assert_eq!(tags, vec!["frontend"]);
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM repo_tags WHERE repo_path = ?1",
-            params![path],
-            |row| row.get(0),
-        )
-        .expect("count");
-    assert_eq!(count, 1);
 }
 
 #[test]
@@ -84,8 +66,6 @@ fn test_tag_add_remove() {
 #[test]
 fn test_tags_missing_repo_returns_not_found() {
     let (_dir, conn) = temp_db();
-    let err = org::set_tags(&conn, "/tmp/missing", &["x"]).unwrap_err();
-    assert!(matches!(err, WorkpotError::NotFound(_)));
     let err = org::add_tag(&conn, "/tmp/missing", "x").unwrap_err();
     assert!(matches!(err, WorkpotError::NotFound(_)));
 }
@@ -147,15 +127,6 @@ fn test_list_tags_missing_repo_returns_not_found() {
     let (_dir, conn) = temp_db();
     let err = org::list_tags_for_repo(&conn, "/tmp/missing").unwrap_err();
     assert!(matches!(err, WorkpotError::NotFound(_)));
-}
-
-#[test]
-fn test_set_pin_order_rejects_unpinned() {
-    let (_dir, conn) = temp_db();
-    let path = "/tmp/org-pin-order-unpinned";
-    insert_repo(&conn, path);
-    let err = org::set_pin_order(&conn, &[(path, 0)]).unwrap_err();
-    assert!(matches!(err, WorkpotError::InvalidInput(_)));
 }
 
 #[test]
@@ -285,40 +256,11 @@ fn test_pin_cap_enforced() {
 }
 
 #[test]
-fn test_pin_order_batch_update() {
-    let (_dir, conn) = temp_db();
-    let path_a = "/tmp/org-pin-a";
-    let path_b = "/tmp/org-pin-b";
-    insert_repo(&conn, path_a);
-    insert_repo(&conn, path_b);
-    org::set_pin(&conn, path_a, true, MAX_PINNED).expect("pin a");
-    org::set_pin(&conn, path_b, true, MAX_PINNED).expect("pin b");
-    org::set_pin_order(&conn, &[(path_a, 1), (path_b, 0)]).expect("reorder");
-
-    let order_a: i64 = conn
-        .query_row(
-            "SELECT pin_order FROM locations WHERE path = ?1",
-            params![path_a],
-            |row| row.get(0),
-        )
-        .expect("order a");
-    let order_b: i64 = conn
-        .query_row(
-            "SELECT pin_order FROM locations WHERE path = ?1",
-            params![path_b],
-            |row| row.get(0),
-        )
-        .expect("order b");
-    assert_eq!(order_a, 1);
-    assert_eq!(order_b, 0);
-}
-
-#[test]
 fn test_tags_cascade_on_repo_delete() {
     let (_dir, conn) = temp_db();
     let path = "/tmp/org-cascade";
     insert_repo(&conn, path);
-    org::set_tags(&conn, path, &["keep-me-gone"]).expect("set_tags");
+    org::add_tag(&conn, path, "keep-me-gone").expect("add tag");
     conn.execute("DELETE FROM locations WHERE path = ?1", params![path])
         .expect("delete repo");
     let count: i64 = conn
@@ -332,32 +274,13 @@ fn test_tags_cascade_on_repo_delete() {
 }
 
 #[test]
-fn test_list_all_tags_omits_excluded_repos() {
-    let (_dir, conn) = temp_db();
-    let path = "/tmp/org-excluded-tags";
-    conn.execute(
-        "INSERT INTO locations (path, name, registered_at, source, git_common_dir, excluded)
-         VALUES (?1, 'excluded', 1, 'manual', '.git', 1)",
-        params![path],
-    )
-    .expect("insert excluded repo");
-    org::set_tags(&conn, path, &["hidden-tag"]).expect("set_tags on excluded");
-    let path_visible = "/tmp/org-visible-tags";
-    insert_repo(&conn, path_visible);
-    org::set_tags(&conn, path_visible, &["visible-tag"]).expect("set_tags on visible");
-
-    let tags = org::list_all_tags(&conn).expect("list_all_tags");
-    assert_eq!(tags, vec!["visible-tag"]);
-}
-
-#[test]
 fn test_list_repos_hydrates_tags() {
     let (_dir, conn) = temp_db();
     let path_a = "/tmp/org-list-a";
     let path_b = "/tmp/org-list-b";
     insert_repo(&conn, path_a);
     insert_repo(&conn, path_b);
-    org::set_tags(&conn, path_a, &["alpha"]).expect("tags a");
+    org::add_tag(&conn, path_a, "alpha").expect("tag a");
 
     let repos = catalog::list_repos(&conn).expect("list_repos");
     let a = repos

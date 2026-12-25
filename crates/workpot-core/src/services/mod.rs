@@ -24,6 +24,5 @@ pub mod repo_priority;
 pub mod repo_sync;
 pub mod resolve;
 pub mod roots;
-pub mod stale_dirty;
 pub mod sync;
 pub mod sync_cmd;

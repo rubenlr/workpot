@@ -55,5 +55,5 @@ while read -r id; do
   echo
 done <<<"$run_ids" \
   | grep -vE '^(##\[group\]|##\[endgroup\]|Post |Prepare |Restore |Cache |Set up |Run actions/|Complete job|Waiting for|Fetching |Downloading |Extracting |Resolved |job |shell: )' \
-  | grep -E '(^=== |##\[error\]|error:|Error:|FAILED|failure|panic|assert|exit code [1-9]|not found|cannot find|No such file|command not found|fatal:|Caused by:|^\s*--> |npm ERR!|test result: FAILED)' \
+  | grep -E '(^=== |##\[error\]|error:|Error:|FAILED|failure|panic|assert|exit code [1-9]|not found|cannot find|No such file|command not found|fatal:|Caused by:|^\s*--> |test result: FAILED)' \
   || true

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use workpot_core::domain::config::ClonePolicy;
 use workpot_core::infra::remote_provider::RemoteError;
 use workpot_core::services::remotes::RemotePatch;
+use workpot_core::services::sync::FullSyncSummary;
 use workpot_core::{AppContext, WorkpotError};
 
 struct Env {
@@ -152,18 +153,23 @@ fn empty_listing_for_a_source_with_nothing_indexed_is_a_clean_run() {
     assert_eq!(status.repo_count, 0);
 }
 
+/// As the service does it. Only this one honours `remote_sync_ttl_minutes`.
+fn background_sync(e: &Env) -> workpot_core::Result<FullSyncSummary> {
+    e.ctx.run_background_sync(e.ctx.config_edits(), &|| true)
+}
+
 #[test]
 fn ttl_skips_listing_unless_forced() {
     let e = env(vec![Ok(repos3())]);
-    let first = e.ctx.run_sync_full(false).expect("first");
+    let first = background_sync(&e).expect("first");
     assert_eq!(first.remote.skipped_ttl, 0);
     assert_eq!(e.api.calls(), 1);
 
-    let second = e.ctx.run_sync_full(false).expect("second");
+    let second = background_sync(&e).expect("second");
     assert_eq!(second.remote.skipped_ttl, 1);
     assert_eq!(e.api.calls(), 1, "within TTL: no listing");
 
-    e.ctx.run_sync_full(true).expect("forced");
+    e.ctx.run_sync_full().expect("forced");
     assert_eq!(e.api.calls(), 2);
 }
 
@@ -183,17 +189,17 @@ fn backdate_runs(e: &Env, source: &str, secs: i64) {
 #[test]
 fn ttl_expiry_relists_but_a_recent_run_still_skips() {
     let e = env(vec![Ok(repos3())]);
-    e.ctx.run_sync_full(false).expect("first");
+    background_sync(&e).expect("first");
     assert_eq!(e.api.calls(), 1);
 
     // Default TTL is 15 minutes: 10 minutes ago is still fresh, 16 minutes ago is stale.
     backdate_runs(&e, "acme", 10 * 60);
-    let fresh = e.ctx.run_sync_full(false).expect("fresh");
+    let fresh = background_sync(&e).expect("fresh");
     assert_eq!(fresh.remote.skipped_ttl, 1);
     assert_eq!(e.api.calls(), 1);
 
     backdate_runs(&e, "acme", 6 * 60);
-    let stale = e.ctx.run_sync_full(false).expect("stale");
+    let stale = background_sync(&e).expect("stale");
     assert_eq!(stale.remote.skipped_ttl, 0);
     assert_eq!(e.api.calls(), 2, "expired TTL lists again");
 }
@@ -202,8 +208,8 @@ fn ttl_expiry_relists_but_a_recent_run_still_skips() {
 fn zero_ttl_always_lists() {
     let e = env(vec![Ok(repos3())]);
     e.ctx.config_mut().expect("config").remote_sync_ttl_minutes = 0;
-    e.ctx.run_sync_full(false).expect("first");
-    let second = e.ctx.run_sync_full(false).expect("second");
+    background_sync(&e).expect("first");
+    let second = background_sync(&e).expect("second");
     assert_eq!(second.remote.skipped_ttl, 0);
     assert_eq!(e.api.calls(), 2);
 }
@@ -211,10 +217,10 @@ fn zero_ttl_always_lists() {
 #[test]
 fn a_failed_run_does_not_start_the_ttl_window() {
     let e = env(vec![Err(RemoteError::Failed("boom".into())), Ok(repos3())]);
-    let first = e.ctx.run_sync_full(false).expect("first");
+    let first = background_sync(&e).expect("first");
     assert_eq!(first.remote.errors, 1);
 
-    let second = e.ctx.run_sync_full(false).expect("second");
+    let second = background_sync(&e).expect("second");
     assert_eq!(second.remote.skipped_ttl, 0, "an error run must not count");
     assert_eq!(second.remote.indexed, 3);
     assert_eq!(e.api.calls(), 2);
@@ -230,11 +236,11 @@ fn ttl_is_tracked_per_source() {
             &e.dir.path().join("clones-beta"),
         ))
         .expect("add beta");
-    e.ctx.run_sync_full(true).expect("both listed");
+    e.ctx.run_sync_full().expect("both listed");
     assert_eq!(e.api.calls(), 2);
 
     backdate_runs(&e, "beta", 2 * 60 * 60);
-    let summary = e.ctx.run_sync_full(false).expect("partial");
+    let summary = background_sync(&e).expect("partial");
     assert_eq!(
         summary.remote.skipped_ttl, 1,
         "acme is fresh, beta is stale"
@@ -486,10 +492,7 @@ fn remote_failure_never_blocks_the_local_pass() {
     );
     e.ctx.config_mut().expect("config").watch_roots.push(watch);
 
-    let full = e
-        .ctx
-        .run_sync_full(true)
-        .expect("local pass still succeeds");
+    let full = e.ctx.run_sync_full().expect("local pass still succeeds");
     assert_eq!(full.remote.errors, 1, "{:?}", full.remote);
     assert_eq!(full.local.added, 1, "{:?}", full.local);
     assert_eq!(e.ctx.list_repos().expect("repos").len(), 1);
@@ -509,7 +512,7 @@ fn a_remote_pass_that_cannot_run_is_folded_into_a_wildcard_source_error() {
 
     let full = e
         .ctx
-        .run_sync_full(true)
+        .run_sync_full()
         .expect("sync never errors for remotes");
     assert_eq!(full.remote.sources, 1);
     assert_eq!(full.remote.errors, 1);

@@ -33,7 +33,7 @@ All scripts live under `scripts/recipe-github/`. Invoke from repo root.
 ```json
 {
   "action": "merge-dependabot",
-  "branch": "dependabot/npm_and_yarn/foo-1.2.3",
+  "branch": "dependabot/cargo/cargo-deps-0123456789",
   "merge": "ok",
   "conflict_paths": [],
   "commits": { "merge": "abc", "deprecations": "def" },

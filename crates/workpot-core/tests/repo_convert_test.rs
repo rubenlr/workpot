@@ -8,11 +8,10 @@ use workpot_core::AppContext;
 use workpot_core::domain::config::MigrationConfig;
 use workpot_core::services::catalog;
 use workpot_core::services::git_state::refresh_and_persist;
-use workpot_core::services::launch::launch_repo;
+use workpot_core::services::launch::prepare_open;
 use workpot_core::services::repo_convert::{
     self, ConvertResult, ConvertTarget, PreflightResult, assess_conversion_readiness,
-    assess_structural_blockers, catalog_path_swap, persist_structural_preflight_for_repo,
-    run_volatile_preflight,
+    assess_structural_blockers, catalog_path_swap, run_volatile_preflight,
 };
 
 fn local_repo_clean_synced(parent: &Path) -> PathBuf {
@@ -463,7 +462,7 @@ fn catalog_path_swap_preserves_tags() {
     let path = local_repo_clean_synced(dir.path());
     ctx.register_manual(&path).expect("register");
     let old_key = path.canonicalize().expect("canon").display().to_string();
-    ctx.set_tags(&old_key, &["keep-me"]).expect("set tags");
+    ctx.add_tag(&old_key, "keep-me").expect("tag");
 
     let new_path = dir.path().join("new-location");
     fs::create_dir_all(&new_path).expect("mkdir");
@@ -498,7 +497,7 @@ fn convert_normal_to_bare() {
     let path = local_repo_clean_synced(dir.path());
     let old_key = path.canonicalize().expect("canon").display().to_string();
     ctx.register_manual(&path).expect("register");
-    ctx.set_tags(&old_key, &["migrated"]).expect("tag");
+    ctx.add_tag(&old_key, "migrated").expect("tag");
     let repos_before = ctx.list_repos().expect("list");
     let original_name = repos_before
         .iter()
@@ -547,7 +546,6 @@ fn convert_normal_to_bare_preserves_catalog_name_over_project_alias() {
         dir.path(),
         r#"[migration]
 project_name_source = "alias"
-allow_conversion_to_bare_repo = true
 "#,
     );
     let path = local_repo_clean_synced(dir.path());
@@ -766,7 +764,7 @@ fn catalog_launch_path_prefers_catalog_branch_among_worktrees() {
 }
 
 #[test]
-fn launch_bare_catalog_path_updates_last_opened_at() {
+fn opening_a_bare_catalog_path_updates_last_opened_at() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
@@ -790,7 +788,8 @@ launch_cmd = "/usr/bin/true {path}"
     };
     let bare_key = bare_path.display().to_string();
 
-    launch_repo(&ctx, &bare_key).expect("launch");
+    let target = prepare_open(&ctx, &bare_key).expect("prepare");
+    ctx.touch_last_opened_at(&target.path).expect("opened");
 
     let repos = ctx.list_repos().expect("list");
     let bare = repos
@@ -799,7 +798,7 @@ launch_cmd = "/usr/bin/true {path}"
         .expect("bare catalog row");
     assert!(
         bare.last_opened_at.is_some(),
-        "last_opened_at should update when launching via bare catalog key"
+        "last_opened_at should update when opening via bare catalog key"
     );
 }
 
@@ -842,7 +841,6 @@ fn resolve_project_name_uses_alias_when_configured() {
         notes: None,
         tags: vec![],
         alias: Some("display-alias".into()),
-        convert_block_reason: None,
     };
     assert_eq!(
         repo_convert::resolve_project_name(&cfg, &record),
@@ -878,7 +876,6 @@ fn resolve_project_name_falls_back_to_folder_without_alias() {
         notes: None,
         tags: vec![],
         alias: None,
-        convert_block_reason: None,
     };
     assert_eq!(
         repo_convert::resolve_project_name(&cfg, &record),
@@ -1017,77 +1014,21 @@ fn convert_rejects_already_bare_layout() {
 #[test]
 fn structural_blocks_linked_worktree() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let ctx = test_ctx_with_migration(
-        dir.path(),
-        "[migration]\nallow_conversion_to_bare_repo = true\n",
-    );
+    let ctx = test_ctx(dir.path());
     let (_bare_path, wt_path) = bare_repo_with_worktree(dir.path());
     ctx.register_manual(&wt_path).expect("register worktree");
 
     let config = ctx.config().expect("config");
     ctx.db()
-        .with_write(|conn| persist_structural_preflight_for_repo(conn, &config, &wt_path))
-        .expect("persist");
-
-    let path_key = wt_path.canonicalize().expect("canon").display().to_string();
-    let reason: Option<String> = ctx
-        .db()
-        .with_read(|conn| {
-            conn.query_row(
-                "SELECT convert_block_reason FROM locations WHERE path = ?1",
-                rusqlite::params![path_key],
-                |row| row.get(0),
-            )
-            .map_err(workpot_core::WorkpotError::from)
-        })
-        .expect("query");
-    assert!(
-        reason
-            .as_deref()
-            .is_some_and(|r| r.contains("git worktree")),
-        "expected linked worktree blocker, got {reason:?}"
-    );
-
-    ctx.db()
         .with_read(|conn| {
             let result = assess_structural_blockers(conn, &config, &wt_path, ConvertTarget::Bare)?;
-            assert!(matches!(result, PreflightResult::Blocked { .. }));
+            assert!(
+                matches!(&result, PreflightResult::Blocked { reason } if reason.contains("git worktree")),
+                "{result:?}"
+            );
             Ok(())
         })
         .expect("assess");
-}
-
-#[test]
-fn dirty_repo_persists_null_structural_block_reason() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let ctx = test_ctx_with_migration(
-        dir.path(),
-        "[migration]\nallow_conversion_to_bare_repo = true\n",
-    );
-    let path = dirty_local_repo(dir.path());
-    ctx.register_manual(&path).expect("register");
-
-    let config = ctx.config().expect("config");
-    ctx.db()
-        .with_write(|conn| persist_structural_preflight_for_repo(conn, &config, &path))
-        .expect("persist");
-
-    let path_key = path.canonicalize().expect("canon").display().to_string();
-    let reason: Option<String> = ctx
-        .db()
-        .with_read(|conn| {
-            conn.query_row(
-                "SELECT convert_block_reason FROM locations WHERE path = ?1",
-                rusqlite::params![path_key],
-                |row| row.get(0),
-            )
-            .map_err(workpot_core::WorkpotError::from)
-        })
-        .expect("query");
-    assert_eq!(reason, None);
-
-    let volatile = run_volatile_preflight(&path).expect("volatile");
-    assert!(matches!(volatile, PreflightResult::DirtyWorktree { .. }));
 }
 
 #[test]
@@ -1095,10 +1036,7 @@ fn assess_conversion_readiness_rejects_dirty_after_structural_clear() {
     use workpot_core::WorkpotError;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let ctx = test_ctx_with_migration(
-        dir.path(),
-        "[migration]\nallow_conversion_to_bare_repo = true\n",
-    );
+    let ctx = test_ctx(dir.path());
     let path = dirty_local_repo(dir.path());
     ctx.register_manual(&path).expect("register");
 
@@ -1117,7 +1055,7 @@ fn assess_conversion_readiness_rejects_dirty_after_structural_clear() {
 }
 
 #[test]
-fn volatile_preflight_is_independent_of_db_block_reason() {
+fn volatile_preflight_finds_a_dirty_worktree() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dirty_local_repo(dir.path());
     let result = run_volatile_preflight(&path).expect("volatile");

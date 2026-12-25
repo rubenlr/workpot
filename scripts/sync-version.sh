@@ -15,9 +15,8 @@ CARGO_MANIFESTS=(
   crates/workpot-core/Cargo.toml
   crates/workpot-service/Cargo.toml
   crates/workpot-cli/Cargo.toml
-  src-tauri/Cargo.toml
 )
-CRATES=(workpot-core workpot-service workpot-cli workpot-tray)
+CRATES=(workpot-core workpot-service workpot-cli)
 
 VERSION="$(bash scripts/read-workspace-version.sh)"
 if [[ -z "$VERSION" ]]; then
@@ -35,10 +34,6 @@ read_cargo_package_version() {
       exit
     }
   ' "$1"
-}
-
-read_json_version() {
-  node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.stdout.write(j.version||'')" "$1"
 }
 
 # Prints "<crate> <version>" for each dependency on another workspace crate.
@@ -76,15 +71,6 @@ verify_all() {
     done < <(read_workspace_dep_versions "$file")
   done
 
-  for file in package.json src-tauri/tauri.conf.json; do
-    local actual
-    actual="$(read_json_version "$file")"
-    if [[ "$actual" != "$VERSION" ]]; then
-      echo "$file version is $actual, expected $VERSION" >&2
-      failed=1
-    fi
-  done
-
   for crate in "${CRATES[@]}"; do
     local actual
     actual="$(read_cargo_lock_version "$crate")"
@@ -120,18 +106,9 @@ sync_manifests() {
     update_workspace_dep_versions "$file"
   done
 
-  node -e "
-    const fs = require('fs');
-    const version = process.argv[1];
-    for (const file of ['package.json', 'src-tauri/tauri.conf.json']) {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      data.version = version;
-      fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
-    }
-  " "$VERSION"
-
   # Only the workspace's own versions; `cargo generate-lockfile` would upgrade every crate.
-  cargo update --workspace
+  # Offline: only the workspace versions change, so nothing has to be fetched.
+  cargo update --workspace --offline
 }
 
 if $CHECK_ONLY; then

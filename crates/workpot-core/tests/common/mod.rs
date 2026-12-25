@@ -333,3 +333,22 @@ pub fn last_run_counts(ctx: &AppContext) -> (i64, i64) {
         })
         .expect("last run")
 }
+
+/// Paths of the clones whose repo is gone from its host.
+#[allow(dead_code)]
+pub fn gone_clones(ctx: &AppContext) -> HashSet<String> {
+    ctx.db()
+        .with_read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT l.path FROM locations l
+                 JOIN project_remotes pr ON pr.project_id = l.project_id
+                 JOIN remote_repos r ON r.url_normalized = pr.url_normalized
+                 WHERE r.state = 'gone' AND l.excluded = 0",
+            )?;
+            let paths = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(paths)
+        })
+        .expect("gone clones")
+}

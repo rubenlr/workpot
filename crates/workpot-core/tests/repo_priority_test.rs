@@ -1,7 +1,4 @@
-//! Golden-vector tests for `repo_priority` — ported from `src/lib/sort.test.ts`.
-//!
-//! Each test mirrors a `sectionSort` or `flatSectioned` case from the TypeScript
-//! source so that Rust ordering matches the tray default view (CLI-03 parity).
+//! Golden-vector tests for `repo_priority`, the order of `workpot list`.
 //!
 //! Decision notes:
 //!   D-20: dirty beats recent — a dirty+recently-opened repo lands in Dirty, not Recent.
@@ -12,12 +9,12 @@
 
 use std::path::PathBuf;
 use workpot_core::domain::{Config, RepoRecord};
-use workpot_core::services::repo_priority::{flat_tray_ordered_repos, section_sort};
+use workpot_core::services::repo_priority::section_sort;
 
 const NOW: i64 = 1_000_000; // arbitrary fixed "now" in seconds
 
 // ---------------------------------------------------------------------------
-// Fixture builder — mirrors `repo()` in sort.test.ts
+// Fixture builder
 // ---------------------------------------------------------------------------
 
 fn repo(name: &str) -> RepoRecord {
@@ -40,7 +37,6 @@ fn repo(name: &str) -> RepoRecord {
         notes: None,
         tags: vec![],
         alias: None,
-        convert_block_reason: None,
     }
 }
 
@@ -271,52 +267,5 @@ fn rest_sorted_alphabetically() {
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
         ["apple", "mango", "zebra"]
-    );
-}
-
-// ---------------------------------------------------------------------------
-// flat_tray_ordered_repos — verifies concat order matches flatSectioned(sectionSort(...))
-// ---------------------------------------------------------------------------
-
-/// Flat output order: Pinned → Dirty → Recent → Rest.
-#[test]
-fn flat_output_follows_pinned_dirty_recent_rest_order() {
-    let repos = vec![
-        clean("rest-z", None),
-        dirty("dirty-a", Some(NOW - 5)),
-        pinned("pin-b", 1),
-        clean("recent-c", Some(NOW - 100)),
-        pinned("pin-a", 0),
-    ];
-    let flat = flat_tray_ordered_repos(&repos, &config_default(), NOW);
-    let names: Vec<&str> = flat.iter().map(|r| r.name.as_str()).collect();
-
-    // pinned first (by pin_order)
-    assert_eq!(names[0], "pin-a");
-    assert_eq!(names[1], "pin-b");
-    // dirty next
-    assert_eq!(names[2], "dirty-a");
-    // recent then rest (exact positions depend on padding, but dirty-a is not in either)
-    let dirty_pos = names.iter().position(|n| *n == "dirty-a").unwrap();
-    let rest_pos = names.iter().position(|n| *n == "rest-z").unwrap();
-    assert!(
-        dirty_pos < rest_pos,
-        "dirty must precede rest in flat output"
-    );
-}
-
-/// D-20: a dirty repo with recent last_opened_at appears in the dirty tier, not recent tier.
-#[test]
-fn dirty_beats_recent_in_flat_output_d20() {
-    let repos = vec![
-        dirty("dirty-recent", Some(NOW - 10)), // would qualify for Recent if not dirty
-        clean("clean-recent", Some(NOW - 50)),
-    ];
-    let flat = flat_tray_ordered_repos(&repos, &config_default(), NOW);
-    let dirty_pos = flat.iter().position(|r| r.name == "dirty-recent").unwrap();
-    let clean_pos = flat.iter().position(|r| r.name == "clean-recent").unwrap();
-    assert!(
-        dirty_pos < clean_pos,
-        "D-20: dirty must precede clean-recent"
     );
 }

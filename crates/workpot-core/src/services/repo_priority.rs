@@ -1,7 +1,6 @@
 //! Four-tier repo ordering: Pinned > Dirty > Recent > Rest.
 //!
-//! Ports `sectionSort` + `flatSectioned` from `src/lib/sort.ts` into Rust so that
-//! `workpot list` and the tray use a single shared ordering model.
+//! `workpot list` shows the repos in this order.
 //!
 //! Decision references: D-19..D-22 (05-CONTEXT.md).
 
@@ -27,7 +26,7 @@ pub struct SectionedRepos {
 }
 
 // ---------------------------------------------------------------------------
-// Internal comparison helpers (mirror sort.ts)
+// Internal comparison helpers
 // ---------------------------------------------------------------------------
 
 /// Compare two `Option<i64>` timestamps for descending sort: higher value first.
@@ -53,9 +52,6 @@ fn cmp_last_opened_desc(
 
 /// Partition `repos` into four priority sections using `config` and `now_seconds`
 /// as the current Unix timestamp.
-///
-/// Mirrors `sectionSort` in `src/lib/sort.ts` exactly — same fixture + config +
-/// `now` produces the same partition.
 pub fn section_sort(repos: &[RepoRecord], config: &Config, now_seconds: i64) -> SectionedRepos {
     // ---- Pinned --------------------------------------------------------
     let mut pinned: Vec<RepoRecord> = repos.iter().filter(|r| r.pinned).cloned().collect();
@@ -82,7 +78,7 @@ pub fn section_sort(repos: &[RepoRecord], config: &Config, now_seconds: i64) -> 
 
     let window_secs = (config.max_recent_days as i64) * 86_400;
 
-    // Repos inside the recency window (sort.ts: `recentByTime`)
+    // Repos inside the recency window
     let mut recent_by_time: Vec<RepoRecord> = non_dirty
         .iter()
         .filter(|r| {
@@ -143,34 +139,4 @@ pub fn section_sort(repos: &[RepoRecord], config: &Config, now_seconds: i64) -> 
         recent,
         rest,
     }
-}
-
-/// Flatten a `SectionedRepos` into a single ordered `Vec<RepoRecord>`.
-///
-/// Order: Pinned → Dirty → Recent → Rest.  Mirrors `flatSectioned` in
-/// `src/lib/trayList.ts`.
-pub fn flat_tray_ordered(sectioned: &SectionedRepos) -> Vec<RepoRecord> {
-    let mut out = Vec::with_capacity(
-        sectioned.pinned.len()
-            + sectioned.dirty.len()
-            + sectioned.recent.len()
-            + sectioned.rest.len(),
-    );
-    out.extend_from_slice(&sectioned.pinned);
-    out.extend_from_slice(&sectioned.dirty);
-    out.extend_from_slice(&sectioned.recent);
-    out.extend_from_slice(&sectioned.rest);
-    out
-}
-
-/// Convenience wrapper: section-sort `repos` and return a flat ordered list.
-///
-/// Equivalent to `flat_tray_ordered(&section_sort(repos, config, now_seconds))`.
-pub fn flat_tray_ordered_repos(
-    repos: &[RepoRecord],
-    config: &Config,
-    now_seconds: i64,
-) -> Vec<RepoRecord> {
-    let sectioned = section_sort(repos, config, now_seconds);
-    flat_tray_ordered(&sectioned)
 }

@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use workpot_core::AppContext;
-use workpot_core::services::launch::launch_repo;
+use workpot_core::services::launch::{prepare_open, start_editor};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -73,7 +73,7 @@ fn path_recorder_launch_cmd(dir: &Path) -> (String, PathBuf) {
 }
 
 #[test]
-fn launch_repo_rejects_excluded_indexed_repo() {
+fn prepare_open_rejects_excluded_indexed_repo() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
@@ -115,7 +115,7 @@ launch_cmd = "/usr/bin/true {path}"
     }
 
     let ctx = AppContext::open_with_paths(config_path, db_path).expect("reopen");
-    let err = launch_repo(&ctx, &path_key).expect_err("excluded repo");
+    let err = prepare_open(&ctx, &path_key).expect_err("excluded repo");
     assert!(
         err.to_lowercase().contains("not found"),
         "expected not found for excluded repo, got: {err}"
@@ -123,7 +123,7 @@ launch_cmd = "/usr/bin/true {path}"
 }
 
 #[test]
-fn launch_repo_uses_resolved_worktree_path_for_bare() {
+fn open_uses_resolved_worktree_path_for_bare() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (launch_cmd, recorded_path) = path_recorder_launch_cmd(dir.path());
     let config_path = dir.path().join("config.toml");
@@ -148,7 +148,8 @@ launch_cmd = "{launch_cmd}"
         .expect("canon bare")
         .display()
         .to_string();
-    launch_repo(&ctx, &bare_key).expect("launch via bare catalog key");
+    let target = prepare_open(&ctx, &bare_key).expect("prepare via bare catalog key");
+    start_editor(&target).expect("launch");
 
     let expected = wt_path
         .canonicalize()

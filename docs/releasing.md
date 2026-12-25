@@ -6,14 +6,14 @@ Manual version control — no Release Please, no separate release PR. Bump the v
 
 Repo-root [`version`](../version) holds the workspace semver (no `v` prefix), e.g. `0.0.2`.
 
-One command syncs every manifest and lockfile:
+One command syncs every manifest and `Cargo.lock`:
 
 ```bash
 just version          # write/sync
 just version-check    # verify only (CI uses this via release-check)
 ```
 
-Updates: `crates/workpot-core/Cargo.toml`, `crates/workpot-service/Cargo.toml`, `crates/workpot-cli/Cargo.toml`, `src-tauri/Cargo.toml` (including the path dependencies between them), `package.json`, `src-tauri/tauri.conf.json`, and `Cargo.lock`. In `Cargo.lock` only the workspace's own versions change; other crates are not upgraded.
+Updates: `crates/workpot-core/Cargo.toml`, `crates/workpot-service/Cargo.toml`, `crates/workpot-cli/Cargo.toml` (including the path dependencies between them), and `Cargo.lock`. In `Cargo.lock` only the workspace's own versions change; other crates are not upgraded.
 
 ## Ship checklist
 
@@ -48,13 +48,13 @@ flowchart LR
 
 When a PR changes `version` or `CHANGELOG.md`, CI runs `scripts/check-release-pr.sh`:
 
-| Check                 | Rule                                                                |
-| --------------------- | ------------------------------------------------------------------- |
-| Skip                  | No `version` or `CHANGELOG.md` in PR diff                           |
-| Not below any release | `version` > latest `v*` tag (if any)                                |
-| Ahead of master       | `version` > `origin/master:version`                                 |
-| Sync drift            | All manifests/lockfiles match `version` (`just version-check`)      |
-| Release notes         | `## [version]` with at least one `- ` bullet before the next `## [` |
+| Check                 | Rule                                                                  |
+| --------------------- | --------------------------------------------------------------------- |
+| Skip                  | No `version` or `CHANGELOG.md` in PR diff                             |
+| Not below any release | `version` > latest `v*` tag (if any)                                  |
+| Ahead of master       | `version` > `origin/master:version`                                   |
+| Sync drift            | All manifests and `Cargo.lock` match `version` (`just version-check`) |
+| Release notes         | `## [version]` with at least one `- ` bullet before the next `## [`   |
 
 ## Artifacts per release
 
@@ -134,13 +134,7 @@ Do **not** push `v*` tags manually for routine releases.
 
 ## Squash commit = PR title + description
 
-Configure once so squash merges default to PR title and description:
-
-```bash
-bash scripts/configure-github-merge-defaults.sh
-```
-
-Manual: **Settings → General → Pull requests** → _Allow squash merging_ → **Default to pull request title and description**.
+An admin sets this once: **Settings → General → Pull requests** → _Allow squash merging_ → **Default to pull request title and description**.
 
 Conventional **PR titles** (`feat:`, `fix:`, …) group changelog entries you write manually; they do not auto-bump the version.
 

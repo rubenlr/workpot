@@ -1,8 +1,4 @@
-//! Fuzzy golden-vector tests — every case from `src/lib/fuzzy.test.ts` ported to Rust.
-//!
-//! These are the automated proof for ROADMAP SC #2 / CLI-03 fuzzy parity (tray TS wiring
-//! is out of scope this phase). All test names correspond to the equivalent `it(...)` block
-//! in `fuzzy.test.ts`.
+//! Golden-vector tests for the fuzzy match of `workpot search`.
 
 #![allow(clippy::disallowed_methods)]
 
@@ -41,7 +37,6 @@ fn repo(
         notes: notes.map(ToString::to_string),
         tags: tags.into_iter().map(ToString::to_string).collect(),
         alias: None,
-        convert_block_reason: None,
     }
 }
 

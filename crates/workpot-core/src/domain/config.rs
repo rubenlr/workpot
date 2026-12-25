@@ -17,9 +17,6 @@ const HARD_MAX_ACTIVE_REFRESH_SECONDS: u32 = 3600;
 /// A day.
 const HARD_MAX_FULL_SYNC_MINUTES: u32 = 1440;
 
-/// Default `stale_dirty_days`; also the tray's fallback when config is unreadable.
-pub const DEFAULT_STALE_DIRTY_DAYS: u32 = 7;
-
 fn default_max_watch_roots() -> u32 {
     100
 }
@@ -61,7 +58,7 @@ fn default_min_recent_count() -> u32 {
 }
 
 fn default_stale_dirty_days() -> u32 {
-    DEFAULT_STALE_DIRTY_DAYS
+    7
 }
 
 fn default_temp_suffix() -> String {
@@ -84,25 +81,6 @@ fn default_project_name_source() -> ProjectNameSource {
     ProjectNameSource::FolderName
 }
 
-fn default_allow_conversion_to_bare_repo() -> bool {
-    false
-}
-
-fn default_allow_conversion_to_local_repo() -> bool {
-    false
-}
-
-fn default_repo_layout() -> RepoLayout {
-    RepoLayout::Local
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RepoLayout {
-    Bare,
-    Local,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectNameSource {
@@ -122,12 +100,6 @@ pub struct MigrationConfig {
     pub worktree_template: String,
     #[serde(default = "default_project_name_source")]
     pub project_name_source: ProjectNameSource,
-    #[serde(default = "default_allow_conversion_to_bare_repo")]
-    pub allow_conversion_to_bare_repo: bool,
-    #[serde(default = "default_allow_conversion_to_local_repo")]
-    pub allow_conversion_to_local_repo: bool,
-    #[serde(default = "default_repo_layout")]
-    pub default_repo_layout: RepoLayout,
 }
 
 impl Default for MigrationConfig {
@@ -138,9 +110,6 @@ impl Default for MigrationConfig {
             bare_repo_template: default_bare_repo_template(),
             worktree_template: default_worktree_template(),
             project_name_source: default_project_name_source(),
-            allow_conversion_to_bare_repo: default_allow_conversion_to_bare_repo(),
-            allow_conversion_to_local_repo: default_allow_conversion_to_local_repo(),
-            default_repo_layout: default_repo_layout(),
         }
     }
 }
@@ -273,7 +242,7 @@ impl RemoteProvider {
 
 /// What Workpot does automatically with indexed-but-not-cloned repos.
 ///
-/// The tray / CLI clone action is available under every policy.
+/// `workpot clone` is available under every policy.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ClonePolicy {
@@ -477,10 +446,10 @@ pub struct Config {
     /// Empty string disables fetch. Non-empty must contain `{path}`.
     #[serde(default = "default_fetch_cmd")]
     pub fetch: String,
-    /// Maximum repo rows visible in the tray panel before scrolling.
+    /// Has no effect: nothing shows a list that scrolls. Still accepted and validated.
     #[serde(default = "default_max_visible_rows")]
     pub max_visible_rows: u32,
-    /// Maximum pinned repos in the tray.
+    /// Maximum pinned repos.
     #[serde(default = "default_max_pinned")]
     pub max_pinned: u32,
     /// Recency window for the Recent section, in days.
@@ -489,11 +458,11 @@ pub struct Config {
     /// Minimum Recent section size via padding.
     #[serde(default = "default_min_recent_count")]
     pub min_recent_count: u32,
-    /// Threshold for stale-dirty tray icon: dirty repo last opened longer ago than this.
+    /// Has no effect: nothing warns about repos that stay dirty. Still accepted and validated.
     #[serde(default = "default_stale_dirty_days")]
     pub stale_dirty_days: u32,
-    /// Minimum minutes between remote catalog listings that nobody has asked for: when the panel
-    /// opens and when the service syncs (0 = always).
+    /// Minimum minutes between remote catalog listings that nobody has asked for, as when the
+    /// service syncs in the background (0 = always).
     #[serde(default = "default_remote_sync_ttl_minutes")]
     pub remote_sync_ttl_minutes: u32,
     #[serde(default)]
@@ -529,12 +498,12 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Validate limits, shell command templates, settings of the tray and the service, migration
+    /// Validate limits, shell command templates, display and service settings, migration
     /// and remote sources.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_index_limits()?;
         self.validate_shell_commands()?;
-        self.validate_tray_settings()?;
+        self.validate_display_settings()?;
         self.service.validate()?;
         self.migration.validate()?;
         self.validate_remotes()?;
@@ -606,7 +575,7 @@ impl Config {
         Ok(())
     }
 
-    fn validate_tray_settings(&self) -> Result<(), String> {
+    fn validate_display_settings(&self) -> Result<(), String> {
         validate_u32_range(
             "max_visible_rows",
             self.max_visible_rows,

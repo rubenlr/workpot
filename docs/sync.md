@@ -11,7 +11,7 @@ Workpot sync keeps the local catalog and git metadata up to date. You run it whe
 | `fetch-repo`          | Per-repo fetch via `Config.fetch` before git-state refresh | Implemented                         |
 | `sync` (full)         | Orchestrator: remote catalog, then local catalog           | Implemented (`workpot sync`)        |
 
-Push/pull via tray/`repo_sync` is **not** a catalog sync scope — those commands move commits for one branch.
+`workpot pull` and `workpot push` are **not** a catalog sync scope — they move commits for one branch.
 
 ```bash
 workpot sync         # full orchestrator: remote catalog, then local catalog
@@ -21,13 +21,11 @@ workpot sync remote  # remote catalog only (index, auto-clone per source policy)
 workpot sync --prune-local  # also delete clones of deleted repos, in this run only
 ```
 
-Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Only the one of the panel [keeps repos](#what-gets-into-the-catalog) whose watch root is no longer configured. Concurrent runs in the tray are guarded so overlapping triggers skip.
-
 `workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run (not with `--prune-local`). A sync goes on when you end the command with Ctrl-C. Only with `--prune-local`, it does not start any more when it still waits for its turn, and deletes no further clones. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
 
 ## In the background
 
-As long as the service runs, it keeps the catalog current without being asked. [`[service]`](../SETTINGS.md#service-settings) in `config.toml` has the intervals. The tray app does none of this yet.
+As long as the service runs, it keeps the catalog current without being asked. [`[service]`](../SETTINGS.md#service-settings) in `config.toml` has the intervals.
 
 **Active projects.** A project is active when one of its repos is pinned or was opened with Workpot in the last 14 days. The service watches their git directories, not their files. A commit, a switched branch, a fetch, or a new worktree shows up within seconds. Edited files show up when git writes to the index, or else within a minute, when the service looks at every active project. It only reads: it fetches nothing here, and never takes a lock that could get in the way of your git commands.
 
@@ -64,7 +62,7 @@ Phased run (locks released between phases):
 Run a local/full sync when:
 
 - You cloned, moved, or deleted repos under a watch root outside Workpot
-- The tray or `workpot list` looks stale
+- `workpot list` looks stale
 - You changed `excludes` and want the catalog to match
 
 When you are only adding a **new watch root**, prefer `workpot roots add <path>`. That command syncs the local catalog as part of add, so you usually do not need a separate full sync just for that root.
@@ -88,7 +86,7 @@ After the walk, Workpot merges candidates into `locations`:
 - Rows are removed when one of these holds:
   - The path has vanished from disk, unless a sync [in the background](#in-the-background) finds that for a manual repo, or it is under a watch root that cannot be read in this run (for example on a volume that is not mounted).
   - The repo was found by a scan, is under a watch root that was scanned, and was not seen this run (deleted, excluded, or no longer a git repo).
-  - The repo was found by a scan and no configured watch root accounts for it any more, for example after you have removed the root [in `config.toml`](../SETTINGS.md#editing-the-file). The sync that runs when you open the tray panel keeps it. A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
+  - The repo was found by a scan and no configured watch root accounts for it any more, for example after you have removed the root [in `config.toml`](../SETTINGS.md#editing-the-file). A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
 - Manual repos **outside** all watch roots are kept if they still exist and are valid git; otherwise they are cleaned up.
 
 Then each location is attached to a **project** (remote-rooted identity). See [Projects](#projects-and-schema) below.
@@ -153,7 +151,7 @@ After all attaches:
 
 ## Fetch-repo (`fetch-repo`)
 
-`Config.fetch` defaults to `git -C {path} fetch --prune --no-tags --no-write-fetch-head`. During batch git refresh (local catalog sync / tray background sync), Workpot runs this template per location before querying git state.
+`Config.fetch` defaults to `git -C {path} fetch --prune --no-tags --no-write-fetch-head`. During batch git refresh (local and full sync), Workpot runs this template per location before querying git state.
 
 - Set `fetch = ""` to disable.
 - Non-empty values must include `{path}`.
@@ -162,15 +160,15 @@ After all attaches:
 
 ## Full sync (`sync`)
 
-`workpot sync`, tray Sync / Cmd+R, and panel open call the same orchestrator: the remote catalog runs first (so fresh clones are picked up), then the local catalog sync. A remote failure never blocks the local pass; it is reported per source.
+The remote catalog runs first (so fresh clones are picked up), then the local catalog sync. A remote failure never blocks the local pass; it is reported per source.
 
-Panel open honours `remote_sync_ttl_minutes` (default 15) so opening the panel does not hit the network every time, and so do the syncs of the service. `workpot sync`, tray **Sync** and `Cmd+R` always list remotes.
+`workpot sync` always lists remotes. The syncs that the service runs [on its own](#in-the-background) honour `remote_sync_ttl_minutes` (default 15).
 
 ## Remote catalog sync (`sync-remote-catalog`)
 
 Point Workpot at a GitHub org/user or a GitLab group and every repo under it appears in the catalog **without being cloned**. GitLab groups are indexed recursively, subgroups included.
 
-Workpot never handles credentials: it shells out to the `gh` / `glab` CLIs you already have, so you must be logged in for the host (`gh auth login`, `glab auth login --hostname <host>`). A missing CLI or login is reported as a soft per-source error. The tray app looks for the CLIs in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` as well as `PATH`.
+Workpot never handles credentials: it shells out to the `gh` / `glab` CLIs you already have, so you must be logged in for the host (`gh auth login`, `glab auth login --hostname <host>`). A missing CLI or login is reported as a soft per-source error. The service looks for the CLIs in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` as well as `PATH`.
 
 ```bash
 workpot remotes add acme/platform --provider gitlab --host gitlab.example.com \
@@ -192,21 +190,21 @@ Sources live in `config.toml` as `[[remotes]]` (see [SETTINGS.md](../SETTINGS.md
 
 ### Clone policies
 
-| Policy    | What happens automatically                                             |
-| --------- | ---------------------------------------------------------------------- |
-| `manual`  | Nothing. Clone from the tray or with `workpot clone`.                  |
-| `on_open` | Opening a not-cloned repo (tray row / `workpot open`) clones it first. |
-| `auto`    | Every indexed repo is cloned during sync.                              |
+| Policy    | What happens automatically                                  |
+| --------- | ----------------------------------------------------------- |
+| `manual`  | Nothing. Clone with `workpot clone`.                        |
+| `on_open` | Opening a not-cloned repo (`workpot open`) clones it first. |
+| `auto`    | Every indexed repo is cloned during sync.                   |
 
-The tray **Clone** button and `workpot clone` work under every policy. Clones land in `<clone_root>/<remote path relative to the source path>`, are registered in the catalog, and use the transport (`ssh` / `https`) configured in the CLI for that host (`gh|glab config get git_protocol`) unless the source sets `protocol`.
+`workpot clone` works under every policy. Clones land in `<clone_root>/<remote path relative to the source path>`, are registered in the catalog, and use the transport (`ssh` / `https`) configured in the CLI for that host (`gh|glab config get git_protocol`) unless the source sets `protocol`.
 
 ### Cloned vs. not cloned
 
-A repo counts as cloned when a cataloged checkout has the same normalized remote URL (SSH, HTTPS and `.git` forms match), so a repo you cloned by hand is recognised too. Not-cloned repos show in the tray under **Not cloned** and in `workpot list` / `search` as `☁️ … (not cloned)`.
+A repo counts as cloned when a cataloged checkout has the same normalized remote URL (SSH, HTTPS and `.git` forms match), so a repo you cloned by hand is recognised too. Not-cloned repos show in `workpot list` and `search` as `☁️ … (not cloned)`.
 
 ### Deleting clones of deleted repos (`--prune-local`)
 
-When a repo disappears from its host, its local clone stays and is shown as "removed upstream". No sync deletes it: not `workpot sync`, not the tray, and not the service [in the background](#in-the-background). There is no setting that changes this.
+When a repo disappears from its host, its local clone stays, and `workpot remotes list` counts it as `removed-upstream`. No sync deletes it: not `workpot sync`, and not the service [in the background](#in-the-background). There is no setting that changes this.
 
 To delete such clones, ask for it:
 
@@ -248,25 +246,25 @@ Git-ignored files (build output, a local `.env`) are deleted together with the c
 - `workpot roots add|remove` — roots decide what a local sync scans. Add syncs as part of the operation. Remove also drops the repos that a scan found only because of that root, including outside worktrees of its bare repositories (unless you pass `--skip-prune`). It works for a root whose folder is gone too.
 - `workpot repo add|remove` — manual add registers a path even when excludes would skip it; remove deletes the catalog row and adds exclude globs so a later rescan does not re-add it.
 - `workpot excludes` — manage scan-only exclude globs (list / remove).
-- Tray push/pull — per-branch `repo_sync`, not catalog sync.
+- `workpot pull|push` — one branch of one repo, not catalog sync.
 
 ## Where data lives
 
 Run `workpot paths` for the resolved locations on your machine. Settings live in `config.toml`; the catalog is SQLite. Details and defaults are in [SETTINGS.md](../SETTINGS.md).
 
-Remote listings keep an audit row per source in `remote_sync_runs` (status, counts, error); `workpot remotes list`, `workpot status` and the tray show the last result.
+Remote listings keep an audit row per source in `remote_sync_runs` (status, counts, error); `workpot remotes list` and `workpot status` show the last result.
 
 Each successful (and many failed) local catalog sync runs leave an audit trail in the database (`local_catalog_sync_runs` and per-path `local_catalog_sync_changes`) so you can see what a run added, removed, or skipped without inspecting the schema yourself. `workpot status` shows when the last one ended and why it failed.
 
 ### Database wipe (schema bootstrap)
 
-Schema changes apply automatically on start through the versioned migration chain (`user_version`, one `M::up` per step; add a new `NNN_*.sql` and bump `LATEST_SCHEMA_VERSION` for each change). A catalog this build cannot migrate in place (e.g. the pre-`locations` `repos` schema, or a corrupt stamp) is rebuilt: the DB file is first copied to `workpot.db.pre-migration-v<N>.bak`, then recreated empty, so run `workpot sync` afterwards to repopulate it. A catalog written by a _newer_ build is never touched; the app refuses to start instead.
+Schema changes apply automatically on start through the versioned migration chain (`user_version`, one `M::up` per step; add a new `NNN_*.sql` and bump `LATEST_SCHEMA_VERSION` for each change). A catalog this build cannot migrate in place (e.g. the pre-`locations` `repos` schema, or a corrupt stamp) is rebuilt: the DB file is first copied to `workpot.db.pre-migration-v<N>.bak`, then recreated empty, so run `workpot sync` afterwards to repopulate it. A catalog written by a _newer_ build is never touched; the service refuses to start instead.
 
-To wipe the local DB manually (quit the tray first):
+To wipe the local DB manually:
 
 ```bash
-workpot db reset   # deletes workpot.db + WAL/SHM; quit tray first if locked
+workpot db reset   # deletes workpot.db + WAL/SHM
 just db-reset      # same via justfile
 ```
 
-Idempotent if the DB is already absent. A running service deletes its own files and starts a new, empty catalog. Without one, or when the catalog keeps the service from starting, the command deletes the files itself. Then re-run `workpot sync` (or open the tray) to rebuild the catalog.
+Idempotent if the DB is already absent. A running service deletes its own files and starts a new, empty catalog. Without one, or when the catalog keeps the service from starting, the command deletes the files itself. Then re-run `workpot sync` to rebuild the catalog.

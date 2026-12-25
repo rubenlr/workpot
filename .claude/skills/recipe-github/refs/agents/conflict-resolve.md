@@ -9,7 +9,7 @@ Resolve merge conflicts under the safe policy, or return `escalate`.
 ## Tools boundary
 
 - Read / edit **only** paths in `conflict_paths` from merge-one JSON (plus lock regenerate commands)
-- Shell: `git`, `pnpm`, `cargo` as needed for lock regen — no `git push`, no remote delete
+- Shell: `git`, `cargo` as needed for lock regen — no `git push`, no remote delete
 - Do not browse unrelated files “for context” unless a conflicted manifest names them
 
 ## Inputs

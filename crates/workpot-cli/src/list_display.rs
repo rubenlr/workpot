@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use workpot_core::services::repo_priority::section_sort;
 use workpot_core::{RepoRecord, domain::Config};
 
-/// Priority section for a repo (mirrors TypeScript `Section` type in `sort.ts`).
+/// Priority section for a repo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrioritySection {
     Pinned,
@@ -61,7 +61,7 @@ pub fn format_list_row(repo: &RepoRecord, icon: &str) -> String {
 }
 
 /// Section-sort repos via shared `repo_priority` and attach emoji icons.
-pub fn flat_tray_ordered_with_icons(
+pub fn ordered_with_icons(
     repos: Vec<RepoRecord>,
     config: &Config,
     now_secs: i64,
@@ -118,7 +118,6 @@ mod tests {
             notes: None,
             tags: vec![],
             alias: None,
-            convert_block_reason: None,
         }
     }
 
@@ -234,10 +233,10 @@ mod tests {
         assert_eq!(row, "⬜ ~/c myrepo main");
     }
 
-    // ---- flat_tray_ordered_with_icons ordering ----
+    // ---- ordered_with_icons ordering ----
 
     #[test]
-    fn flat_tray_ordered_pinned_first() {
+    fn ordered_pinned_first() {
         let config = workpot_core::domain::Config::default();
         let now = 1_700_000_000i64;
 
@@ -247,13 +246,13 @@ mod tests {
 
         let normal = make_repo("beta", "/home/test/beta");
 
-        let result = flat_tray_ordered_with_icons(vec![normal, pinned], &config, now);
+        let result = ordered_with_icons(vec![normal, pinned], &config, now);
         assert_eq!(result[0].0.name, "alpha", "pinned repo must be first");
         assert_eq!(result[0].1, "📌");
     }
 
     #[test]
-    fn flat_tray_ordered_dirty_before_rest() {
+    fn ordered_dirty_before_rest() {
         let config = workpot_core::domain::Config::default();
         let now = 1_700_000_000i64;
 
@@ -262,7 +261,7 @@ mod tests {
 
         let clean = make_repo("clean-repo", "/home/test/clean-repo");
 
-        let result = flat_tray_ordered_with_icons(vec![clean, dirty], &config, now);
+        let result = ordered_with_icons(vec![clean, dirty], &config, now);
         assert_eq!(
             result[0].0.name, "dirty-repo",
             "dirty repo must come before rest"
@@ -271,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn flat_tray_ordered_recent_icon() {
+    fn ordered_recent_icon() {
         let config = workpot_core::domain::Config::default();
         let now = 1_700_000_000i64;
 
@@ -279,12 +278,12 @@ mod tests {
         // opened 1 day ago — within 14-day window
         recent.last_opened_at = Some(now - 86_400);
 
-        let result = flat_tray_ordered_with_icons(vec![recent], &config, now);
+        let result = ordered_with_icons(vec![recent], &config, now);
         assert_eq!(result[0].1, "🔥", "recently opened repo gets 🔥");
     }
 
     #[test]
-    fn flat_tray_ordered_rest_icon_and_alpha_sort() {
+    fn ordered_rest_icon_and_alpha_sort() {
         let config = workpot_core::domain::Config::default();
         let now = 1_700_000_000i64;
 
@@ -293,7 +292,7 @@ mod tests {
 
         // min_recent_count is 3 by default; with no last_opened_at these will be in rest
         // (padding only applies to repos with last_opened_at set)
-        let result = flat_tray_ordered_with_icons(vec![b, a], &config, now);
+        let result = ordered_with_icons(vec![b, a], &config, now);
 
         // Both should have ⬜ icon (rest) and be in alphabetical order
         assert_eq!(result[0].0.name, "alpha");

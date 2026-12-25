@@ -8,107 +8,13 @@ use crate::infra::unattended;
 use crate::services::sync_cmd::build_sync_command;
 use git2::{BranchType, Repository};
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-
-const MAX_SUMMARY_CHARS: usize = 200;
-
-/// A failed pull or push, for a place that has room for one line only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncFailure {
-    pub summary: String,
-    pub full_detail: String,
-}
-
-impl fmt::Display for SyncFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.summary.fmt(f)
-    }
-}
-
-impl From<WorkpotError> for SyncFailure {
-    fn from(error: WorkpotError) -> Self {
-        match error {
-            WorkpotError::GitFailed(printed) => Self {
-                summary: summarize(&printed),
-                full_detail: printed,
-            },
-            other => Self {
-                summary: other.to_string(),
-                full_detail: other.to_string(),
-            },
-        }
-    }
-}
-
-fn summarize(printed: &str) -> String {
-    let summary = find_line_containing(printed, "failed to push some refs")
-        .map(str::to_string)
-        .or_else(|| extract_hk_failure(printed))
-        .or_else(|| last_non_empty_line(printed).map(str::to_string))
-        .unwrap_or_default();
-    truncate_summary(summary, MAX_SUMMARY_CHARS)
-}
-
-fn find_line_containing<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && line.contains(needle))
-}
-
-fn last_non_empty_line(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .rev()
-        .find(|line| !line.is_empty())
-}
-
-fn extract_hk_failure(detail: &str) -> Option<String> {
-    for line in detail.lines() {
-        let trimmed = line.trim();
-        if let Some(step) = trimmed.strip_prefix('✗') {
-            let step = step.trim();
-            if !step.is_empty() {
-                return Some(format!("pre-push hook failed: {step}"));
-            }
-        }
-        if trimmed.contains("ERROR") {
-            return Some(trimmed.to_string());
-        }
-    }
-    None
-}
-
-fn truncate_summary(mut summary: String, max_len: usize) -> String {
-    if summary.chars().count() > max_len {
-        summary = summary.chars().take(max_len).collect();
-        summary.push('…');
-    }
-    summary
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncDirection {
     Push,
     Pull,
-}
-
-impl SyncDirection {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SyncDirection::Push => "push",
-            SyncDirection::Pull => "pull",
-        }
-    }
-
-    pub fn parse(s: &str) -> std::result::Result<Self, String> {
-        match s {
-            "push" => Ok(SyncDirection::Push),
-            "pull" => Ok(SyncDirection::Pull),
-            other => Err(format!("invalid sync direction: {other}")),
-        }
-    }
 }
 
 /// What a pull or push has done.
@@ -119,17 +25,6 @@ pub struct SyncedBranch {
     pub folder: PathBuf,
     /// The end of what the command printed. Holds no passwords.
     pub output: String,
-}
-
-/// [`sync_branch`] for callers that show one line.
-pub fn run_repo_sync(
-    ctx: &AppState,
-    repo_path: &str,
-    branch: &str,
-    direction: SyncDirection,
-) -> std::result::Result<(), SyncFailure> {
-    sync_branch(ctx, Path::new(repo_path), Some(branch), direction)?;
-    Ok(())
 }
 
 /// Pull or push `branch` of a cataloged repo, or else the branch that is checked out, then

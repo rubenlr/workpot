@@ -2,140 +2,106 @@
 
 **Workpot**
 
-Workpot is a macOS-native assistant for engineers who juggle many git repositories. It syncs a local catalog of repos, surfaces git state and metadata at a glance, and makes it fast to find the right project and launch Cursor or run recipes—without keeping dozens of IDE windows open.
+Workpot is a local service and a CLI for engineers who juggle many git repositories. It syncs a local catalog of repos, keeps their git state current, and makes it fast to find the right project and open it in an editor. It has no graphical interface: other programs build on `--json` output and on the socket of the service.
 
-Built on Tauri with a CLI and menu-bar tray. v1 is a prioritized fuzzy finder with git awareness; content search and remote integrations come later.
-
-**Core Value:** You always know which repo you need and can open it in Cursor in seconds, with git context visible before you switch contexts.
+**Core Value:** You always know which repo you need and can open it in seconds, with git context visible before you switch.
 
 ### Constraints
 
-- **Platform**: macOS only for v1 — Tauri tray + CLI
-- **IDE**: Cursor launch integration required in v1
-- **Privacy**: Local-only — catalog and config stay on disk
-- **Search**: Metadata-first in v1; no cross-repo code index until v2
-- **Discovery**: Watch roots + local catalog sync + manual register/exclude
+- **Platforms**: macOS on Apple silicon and Linux on x86_64. Everything builds and passes its tests on both
+- **Privacy**: Local-only. Catalog and config stay on disk; no accounts, no telemetry
+- **Network**: Only `git` and the user's own `gh` / `glab` use it. Workpot stores no credentials
+- **Search**: Metadata only; no index of file contents
+- **Discovery**: Watch roots + local catalog sync + remote sources + manual register/exclude
+- **Data**: Never lose tags, pins and notes of a repo. Old `config.toml` files must still load
+
+## Architecture
+
+One binary, `workpot`, built from three crates:
+
+| Crate             | Holds                                                                                                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workpot-core`    | Everything about repos. `domain` (types, config, no I/O), `infra` (SQLite, git, `gh` / `glab`, files), `services` (sync, clone, convert, branches, …). `AppState` in `lib.rs` is the entry point |
+| `workpot-service` | Protocol types, server, client, folder watcher, scheduler. One service runs per catalog (`workpot.lock`)                                                                                         |
+| `workpot-cli`     | Commands and their output. Asks the service for everything, and starts it when none runs                                                                                                         |
+
+- **Clients never open SQLite.** Only the service calls `AppState::open`. `workpot db reset` deletes the files itself when no service runs.
+- **Runtime:** std threads and blocking I/O; no async runtime.
+- **Protocol:** one JSON object per line on a Unix socket; [docs/api.md](docs/api.md) describes it. New optional fields, methods and events keep the protocol number; anything breaking changes it.
+- **Syncs run one at a time** in the service. Actions on the same repo take turns (`RepoTurn`).
+- **Never hold a `Config` guard while you run a process or use the network.** `AppState::config()` returns a lock guard, and a waiting writer blocks new readers. Use `config_snapshot()` there. Lock order: folders, database, configuration.
+- **Offline is normal:** a host that cannot be reached yields the last known data, never a failed sync.
 
 ## Technology Stack
 
-## Recommended Stack
+| Technology                      | Purpose                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------- |
+| Rust 1.100, edition 2024        | All code                                                                      |
+| SQLite (`rusqlite`, bundled)    | Catalog. Migrations with `rusqlite_migration`                                 |
+| `git2` (vendored libgit2)       | Reads git state without a process per repo                                    |
+| `git`, `gh`, `glab` (processes) | Everything that writes, fetches or talks to a host, with the user's own setup |
+| `notify`                        | Watches the git directories of active repos and `config.toml`                 |
+| `clap`                          | CLI                                                                           |
+| `serde`, `toml`, `toml_edit`    | Config and protocol. `toml_edit` keeps the comments of the user               |
+| `thiserror`, `anyhow`           | Errors: `thiserror` in the libraries, `anyhow` in the CLI                     |
 
-### Core Technologies
-
-| Technology                     | Version               | Purpose                                    | Why Recommended                                                     |
-| ------------------------------ | --------------------- | ------------------------------------------ | ------------------------------------------------------------------- |
-| Tauri                          | 2.x                   | macOS tray app + native APIs               | Official path for menu-bar apps; shares Rust core with CLI          |
-| Rust                           | 1.100+ (2024 edition) | Indexer, git orchestration, shared library | One core crate used by Tauri + CLI; avoids duplicating git logic    |
-| SQLite (rusqlite)              | 0.32+                 | Local repo index, tags, recipes, settings  | Embedded, fast, backup-friendly; fits local-only constraint         |
-| git2 (libgit2)                 | 0.19+                 | Read git state without shelling out        | Stable ahead/behind, dirty detection; batch-friendly for many repos |
-| notify / notify-debouncer-full | 9.x / 0.8+            | Filesystem watch on roots                  | Debounced events; re-index on clone/pull outside Workpot            |
-| clap                           | 4.x                   | CLI (`workpot` binary)                     | Standard Rust CLI; subcommands mirror tray actions                  |
-| serde + toml                   | 1.x / 0.8+            | Config (watch roots, defaults, recipes)    | Human-editable; version in repo dotfile `~/.config/workpot/`        |
-
-### Supporting Libraries
-
-| Library                | Version     | Purpose                    | When to Use                                   |
-| ---------------------- | ----------- | -------------------------- | --------------------------------------------- |
-| tauri-plugin-shell     | 2.x         | Run recipes / `cursor` CLI | Recipe execution, IDE launch                  |
-| fuzzy-matcher / nucleo | 0.3+ / 0.4+ | Tray filter-as-you-type    | Sub-10ms filter on 100+ repos                 |
-| chrono                 | 0.4+        | last_seen, last_commit_at  | Prioritization signals                        |
-| directories            | 5.x         | XDG config/data paths      | macOS `~/Library/Application Support/workpot` |
-| thiserror + anyhow     | 1.x / 1.x   | Error handling in core     | User-facing CLI errors vs internal            |
-
-### Development Tools
-
-| Tool          | Purpose                    | Notes                              |
-| ------------- | -------------------------- | ---------------------------------- |
-| cargo-nextest | Fast Rust tests            | Run in CI for core crate           |
-| cargo-deny    | License/advisory gate      | Before distributing .app           |
-| Xcode CLT     | macOS signing/notarization | Required for tray app distribution |
-
-## Installation
-
-# Prerequisites
-
-# Tauri CLI
-
-# Project bootstrap (when scaffold exists)
-
-## Alternatives Considered
-
-| Recommended      | Alternative               | When to Use Alternative                                                          |
-| ---------------- | ------------------------- | -------------------------------------------------------------------------------- |
-| Tauri 2 tray     | Electron + menubar        | Only if team is JS-only; heavier RAM, worse fit for git subprocess orchestration |
-| git2             | `git` subprocess per repo | Simpler v0 spike; does not scale past ~30 repos (process spawn cost)             |
-| SQLite           | JSON index file           | Spike only; loses query performance for tags/search                              |
-| Rust shared core | Swift menu bar only       | If abandoning CLI; loses cross-surface reuse                                     |
-| nucleo fuzzy     | fuse.js in webview        | If tray UI is fully web-driven; Rust-side filter keeps IPC minimal               |
-
-## What NOT to Use
-
-| Avoid                                      | Why                                                  | Use Instead                             |
-| ------------------------------------------ | ---------------------------------------------------- | --------------------------------------- |
-| Periodic full `find` scans                 | CPU + battery on large trees                         | Watch roots + incremental index         |
-| Embedding libgit2 in Node (isomorphic-git) | Slower on large repo sets; duplicate logic vs CLI    | Rust git2 in shared core                |
-| Cloud sync / Firebase                      | Violates local-only; adds auth                       | SQLite + optional export file           |
-| Spotlight-only discovery                   | Unreliable for bare repos, worktrees, custom layouts | Explicit watch roots + `.git` detection |
-| Multiple IDE integrations in v1            | Scope creep                                          | Cursor via `cursor` CLI only            |
-
-## Version Verification
-
-- Tauri 2 tray: https://v2.tauri.app/learn/system-tray/
-- git2 crate: https://docs.rs/git2/latest/git2/
-- Cursor CLI: `cursor --help` (ships with Cursor.app)
+Do not add: cloud sync, periodic scans of the whole disk, an async runtime in the service, a second binary.
 
 ## Conventions
 
 ### Observability
 
-- **Logging:** Rust binaries use `env_logger` + `log` crate; filter via `RUST_LOG` (e.g. `workpot_tray_lib=debug,workpot_core=debug`).
-- **No silent failures:** All error paths must log at `warn` or `error`. Never discard `Result` errors with `let _ =` without logging. Event emit / tray icon / window ops included.
-- **Tray webview:** Dev-only `[workpot-tray]` console traces; user-visible errors via panel error state.
-- **Tray UI customization:** Presentational tray chrome in `TrayPanelChrome`; tune empty list and panel states in Storybook (`Tray/Panel` stories), not by editing runtime wiring in `TrayApp`.
+- **Logging:** `log` + `env_logger`; filter with `RUST_LOG` (e.g. `workpot_service=debug,workpot_core=debug`). A service that the CLI has started writes to `service.log` beside the database.
+- **No silent failures:** Every error path returns the error or logs it at `warn` or `error`. Never discard a `Result` with `let _ =` without logging.
+- **Secrets:** Never log or print passwords or tokens. Text from git and from hosts goes through `printable`.
 
-## Architecture
+### Code
 
-Architecture not yet mapped. Follow existing patterns found in the codebase.
+- **Library crates forbid `unwrap` and `expect`** (clippy). More rules: [docs/agent-guides/code-quality.rust.md](docs/agent-guides/code-quality.rust.md).
+- **Untrusted text:** Branch names, repo names and descriptions are written by other people. Never put them into a shell string or a script body.
+- **A new config key** is changed in five places together: `crates/workpot-core/src/domain/config.rs` (field, default, validation), `infra/config_doc.rs` and `infra/settings.template.toml` in the same crate, `SETTINGS.md`, and a test in `crates/workpot-core/tests/config_doc_test.rs`.
+- **A schema change** is a new `crates/workpot-core/src/infra/migrations/NNN_*.sql` plus a bump of `LATEST_SCHEMA_VERSION` in `migrations.rs`. Never edit an applied migration.
+
+### Pull requests
+
+- Commits and pull request titles follow Conventional Commits. Fill in `.github/pull_request_template.md`.
+- Feature pull requests do not touch `version` or `CHANGELOG.md`; [docs/releasing.md](docs/releasing.md) has the release flow.
+- A change of behaviour updates the matching page in the same pull request: `README.md`, `INSTALL.md`, `SETTINGS.md`, `docs/FEATURES.md`, `docs/sync.md`, `docs/api.md`, `docs/json-output.md`.
+- There is no formatter for Markdown and YAML. Keep the style of the file.
 
 ## Project Skills
 
-No project skills found. Add skills to any of: `.claude/skills/`, `.agents/skills/`, `.cursor/skills/`, `.github/skills/`, or `.codex/skills/` with a `SKILL.md` index file.
+`.claude/skills/recipe-github`: merges Dependabot branches in a batch, with the scripts in `scripts/recipe-github/`.
 
 ## rr-test Project Testing Context
 
 ### Stack
 
-- **Languages:** Rust 1.100 (edition 2024), TypeScript 5.6, Svelte 5
-- **Frameworks:** SvelteKit 2, Tauri 2 (tray app), workspace crates `workpot-core`, `workpot-cli`, `workpot-tray`
-- **Test runners:** `cargo test` (Rust), Vitest 3 + jsdom (frontend), `@testing-library/svelte` (Svelte components), Storybook `@storybook/addon-vitest` (browser mode via Playwright; CI job `storybook (ubuntu-latest)`)
-- **Build tools:** Cargo workspace, npm/Vite, `just` recipes, `lefthook` git hooks (`lefthook.yml`), tools pinned by `mise` (`mise.toml`; Rust in `rust-toolchain.toml`, pnpm in `package.json`)
+- **Language:** Rust 1.100 (edition 2024)
+- **Crates:** `workpot-core`, `workpot-service`, `workpot-cli`
+- **Test runner:** `cargo test`; coverage with `cargo-llvm-cov`
+- **Build tools:** Cargo workspace, `just` recipes, `lefthook` git hooks (`lefthook.yml`), tools pinned by `mise` (`mise.toml`; Rust in `rust-toolchain.toml`)
 
 ### Test layout
 
-- **Rust integration:** `crates/<crate>/tests/*_test.rs` — primary coverage for `workpot-core` (domain/services) and `workpot-cli` (smoke/distribution)
-- **Rust unit:** inline `#[cfg(test)]` in `src-tauri/src/{commands,launch,tray}.rs`
-- **Frontend unit/component:** co-located under `src/` as `*.test.ts` (pure logic) and `*.svelte.test.ts` (Svelte runes/components)
-- **Naming:** Rust `snake_case` with `_test` suffix; TS `camelCase` with `.test.ts` / `.svelte.test.ts`
-- **Shared Rust helpers:** `crates/workpot-core/tests/common/` (git fixtures, temp dirs)
+- **Integration:** `crates/<crate>/tests/*_test.rs`; in `workpot-cli` also `cli_smoke.rs` and `distribution_contract.rs`. This is the primary coverage
+- **Unit:** inline `#[cfg(test)]`, for what cannot be reached from outside
+- **Naming:** files `snake_case` with a `_test` suffix; a test name says what holds, e.g. `repo_that_is_gone_or_broken_keeps_what_is_known`
+- **Shared helpers:** `crates/workpot-core/tests/common/` (git fixtures, `FakeRemoteApi`, clone environment)
 
 ### Run command
 
-| Scope                      | Command                                                                                                                                                         |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Full CI parity (macOS)     | `just test` — `cargo test -p workpot-core -p workpot-cli -p workpot-tray --all-targets`, `npm run test:coverage`, `CI=true npm run tauri:build`                 |
-| Rust only                  | `cargo test --workspace --all-targets`                                                                                                                          |
-| Frontend only              | `npm test` or `npm run test:coverage`                                                                                                                           |
-| Rust LCOV (local)          | `just coverage`                                                                                                                                                 |
-| Pre-commit (changed files) | `lefthook run pre-commit` — fix and re-stage, then clippy, svelte-check, related Vitest and workspace cargo test                                                |
-| Pre-push                   | `lefthook run pre-push` — Prettier always; Rust and frontend checks and tests only when their files are pushed                                                  |
-| Tray AppKit (opt-in)       | `just test-gui` — real `NSStatusItem` checks (`src-tauri/tests/tray_menu_gui.rs`); skipped unless `WORKPOT_GUI_TESTS=1`; run after tray/macOS/tray-icon changes |
+| Scope                      | Command                                                                                 |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| Everything                 | `just test` (`cargo test --workspace --all-targets`)                                    |
+| One crate                  | `cargo test -p workpot-core --all-targets`                                              |
+| Format and lint            | `just fmt-check`                                                                        |
+| Coverage (local)           | `just coverage`, writes `lcov-rust.info`                                                |
+| Pre-commit (changed files) | `lefthook run pre-commit`: format and re-stage, then clippy and all tests               |
+| Pre-push                   | `lefthook run pre-push`: format check, clippy and all tests, when Rust files are pushed |
+
+CI has no macOS runner for pull requests, so run `just test` on a Mac as well.
 
 ### Philosophy
 
-Pyramid is **Rust-heavy**: business logic, git/index/catalog behavior, and CLI contracts live in `workpot-core` integration tests with real temp git trees (`tempfile`, shared `common` helpers). Frontend Vitest covers pure TS utilities and Svelte tray UI via Testing Library — mock Tauri IPC boundaries, not internal rune state. No Playwright/E2E suite in CI; bundle smoke is `tauri:build` with `CI=true`. Library Rust forbids `unwrap`/`expect` (clippy); integration tests opt out via crate-level allow. Flake policy: deterministic fixtures, no network in unit tests; git state perf tests are isolated. Coverage feeds SonarCloud (`lcov-rust.info` + `lcov-js.info`); quality gate is zero new issues, not a coverage floor.
-
-### Open decisions
-
-- Whether to adopt `cargo-nextest` locally/CI (mentioned in stack table but CI uses plain `cargo test`)
-- E2E strategy beyond Storybook Vitest browser addon
-- Explicit coverage thresholds vs current Sonar quality-gate-only enforcement
+Business logic, git, index and catalog behaviour are tested through `workpot-core` integration tests with real temporary git repos. The service is tested through its socket, and the CLI through its binary. Fake only the edge: `RemoteApi` and `CommandRunner` fakes, or `WORKPOT_CLI_DIR` with stubs for `gh` and `glab`. Never use the network, or the real catalog, config or home directory of the user. Flake policy: deterministic fixtures; wait on a condition with a deadline, not on a fixed sleep. Do not weaken or skip a test to get to green. Coverage feeds SonarCloud (`lcov-rust.info`); the quality gate is zero new issues, not a coverage floor.

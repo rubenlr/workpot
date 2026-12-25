@@ -4,8 +4,6 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use workpot_core::domain::GitState;
-use workpot_core::services::git_state::GitRefreshResult;
 use workpot_core::{AppContext, version};
 
 fn git_worktree(parent: &std::path::Path, name: &str) -> PathBuf {
@@ -47,72 +45,6 @@ fn database_path_and_excludes_list_accessors() {
 }
 
 #[test]
-fn refresh_git_state_and_persist_via_app_context() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config_path = dir.path().join("config.toml");
-    let db_path = dir.path().join("workpot.db");
-    let ctx = AppContext::open_with_paths(config_path, db_path).expect("open");
-
-    let repo_path = git_worktree(dir.path(), "refresh-me");
-    ctx.register_manual(&repo_path).expect("register");
-    let path_key = repo_path
-        .canonicalize()
-        .expect("canon")
-        .display()
-        .to_string();
-
-    let state = ctx
-        .refresh_git_state(&repo_path)
-        .expect("refresh_git_state");
-    assert!(state.branch.is_some() || state.error.is_some());
-
-    let persisted = ctx
-        .refresh_and_persist_git_state(&repo_path)
-        .expect("refresh_and_persist");
-    assert!(persisted.error.is_none());
-
-    let repos = ctx.list_repos().expect("list");
-    let row = repos
-        .iter()
-        .find(|r| r.path.display().to_string() == path_key)
-        .expect("repo row");
-    assert!(row.branch.is_some());
-}
-
-#[test]
-fn persist_git_refresh_hard_failure_increments_errors() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config_path = dir.path().join("config.toml");
-    let db_path = dir.path().join("workpot.db");
-    let ctx = AppContext::open_with_paths(config_path, db_path).expect("open");
-
-    let repo_path = git_worktree(dir.path(), "hard-fail");
-    ctx.register_manual(&repo_path).expect("register");
-    let path_key = repo_path
-        .canonicalize()
-        .expect("canon")
-        .display()
-        .to_string();
-
-    let results = vec![GitRefreshResult {
-        path: path_key,
-        state: GitState {
-            branch: None,
-            head_commit: None,
-            is_dirty: None,
-            ahead: None,
-            behind: None,
-            error: Some("simulated hard failure".to_string()),
-        },
-        fetch_error: None,
-    }];
-
-    let summary = ctx.persist_git_refresh_results(results).expect("persist");
-    assert_eq!(summary.errors, 1);
-    assert_eq!(summary.refreshed, 0);
-}
-
-#[test]
 fn org_facade_delegates_through_app_context() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
@@ -127,9 +59,9 @@ fn org_facade_delegates_through_app_context() {
         .display()
         .to_string();
 
-    ctx.set_tags(&path_key, &["backend", "infra"])
-        .expect("set_tags");
-    ctx.add_tag(&path_key, "cli").expect("add_tag");
+    for tag in ["backend", "infra", "cli"] {
+        ctx.add_tag(&path_key, tag).expect("add_tag");
+    }
     ctx.remove_tag(&path_key, "infra").expect("remove_tag");
 
     let tags = ctx.list_tags_for_repo(&path_key).expect("list tags");
@@ -137,14 +69,10 @@ fn org_facade_delegates_through_app_context() {
     assert!(tags.contains(&"cli".to_string()));
     assert!(!tags.contains(&"infra".to_string()));
 
-    let all_tags = ctx.list_all_tags().expect("list all");
-    assert!(all_tags.iter().any(|t| t == "backend"));
-
     ctx.set_notes(&path_key, Some("notes")).expect("set_notes");
     ctx.set_alias(&path_key, Some("my-alias"))
         .expect("set_alias");
     ctx.set_pin(&path_key, true).expect("set_pin");
-    ctx.set_pin_order(&[(&path_key, 0)]).expect("set_pin_order");
 
     let repos = ctx.list_repos().expect("list");
     let row = repos

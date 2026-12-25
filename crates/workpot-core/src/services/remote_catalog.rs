@@ -5,7 +5,6 @@ use crate::domain::config::{ClonePolicy, RemoteProvider, RemoteSource};
 use crate::error::{Result, WorkpotError};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// A repo is cloned when a non-excluded location is attached to a project that has the same
@@ -208,8 +207,8 @@ pub(crate) fn local_path_for(
     .map_err(WorkpotError::Database)
 }
 
-/// Every clone whose upstream repo is gone, with its remote record (candidates for `--prune-local` /
-/// UI flag). The one at the planned path comes first.
+/// Every clone whose upstream repo is gone, with its remote record (the candidates for
+/// `--prune-local`). The one at the planned path comes first.
 pub(crate) fn list_gone_cloned(conn: &Connection) -> Result<Vec<(RemoteRepoRecord, String)>> {
     let sql = format!(
         "{REMOTE_ROW_SELECT}, l.path
@@ -232,14 +231,6 @@ pub(crate) fn list_gone_cloned(conn: &Connection) -> Result<Vec<(RemoteRepoRecor
         .map_err(WorkpotError::Database)
 }
 
-/// Local clone paths whose upstream repo no longer exists (tray "removed upstream" flag).
-pub(crate) fn removed_upstream_paths(conn: &Connection) -> Result<HashSet<String>> {
-    Ok(list_gone_cloned(conn)?
-        .into_iter()
-        .map(|(_, path)| path)
-        .collect())
-}
-
 /// Remote record + cloned flag, for every record of a source (used by auto-clone).
 pub(crate) fn list_present_for_source(
     conn: &Connection,
@@ -260,7 +251,7 @@ pub(crate) fn list_present_for_source(
         .map_err(WorkpotError::Database)
 }
 
-/// Status of one configured source for `workpot remotes list` and the tray.
+/// Status of one configured source for `workpot remotes list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSourceStatus {
     pub name: String,
