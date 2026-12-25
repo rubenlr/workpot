@@ -67,6 +67,9 @@ pub(super) fn watch(conn: &Connection) -> Result<()> {
 }
 
 /// `excluded` hides a repo, which looks like removing it.
+///
+/// Nothing may update the `path` of a row, which would look like a changed record, or use
+/// `INSERT OR REPLACE`, which would look like a new repo.
 fn watch_repos(conn: &Connection) -> Result<()> {
     let record_differs = differs(conn, "locations", UNTOLD_COLUMNS)?;
     let added = note("NEW.path", RepoChange::Added);

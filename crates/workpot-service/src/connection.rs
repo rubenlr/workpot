@@ -14,6 +14,8 @@ use std::time::Duration;
 
 /// How long a spare connection may take to say what it wants, so that the next one can come.
 const SPARE_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+/// One to learn the protocol version and one to ask for the shutdown.
+const SPARE_REQUESTS: usize = 2;
 
 /// One client. Removes itself from [`Connections`](crate::connections::Connections) when dropped,
 /// also after a panic.
@@ -60,10 +62,13 @@ impl Connection {
     pub(crate) fn serve(self) {
         let mut lines = LineReader::new(MAX_REQUEST_BYTES);
         let mut timeout = self.shared.limits.request_timeout;
+        let mut requests_left = usize::MAX;
         if self.is_spare {
             timeout = timeout.min(SPARE_REQUEST_TIMEOUT);
+            requests_left = SPARE_REQUESTS;
         }
-        while !self.shared.is_stopping() {
+        while requests_left > 0 && !self.shared.is_stopping() {
+            requests_left -= 1;
             let next = match lines.next_line(&self.stream, Some(timeout)) {
                 Ok(Some(line)) => self.answer(&line),
                 Ok(None) => return,

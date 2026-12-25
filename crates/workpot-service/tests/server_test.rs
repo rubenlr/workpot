@@ -300,6 +300,14 @@ fn clients_beyond_the_limit_are_turned_away() {
     let refused = service.raw().ask(subscribe);
     assert_eq!(refused["id"], 5);
     assert_eq!(refused["error"]["code"], error_code::TOO_MANY_CONNECTIONS);
+    // Learns the version, may ask to stop, and cannot keep the spare place with more.
+    let mut old_client = service.raw();
+    let unknown_version = r#"{"protocol":99,"id":6,"method":"service.shutdown"}"#;
+    for _ in 0..2 {
+        let refused = old_client.ask(unknown_version);
+        assert_eq!(refused["error"]["code"], error_code::UNSUPPORTED_PROTOCOL);
+    }
+    old_client.assert_disconnected();
     // One that says nothing learns it too, whether it has a spare place or not even that.
     let mut silent: Vec<_> = (0..6).map(|_| service.raw()).collect();
     for client in &mut silent {
