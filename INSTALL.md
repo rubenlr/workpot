@@ -1,82 +1,99 @@
-# Install Workpot (macOS)
+# Install Workpot
 
-Workpot is a macOS menu-bar assistant for engineers who juggle many git repositories. A single `brew install` puts both the `workpot` CLI on your PATH and the `Workpot.app` menu-bar tray in `/Applications`.
+Workpot is a local service and the `workpot` command. Homebrew installs both as one binary.
+
+> This page is for 0.1.0 and newer. Until 0.1.0 is released, the tap still has 0.0.9, a cask with the menu-bar app for macOS.
+
+## Requirements
+
+| System                 | Needs                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| macOS on Apple silicon | A macOS version that Homebrew supports. There is no build for Intel Macs.                         |
+| Linux on x86_64        | glibc 2.39 or newer, for example Ubuntu 24.04, Debian 13 or Fedora 40. There is no build for ARM. |
+
+`ldd --version` prints your glibc version. The binary links to nothing outside glibc and libgcc; OpenSSL and zlib are not needed. Workpot runs `git`, and `gh` or `glab` for remote sources, so these must be installed.
 
 ## Install
 
 ```bash
-brew tap rubenlr/workpot
 brew install rubenlr/workpot/workpot
+brew services start workpot
 ```
 
-Homebrew automatically removes the quarantine attribute on first install — you will not see an "unidentified developer" dialog.
+The second command keeps the service running and starts it again at login. You can leave it out: then the first `workpot` command that needs the service starts one, which runs until you stop it or the computer shuts down.
 
-## Install locations
+If such a service is already running, the one from Homebrew waits for it to end. Hand over with `workpot serve --stop`. `workpot status` shows what is running.
 
-- CLI: `$(brew --prefix)/bin/workpot` → symlink to `Workpot.app/Contents/MacOS/workpot`
-- Tray: `/Applications/Workpot.app`
+The service writes to `$(brew --prefix)/var/log/workpot.log`. Its `PATH` holds the Homebrew and system directories only, not the ones from your shell profile; see [docs/FEATURES.md](docs/FEATURES.md#service) for what that means for git hooks.
+
+## Switch from the menu-bar app (0.0.9 or older)
+
+The app was a Homebrew cask, and `brew upgrade` does not replace a cask by a formula. Switch by hand, once:
+
+1. Quit the app: right-click its icon and choose **Quit Workpot**.
+2. Remove the cask, then install the formula:
+
+   ```bash
+   brew uninstall --cask workpot
+   brew install rubenlr/workpot/workpot
+   brew services start workpot
+   ```
+
+**Do not add `--zap` to the uninstall command.** It deletes your catalog and settings. Without it they stay where they are, and the new version goes on with them.
 
 ## Upgrade
 
 ```bash
-brew upgrade rubenlr/workpot/workpot
+brew upgrade workpot
+brew services restart workpot
 ```
+
+`brew upgrade` replaces the binary but does not restart the service, so the old version keeps running until the second command. If you do not use `brew services`, run `workpot serve --stop` instead; the next command starts the new version.
+
+## Stop
+
+```bash
+brew services stop workpot
+```
+
+Use this rather than `workpot serve --stop` for a service that Homebrew has started: macOS starts it again within seconds, and Linux does not until the next login. After `brew services stop`, a `workpot` command that needs a service still starts its own.
 
 ## Uninstall
 
 ```bash
-brew uninstall rubenlr/workpot/workpot
-```
-
-Optionally remove the tap:
-
-```bash
+brew services stop workpot
+workpot serve --stop
+brew uninstall workpot
 brew untap rubenlr/workpot
 ```
 
-Optional data cleanup (removes config and index):
+This keeps your catalog and settings. To delete them as well:
 
 ```bash
-rm -rf ~/Library/Application\ Support/workpot
-rm -rf ~/.config/workpot
-```
-
-## Migration from 06.1 install script
-
-If you previously installed Workpot via the install script, remove the old install before switching to Homebrew. Run only the paths that apply to your system:
-
-```bash
-rm -f ~/.local/bin/workpot
-rm -rf ~/Applications/Workpot.app
-rm -f /usr/local/bin/workpot
-sudo rm -rf /Applications/Workpot.app
-```
-
-Then install via Homebrew:
-
-```bash
-brew tap rubenlr/workpot
-brew install rubenlr/workpot/workpot
+# macOS
+rm -rf ~/Library/Application\ Support/workpot ~/.config/workpot
+# Linux
+rm -rf ~/.local/share/workpot ~/.config/workpot
 ```
 
 ## Troubleshooting
 
-**`workpot` not found after install:**
-
-Run `brew doctor` and verify `$(brew --prefix)/bin` is on your PATH:
+**`workpot` not found after install:** check that `$(brew --prefix)/bin` is on your `PATH`:
 
 ```bash
 echo $PATH | tr ':' '\n' | grep "$(brew --prefix)/bin"
 ```
 
-If missing, add it to your shell profile (e.g. `~/.zshrc`):
+If it is missing, add it to your shell profile (for example `~/.zshrc`):
 
 ```bash
 export PATH="$(brew --prefix)/bin:$PATH"
 ```
 
-**Workpot shows "damaged" on first launch** (edge case where Homebrew postflight did not fire):
+**An older `workpot` runs instead:** `which -a workpot` lists all of them. The first versions came with an install script that put files outside Homebrew. Remove them if they are there:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/Workpot.app
+rm -f ~/.local/bin/workpot /usr/local/bin/workpot
 ```
+
+**`version 'GLIBC_2.39' not found` on Linux:** your distribution is too old for the binary. Build it yourself with `cargo build --release -p workpot-cli`.

@@ -42,7 +42,7 @@ A local service does the work of the CLI and answers its requests on a Unix sock
 - Hooks, such as `pre-push`, run with the `PATH` of the service. One that a supervisor has started often has a short `PATH`, and a hook then ends with `command not found`. Give the supervisor the `PATH` you need, call the tools by their full path in the hook, or run `git push` yourself.
 - Run `workpot` without `sudo`. As root it refuses to start a service in the home directory of another user, because the files of that service would then belong to root.
 - Ctrl-C ends the command, not a sync, clone, pull or push that the service has begun. A command that still waits for its turn does nothing any more.
-- After an upgrade, a command may find a service that is too old or too new for it, or that does not know the command yet. It then says how to restart the service.
+- After an upgrade, a command may find a service that is too old or too new for it, or that does not know the command yet. It then says how to restart the service. If `brew services` runs it, use `brew services restart workpot`.
 - `workpot serve` runs the service in the foreground, for example under a supervisor.
 - The socket is `workpot.sock` beside the database, and only you can open it. Set `WORKPOT_SOCKET` to use another path, for example when your home path is too long for a socket (about 100 bytes). Pick a directory that only you can write to, and another path for each catalog.
 - One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.

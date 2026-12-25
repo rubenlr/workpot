@@ -1,7 +1,7 @@
 name: release-publish
 
 # On push to master: tag vX.Y.Z and create GitHub Release when version file exceeds
-# the latest v* tag, then chains release.yml to build/upload macOS artifacts and update the Homebrew tap.
+# the latest v* tag, then chains release.yml to build/upload the CLI tarballs and update the Homebrew tap.
 
 on:
   push:

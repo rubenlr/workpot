@@ -1,5 +1,5 @@
-//! Phase 7 distribution pivot — repo invariants (D-12, D-14, D-07, Homebrew cask contract).
-//! Guards against reintroducing `workpot update`, DMG artifacts, or install.sh.
+//! Distribution — repo invariants: CLI tarballs for two targets and a Homebrew formula with a
+//! service. Guards against the return of the cask, `workpot update`, DMG artifacts or install.sh.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -109,7 +109,9 @@ fn tauri_bundle_hides_macos_dock_icon() {
 fn install_md_is_homebrew_only() {
     let install = read_repo_file("INSTALL.md");
     assert!(install.contains("brew install rubenlr/workpot/workpot"));
-    assert!(install.contains("brew upgrade rubenlr/workpot/workpot"));
+    assert!(install.contains("brew services start workpot"));
+    assert!(install.contains("brew upgrade workpot"));
+    assert!(install.contains("brew services restart workpot"));
     assert!(!install.contains("install.sh"));
     assert!(!install.contains("workpot update"));
     assert!(
@@ -118,10 +120,30 @@ fn install_md_is_homebrew_only() {
     );
 }
 
+/// `brew upgrade` does not replace a cask by a formula, and `--zap` would delete the catalog.
 #[test]
-fn distribution_strategy_records_d01_through_d15() {
+fn install_md_explains_the_switch_from_the_cask() {
+    let install = read_repo_file("INSTALL.md");
+    assert!(install.contains("brew uninstall --cask workpot"));
+    assert!(install.contains("--zap"));
+    assert!(!install.contains("--cask --zap") && !install.contains("--zap --cask"));
+}
+
+/// The version that `check-release-binary.sh` enforces is the one that users read about.
+#[test]
+fn install_md_names_the_glibc_version_that_the_release_checks() {
+    let script = read_repo_file("scripts/check-release-binary.sh");
+    let version = script
+        .lines()
+        .find_map(|line| line.strip_prefix("MAX_GLIBC="))
+        .expect("MAX_GLIBC");
+    assert!(read_repo_file("INSTALL.md").contains(&format!("glibc {version}")));
+}
+
+#[test]
+fn distribution_strategy_records_all_decisions() {
     let doc = read_repo_file("docs/distribution-strategy.md");
-    for n in 1..=15 {
+    for n in 1..=23 {
         assert!(
             doc.contains(&format!("D-{n:02}")),
             "docs/distribution-strategy.md missing D-{n:02}"
@@ -130,16 +152,31 @@ fn distribution_strategy_records_d01_through_d15() {
 }
 
 #[test]
-fn homebrew_cask_reference_matches_phase_contract() {
-    let cask = read_repo_file("docs/homebrew-tap-files/Casks/workpot.rb");
-    assert!(cask.contains("cask \"workpot\""));
-    assert!(cask.contains("Workpot-#{version}-aarch64.tar.gz"));
-    assert!(cask.contains("#{appdir}/Workpot.app/Contents/MacOS/workpot"));
-    assert!(!cask.contains("staged_path"));
-    assert!(cask.contains("depends_on macos: :monterey"));
-    assert!(cask.contains(r#"args: ["-dr", "com.apple.quarantine""#));
-    assert!(cask.contains("~/Library/Application Support/workpot"));
-    assert!(cask.contains("~/.config/workpot"));
+fn homebrew_formula_installs_the_cli_and_runs_the_service() {
+    let formula = read_repo_file("docs/homebrew-tap-files/Formula/workpot.rb");
+    for line in [
+        "class Workpot < Formula",
+        "bin.install \"workpot\"",
+        "run [opt_bin/\"workpot\", \"serve\"]",
+        "keep_alive true",
+        "environment_variables PATH: std_service_path_env",
+        "log_path var/\"log/workpot.log\"",
+        "error_log_path var/\"log/workpot.log\"",
+        "depends_on arch: :arm64",
+        "depends_on arch: :x86_64",
+        "sha256 \"@SHA256:aarch64-apple-darwin@\"",
+        "sha256 \"@SHA256:x86_64-unknown-linux-gnu@\"",
+    ] {
+        assert!(
+            formula.lines().any(|l| l.trim() == line),
+            "formula lacks {line}"
+        );
+    }
+}
+
+#[test]
+fn homebrew_cask_is_gone() {
+    assert_path_missing("docs/homebrew-tap-files/Casks");
 }
 
 #[test]
@@ -155,7 +192,7 @@ fn workflow_text(name: &str) -> String {
 }
 
 #[test]
-fn release_workflows_use_bundle_not_dmg() {
+fn release_workflows_build_no_dmg_and_sign_nothing() {
     for file in ["release.yml", "release-publish.yml"] {
         let text = workflow_text(file);
         assert!(!text.contains("dmg:"), "{file} must not define a dmg job");
@@ -167,44 +204,128 @@ fn release_workflows_use_bundle_not_dmg() {
 }
 
 #[test]
-fn release_yml_bundle_and_tap_update_wired() {
+fn release_yml_builds_both_targets_and_no_app_bundle() {
     let release = workflow_text("release.yml");
-    assert!(release.contains("bundle:"));
-    assert!(release.contains("tap-update:"));
-    assert!(release.contains("HOMEBREW_TAP_TOKEN"));
-    assert!(release.contains("Contents/MacOS/workpot"));
-    assert!(release.contains("Workpot-${version}-aarch64.tar.gz"));
-    assert!(release.contains("sed -i \"s/version"));
-    assert!(
-        release.contains("aarch64-apple-darwin/release/bundle/macos"),
-        "bundle paths must match `tauri build --target aarch64-apple-darwin` output dir"
-    );
-    assert!(
-        !release.contains("src-tauri/target"),
-        "bundle paths must use workspace-root target/, not src-tauri/target/"
-    );
+    for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        assert!(release.contains(&format!("- target: {target}\n")));
+    }
+    for script in [
+        "check-release-binary.sh",
+        "package-release.sh",
+        "check-release-artifacts.sh",
+        "update-homebrew-tap.sh",
+    ] {
+        assert!(release.contains(&format!("bash scripts/{script} ")));
+    }
+    for gone in ["tauri", "pnpm", "Workpot.app", "Casks"] {
+        assert!(!release.contains(gone), "release.yml still has {gone}");
+    }
+    assert_path_missing(".github/workflows/release-smoke.yml");
 }
 
-#[test]
-fn release_yml_smoke_asserts_tarball_contract() {
+/// The text of one job in `release.yml`.
+fn release_job(name: &str) -> String {
     let release = workflow_text("release.yml");
-    assert!(release.contains("dry_run:"));
-    assert!(release.contains("v0.0.0-smoke"));
-    assert!(release.contains("Validate aarch64-only artifact contract"));
-    assert!(release.contains("unexpected artifact in smoke output"));
-    assert!(release.contains("Workpot-${version}-aarch64.tar.gz"));
+    let (_, rest) = release
+        .split_once(&format!("\n  {name}:\n"))
+        .unwrap_or_else(|| panic!("release.yml has no job {name}"));
+    rest.lines()
+        .take_while(|line| line.is_empty() || line.starts_with("   ") || line.starts_with("  #"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// A smoke build must not be able to publish, and only the jobs that publish see a secret.
+#[test]
+fn release_yml_publishes_only_outside_a_dry_run() {
+    for job in ["ensure-master", "github-release", "tap-update"] {
+        assert!(
+            release_job(job).contains("\n    if: needs.prepare.outputs.dry_run == 'false'\n"),
+            "{job} must not run in a dry run"
+        );
+    }
+    for job in ["prepare", "build", "check"] {
+        let text = release_job(job);
+        assert!(!text.contains("secrets."), "{job} must not use a secret");
+        assert!(!text.contains("contents: write"), "{job} must not write");
+    }
+    // Nothing is uploaded unchecked, and nothing reaches the tap that is not uploaded.
+    assert!(release_job("github-release").contains("\n    needs: [prepare, check]\n"));
     assert!(
-        !PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.github/workflows/release-smoke.yml")
-            .exists(),
-        "release-smoke.yml wrapper removed; the smoke build lives in release.yml"
+        release_job("tap-update")
+            .contains("\n    needs: [prepare, ensure-master, github-release]\n")
     );
+    assert!(workflow_text("release.yml").contains("\npermissions:\n  contents: read\n"));
+    assert!(release_job("tap-update").contains("secrets.HOMEBREW_TAP_TOKEN"));
+    assert!(!release_job("github-release").contains("HOMEBREW_TAP_TOKEN"));
+}
+
+/// Every job builds the commit that was found on master, not whatever the tag names by then.
+#[test]
+fn release_yml_checks_out_the_verified_commit() {
+    let verified = "needs.ensure-master.outputs.sha }}";
+    let or_dispatched = "ref: ${{ needs.prepare.outputs.dry_run == 'true' && github.sha || ";
+    for (job, expected) in [
+        ("build", format!("{or_dispatched}{verified}")),
+        ("check", format!("{or_dispatched}{verified}")),
+        ("tap-update", format!("ref: ${{{{ {verified}")),
+    ] {
+        let text = release_job(job);
+        let refs: Vec<_> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("ref:"))
+            .collect();
+        assert_eq!(refs, [expected.as_str()], "{job}");
+        // Without it the ref would be empty, and checkout would take the head of a branch.
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("    needs: [") && line.contains("ensure-master")),
+            "{job} must need ensure-master"
+        );
+    }
+    let source = release_job("ensure-master");
+    assert!(source.contains("\n      sha: ${{ steps.tag.outputs.sha }}\n"));
+    assert!(source.contains("\n        id: tag\n"));
+    assert!(source.contains("echo \"sha=${tag_sha}\" >> \"$GITHUB_OUTPUT\""));
+}
+
+/// The tap script skips a version older than the one in the tap, which a smoke version always is.
+#[test]
+fn release_yml_rehearses_the_tap_update_without_the_published_formula() {
+    let check = release_job("check");
+    let (_, rehearsal) = check.split_once("git clone").expect("clone of the tap");
+    let (before_update, _) = rehearsal
+        .split_once("update-homebrew-tap.sh")
+        .expect("rehearsal");
+    assert!(before_update.contains("rm -f \"$tap/Formula/workpot.rb\""));
+}
+
+/// Inputs reach a script through `env`, never as text inside it.
+#[test]
+fn release_yml_scripts_contain_no_expressions() {
+    let release = workflow_text("release.yml");
+    let mut script_indent = None;
+    for line in release.lines().filter(|line| !line.trim().is_empty()) {
+        let indent = line.len() - line.trim_start().len();
+        if script_indent.is_some_and(|start| indent <= start) {
+            script_indent = None;
+        }
+        let key = line.trim_start().trim_start_matches("- ");
+        if key.starts_with("run:") {
+            script_indent = Some(indent);
+        }
+        assert!(
+            script_indent.is_none() || !line.contains("${{"),
+            "expression in a script: {line}"
+        );
+    }
 }
 
 /// macOS runners are often unavailable, so nothing that runs on a pull request may need one.
 #[test]
 fn pull_request_workflows_use_no_macos_runner() {
-    assert!(!workflow_text("ci.yml").contains("runs-on: macos"));
+    assert!(!workflow_text("ci.yml").contains("macos-"));
     assert!(!workflow_text("release.yml").contains("pull_request:"));
 }
 
@@ -221,18 +342,17 @@ fn release_publish_chains_release_workflow() {
     );
 }
 
-/// Surviving Phase 06.1 SC-01/SC-05: maintainer docs match aarch64 tarball-only contract.
 #[test]
-fn releasing_md_documents_tarball_contract_without_legacy_install_paths() {
+fn releasing_md_documents_the_tarballs_without_legacy_artifacts() {
     let doc = read_repo_file("docs/releasing.md");
-    assert!(doc.contains("Workpot-X.Y.Z-aarch64.tar.gz"));
-    assert!(doc.contains("Workpot-X.Y.Z-aarch64.tar.gz.sha256"));
+    for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        assert!(doc.contains(&format!("`workpot-X.Y.Z-{target}.tar.gz`")));
+        assert!(doc.contains(&format!("`workpot-X.Y.Z-{target}.tar.gz.sha256`")));
+    }
     assert!(doc.contains("v0.0.0-smoke"));
     assert!(doc.contains("dry_run"));
-    assert!(!doc.contains("install.sh"));
-    assert!(!doc.contains("workpot update"));
-    assert!(
-        !doc.to_ascii_lowercase().contains("dmg"),
-        "releasing.md must not document DMG artifacts (removed in phase 7)"
-    );
+    for gone in ["Workpot.app", "install.sh", "workpot update"] {
+        assert!(!doc.contains(gone), "releasing.md still has {gone}");
+    }
+    assert!(!doc.to_ascii_lowercase().contains("dmg"));
 }

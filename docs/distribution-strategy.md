@@ -1,4 +1,59 @@
-# Distribution Strategy: Homebrew Tap + Cask (v1)
+# Distribution strategy
+
+## Decision: Homebrew formula with a service (from 0.1.0)
+
+`brew install rubenlr/workpot/workpot` installs one binary, `workpot`, from a tarball on the GitHub release. `brew services` runs `workpot serve` in the background. The formula replaces the cask, because there is no app to install any more, and it works on Linux as well.
+
+- **D-16:** The tap has a **formula**, `Formula/workpot.rb`, and no cask. It installs the released binary; nothing is compiled on the user's machine. Replaces D-04, D-05, D-06 and D-10.
+- **D-17:** Two targets: `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`. On other machines `brew install` stops with the architecture that is needed. ARM Linux follows when somebody needs it.
+- **D-18:** One tarball and one `.sha256` file per target, named `workpot-<version>-<target>.tar.gz`, with `workpot` and `LICENSE` inside. Replaces D-07.
+- **D-19:** The `tap-update` job writes the whole formula from the template in `docs/homebrew-tap-files` instead of patching two lines, and commits it together with the tap's `README.md` and the removal of the cask. The logic is in `scripts/update-homebrew-tap.sh`, so that tests and the smoke build run it before a release does. The checksums come from the published files. Replaces the patching in D-02.
+- **D-20:** No code signing or notarisation, as before (D-08). Homebrew sets the quarantine attribute on casks only, so a formula needs no workaround like D-10. On Apple silicon the linker signs the binary ad hoc, which is all that macOS asks for.
+- **D-21:** The Linux binary is built on Ubuntu 24.04 and needs glibc 2.39 or newer. That is also the oldest version on which Homebrew gives full support. Ubuntu 22.04 would allow glibc 2.35, but GitHub ends its runner image on 17 April 2027. zlib is linked in, and OpenSSL is not used. `scripts/check-release-binary.sh` fails the build when a runner image changes any of this.
+- **D-22:** The switch from the cask is done by hand; [INSTALL.md](../INSTALL.md#switch-from-the-menu-bar-app-009-or-older) describes it. See below why there is no `tap_migrations.json`.
+- **D-23:** `keep_alive true` in the service block. A second `workpot serve` waits for the lock instead of exiting, so a service that a command has started causes no restart loop.
+
+### Moving from the cask to the formula
+
+Checked on 2026-12-25 with Homebrew 7.0.22: read in its documentation and source, and tried in a Linux container with a small cask and formula of the same name.
+
+`brew upgrade` alone does not switch: the cask is gone from the tap, and the installed 0.0.9 stays. Removing the cask and installing the formula works. The documentation describes `tap_migrations.json` for moves between taps only. The code (`cmd/update_report/reporter.rb`) would also follow an entry that points from the cask to the formula of the same tap, but it does not fit here:
+
+- Homebrew installs the formula by itself only if the user has trusted the formula or the whole tap. Installing the cask trusted the cask alone, so most users would only see a warning with commands to run.
+- It installs the formula next to the cask and leaves the app installed and running. The app writes to the catalog without the service, which is what the switch has to end.
+
+### How `keep_alive true` behaves
+
+Homebrew writes the service file from the formula. This is what version 7.0.22 generates:
+
+| System          | Generated            | After a crash or `kill -9` | After a clean stop, such as `workpot serve --stop` |
+| --------------- | -------------------- | -------------------------- | -------------------------------------------------- |
+| macOS (launchd) | `KeepAlive` = true   | Starts again               | Starts again                                       |
+| Linux (systemd) | `Restart=on-failure` | Starts again               | Stays stopped until the next login                 |
+
+Homebrew chooses `on-failure` over `always` on purpose, so that `systemctl stop` works. The generated files were read; the restarts themselves were not tried on either system. `brew services stop` and `brew services restart` work the same on both.
+
+`brew upgrade` does not restart the service. Homebrew then prints a hint to run `brew services restart`.
+
+### Artifacts
+
+| Artifact                                        | Contents                                |
+| ----------------------------------------------- | --------------------------------------- |
+| `workpot-X.Y.Z-aarch64-apple-darwin.tar.gz`     | `workpot` for macOS on Apple silicon    |
+| `workpot-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `workpot` for Linux on x86_64           |
+| Each of them with `.sha256`                     | SHA-256 checksum, copied to the formula |
+
+Homebrew checks the checksum on every install and upgrade. That detects a changed or broken download; it does not prove who built the file.
+
+### Deferred
+
+- Signing and notarisation, ARM Linux, and a formula in homebrew-core.
+
+---
+
+# History: Homebrew tap and cask (0.0.2 to 0.0.9)
+
+The rest of this page is the decision of 2026-06-03, kept as it was. D-01, D-03, D-08, D-09, D-11, D-12 and D-13 still hold, for the formula instead of the cask.
 
 ## Decision
 
