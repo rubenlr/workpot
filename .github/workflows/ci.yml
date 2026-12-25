@@ -3,6 +3,9 @@ name: ci
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Only for the SonarCloud scan of master and the coverage that it needs.
+  push:
+    branches: [master]
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,6 +19,7 @@ permissions:
 jobs:
   code-quality:
     name: code-quality (ubuntu-latest)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -84,6 +88,7 @@ jobs:
 
   test-linux:
     name: test (ubuntu-latest)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -145,6 +150,7 @@ jobs:
 
   storybook-tests:
     name: storybook (ubuntu-latest)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,6 +197,8 @@ jobs:
 
   sonarcloud:
     name: sonarcloud
+    # A version bump by Dependabot has no code of ours to scan.
+    if: github.actor != 'dependabot[bot]'
     needs: [coverage, frontend]
     runs-on: ubuntu-latest
     steps:
@@ -220,12 +228,14 @@ jobs:
         with:
           args: >
             -Dproject.settings=.github/ci-assist/sonar-project.properties
-            -Dsonar.pullrequest.key=${{ github.event.pull_request.number }}
-            -Dsonar.pullrequest.branch=${{ github.event.pull_request.head.ref }}
-            -Dsonar.pullrequest.base=${{ github.event.pull_request.base.ref }}
+            ${{ github.event_name == 'pull_request'
+            && format('-Dsonar.pullrequest.key={0} -Dsonar.pullrequest.branch={1} -Dsonar.pullrequest.base={2}',
+            github.event.pull_request.number, github.event.pull_request.head.ref, github.event.pull_request.base.ref)
+            || format('-Dsonar.branch.name={0}', github.ref_name) }}
 
   release-check:
     name: release-check
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

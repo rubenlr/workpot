@@ -5,7 +5,9 @@
 
 version: 2
 updates:
-  # Each ecosystem groups its version updates into a single PR.
+  # Each ecosystem has three groups, and each group gets one PR: minor and patch
+  # updates, major updates (these often need code changes), and security updates.
+  # A group covers version updates only unless it sets `applies-to`.
   # Update JS deps (pnpm-lock.yaml via npm ecosystem) + Rust cargo
   - package-ecosystem: "npm"
     directory: "/" # Location of package manifests
@@ -14,12 +16,26 @@ updates:
     groups:
       npm-deps:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
+      npm-major:
+        patterns: ["*"]
+        update-types: ["major"]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
   - package-ecosystem: "cargo" # See documentation for possible values
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
     groups:
       cargo-deps:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      cargo-major:
+        patterns: ["*"]
+        update-types: ["major"]
+      cargo-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   # Enable version updates for GitHub Actions
@@ -31,4 +47,11 @@ updates:
       interval: "monthly"
     groups:
       actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      actions-major:
+        patterns: ["*"]
+        update-types: ["major"]
+      actions-security:
+        applies-to: security-updates
         patterns: ["*"]
