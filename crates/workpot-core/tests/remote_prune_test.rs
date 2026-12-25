@@ -1,6 +1,6 @@
 #![allow(clippy::disallowed_methods)]
 
-//! `prune_removed`: safe-only deletion of clones whose upstream repo disappeared.
+//! `--prune-local`: safe-only deletion of clones whose upstream repo disappeared.
 //!
 //! Every fixture lists at least two repos so the sync is not aborted by the empty-listing guard
 //! and the prune step really runs; each "keep" test asserts the exact reason.
@@ -9,17 +9,20 @@ mod common;
 
 use common::{
     CloneEnv, clone_env, git_cmd, git_in, git_out, gitlab_source, last_run_counts, listing_for,
-    make_bare, remote_info, set_policy,
+    make_bare, remote_info, sync_and_prune,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use workpot_core::domain::config::ClonePolicy;
+use workpot_core::AppContext;
 use workpot_core::infra::git;
-use workpot_core::services::remote_prune::{self, PruneReport};
+use workpot_core::infra::remote_provider::{CommandOutput, CommandRunner, GhGlabProvider, Wanted};
+use workpot_core::services::remote_catalog_sync::RemoteSyncSummary;
+use workpot_core::services::remote_prune::{self, KeptClone, PruneReport};
+use workpot_core::services::remotes::RemotePatch;
 
-/// Clone every repo of `names`, enable prune, then make `gone` disappear upstream (listing and
-/// direct lookup). Returns the env and the catalog path of the gone repo's clone.
-fn gone_env(names: &[&str], gone: &str, prune: bool) -> (CloneEnv, PathBuf) {
+/// Clone every repo of `names`, then make `gone` disappear upstream (listing and direct lookup).
+/// Returns the env and the catalog path of the gone repo's clone.
+fn gone_env(names: &[&str], gone: &str) -> (CloneEnv, PathBuf) {
     assert!(
         names.len() >= 2,
         "a single-repo listing aborts before prune"
@@ -32,7 +35,6 @@ fn gone_env(names: &[&str], gone: &str, prune: bool) -> (CloneEnv, PathBuf) {
             gone_path = Some(outcome.local_path);
         }
     }
-    set_policy(&e, ClonePolicy::Manual, prune);
     let remaining: Vec<&str> = names.iter().copied().filter(|n| *n != gone).collect();
     let remaining_bares: Vec<PathBuf> = names
         .iter()
@@ -50,8 +52,11 @@ fn gone_env(names: &[&str], gone: &str, prune: bool) -> (CloneEnv, PathBuf) {
     (e, gone_path.expect("gone repo cloned"))
 }
 
-fn prune_env(names: &[&str], gone: &str) -> (CloneEnv, PathBuf) {
-    gone_env(names, gone, true)
+fn kept(path: &Path, reason: &str) -> Vec<KeptClone> {
+    vec![KeptClone {
+        path: path.display().to_string(),
+        reason: reason.to_string(),
+    }]
 }
 
 /// Run `prune_source` directly for source `acme` and return its report.
@@ -63,7 +68,7 @@ fn prune_report(e: &CloneEnv) -> PruneReport {
         .remote("acme")
         .expect("source")
         .clone();
-    remote_prune::prune_source(e.ctx.db(), e.api.as_ref(), &source, &|| true)
+    remote_prune::prune_source(e.ctx.db(), e.api.as_ref(), &source, &|| true).expect("report")
 }
 
 /// Commit `f.txt` in `repo` and push it, leaving a clean tree that matches origin.
@@ -76,10 +81,10 @@ fn commit_and_push_file(repo: &Path, name: &str, content: &str) {
 
 /// `mutate` the `web` clone, sync, and assert the clone is kept for exactly `reason`.
 fn assert_kept(mutate: impl FnOnce(&Path), reason: &str) {
-    let (e, web) = prune_env(&["api", "web"], "web");
+    let (e, web) = gone_env(&["api", "web"], "web");
     mutate(&web);
 
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.gone, 1, "{summary:?}");
     assert_eq!(summary.pruned, 0, "must keep ({reason}): {summary:?}");
@@ -90,21 +95,17 @@ fn assert_kept(mutate: impl FnOnce(&Path), reason: &str) {
         "kept clone is flagged as removed upstream"
     );
 
-    let report = prune_report(&e);
-    assert_eq!(report.pruned, 0, "{report:?}");
-    assert_eq!(
-        report.kept,
-        vec![(web.display().to_string(), reason.to_string())]
-    );
-    assert!(web.exists());
+    let report = summary.prune_local.expect("asked for");
+    assert_eq!(report.deleted, [""; 0]);
+    assert_eq!(report.kept, kept(&web, reason));
 }
 
 /// `mutate` the `web` clone, sync, and assert it is deleted and forgotten.
 fn assert_pruned(mutate: impl FnOnce(&Path)) {
-    let (e, web) = prune_env(&["api", "web"], "web");
+    let (e, web) = gone_env(&["api", "web"], "web");
     mutate(&web);
 
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.pruned, 1, "{summary:?}");
     assert!(!web.exists(), "safe clone must be deleted");
@@ -116,11 +117,16 @@ fn assert_pruned(mutate: impl FnOnce(&Path)) {
 
 #[test]
 fn prune_deletes_clean_pushed_clone_removed_upstream() {
-    let (e, web) = prune_env(&["api", "web"], "web");
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.gone, 1);
     assert_eq!(summary.pruned, 1);
+    let report = PruneReport {
+        deleted: vec![web.display().to_string()],
+        ..PruneReport::default()
+    };
+    assert_eq!(summary.prune_local, Some(report));
     assert!(!web.exists());
     assert!(e.clone_root.join("api").exists());
     let repos = e.ctx.list_repos().expect("repos");
@@ -129,19 +135,129 @@ fn prune_deletes_clean_pushed_clone_removed_upstream() {
     assert_eq!(last_run_counts(&e.ctx), (0, 1), "pruned count is recorded");
 }
 
+/// Every way to sync but the one with the option.
 #[test]
-fn prune_is_disabled_by_default() {
-    let (e, web) = gone_env(&["api", "web"], "web", false);
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
-    assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
-    assert_eq!(summary.gone, 1);
-    assert_eq!(summary.pruned, 0);
-    assert!(web.exists());
-    assert_eq!(
-        e.ctx.removed_upstream_paths().expect("flags"),
-        HashSet::from([web.display().to_string()])
+fn no_other_sync_deletes_a_clone() {
+    let syncs: [fn(&AppContext) -> RemoteSyncSummary; 4] = [
+        |ctx| ctx.run_remote_catalog_sync(true).expect("sync remote"),
+        |ctx| ctx.run_sync_full(true).expect("sync").remote,
+        |ctx| ctx.run_sync_full(false).expect("panel of the tray").remote,
+        |ctx| {
+            let edits = ctx.config_edits();
+            let summary = ctx.run_background_sync(edits, &|| true);
+            summary.expect("timed sync").remote
+        },
+    ];
+    for (number, sync) in syncs.into_iter().enumerate() {
+        let (e, web) = gone_env(&["api", "web"], "web");
+        e.ctx.config_mut().expect("config").remote_sync_ttl_minutes = 0;
+
+        let summary = sync(&e.ctx);
+
+        assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
+        assert_eq!((summary.gone, summary.pruned), (1, 0), "sync {number}");
+        assert_eq!(summary.prune_local, None);
+        assert!(web.join(".git").is_dir(), "sync {number}");
+        assert_eq!(
+            e.ctx.removed_upstream_paths().expect("flags"),
+            HashSet::from([web.display().to_string()])
+        );
+        // The option is not remembered, neither before nor after a run with it.
+        assert_eq!(sync_and_prune(&e.ctx).pruned, 1);
+        let api = e.clone_root.join("api");
+        e.api.set_listing(Ok(listing_for(&["web"], &e.bares[1..])));
+        e.api
+            .missing
+            .lock()
+            .expect("missing")
+            .insert("acme/platform/api".into());
+        assert_eq!(sync(&e.ctx).pruned, 0, "sync {number}");
+        assert!(api.join(".git").is_dir(), "sync {number}");
+    }
+}
+
+#[test]
+fn full_sync_with_the_option_deletes_too() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let summary = e.ctx.run_sync_full_and_prune(&|| true).expect("sync");
+    assert_eq!(summary.remote.pruned, 1);
+    assert!(!web.exists());
+}
+
+/// Otherwise nobody would tell the user which folders are gone.
+#[test]
+fn sync_that_fails_after_pruning_tells_what_it_has_deleted() {
+    let (e, web) = gone_env(&["api", "web", "tool"], "web");
+    let code = e.dir.path().join("code");
+    std::fs::create_dir(&code).expect("mkdir");
+    git_in(&code, &["init", "-q", "-b", "main"]);
+    {
+        let mut config = e.ctx.config_mut().expect("config");
+        config.watch_roots = vec![code];
+        config.limits.max_repos = 2;
+    }
+
+    let error = e.ctx.run_sync_full_and_prune(&|| true).expect_err("cap");
+
+    assert!(!web.exists());
+    let message = error.to_string();
+    let deleted = format!("deleted: {}", web.display());
+    assert!(message.contains(&deleted), "{message}");
+    assert!(message.contains("sync cap exceeded"), "{message}");
+}
+
+/// Whoever ends the command does not expect folders to go after that.
+#[test]
+fn nothing_is_deleted_once_the_sync_is_given_up() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let summary = e
+        .ctx
+        .run_remote_catalog_sync_and_prune(&|| false)
+        .expect("sync");
+    assert_eq!((summary.gone, summary.pruned), (1, 0));
+    assert!(web.join(".git").is_dir());
+    let reason = "its remote source was changed meanwhile, or the sync was given up";
+    let report = summary.prune_local.expect("asked for");
+    assert_eq!(report.kept, kept(&web, reason));
+}
+
+/// An older version had a setting that made every sync delete clones.
+#[test]
+fn config_with_the_old_setting_works_and_deletes_nothing() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let path = e.ctx.config_path().to_path_buf();
+    let text = std::fs::read_to_string(&path).expect("read");
+    let old = text.replace(
+        "clone_policy = \"manual\"\n",
+        "clone_policy = \"manual\"\nprune_removed = true # mine\n",
     );
-    assert_eq!(prune_report(&e), PruneReport::default());
+    assert_ne!(old, text);
+    std::fs::write(&path, &old).expect("write");
+    let ctx = AppContext::open_with_paths(path.clone(), e.dir.path().join("workpot.db"))
+        .expect("open")
+        .with_remote_api(e.api.clone());
+
+    let summary = ctx.run_sync_full(true).expect("sync").remote;
+
+    assert_eq!((summary.gone, summary.pruned), (1, 0));
+    assert!(web.join(".git").is_dir());
+    assert_eq!(ctx.config_problem(), None);
+    ctx.remotes_set(
+        "acme",
+        RemotePatch {
+            include_archived: Some(false),
+            ..RemotePatch::default()
+        },
+    )
+    .expect("set");
+    let now = std::fs::read_to_string(&path).expect("read");
+    assert_eq!(
+        now,
+        old.replace(
+            "# mine\ninclude_archived = true\n",
+            "# mine\ninclude_archived = false\n"
+        )
+    );
 }
 
 #[test]
@@ -427,7 +543,7 @@ fn prune_ignores_tags_on_trees_and_blobs() {
 
 #[test]
 fn find_unpushed_tag_skips_non_commit_tags_but_fails_on_an_unreadable_object() {
-    let (_e, web) = prune_env(&["api", "web"], "web");
+    let (_e, web) = gone_env(&["api", "web"], "web");
     let tree = git_out(&web, &["rev-parse", "HEAD^{tree}"]);
     git_in(&web, &["tag", "tree-tag", &tree]);
     git_in(&web, &["tag", "-a", "-m", "x", "tree-tag-annotated", &tree]);
@@ -461,7 +577,7 @@ fn prune_keeps_clone_with_a_tag_whose_object_is_missing() {
 
 #[test]
 fn prune_keeps_clone_with_an_unreadable_linked_worktree_entry() {
-    let (e, web) = prune_env(&["api", "web"], "web");
+    let (e, web) = gone_env(&["api", "web"], "web");
     let linked = e.dir.path().join("linked-gone");
     git_in(
         &web,
@@ -483,17 +599,14 @@ fn prune_keeps_clone_with_an_unreadable_linked_worktree_entry() {
     assert!(listing.paths.is_empty(), "{listing:?}");
     assert_eq!(listing.unreadable, 1, "{listing:?}");
 
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.gone, 1, "{summary:?}");
     assert_eq!(summary.pruned, 0, "{summary:?}");
     assert!(web.exists());
     assert_eq!(
-        prune_report(&e).kept,
-        vec![(
-            web.display().to_string(),
-            "could not read linked worktree entries".to_string()
-        )]
+        summary.prune_local.expect("asked for").kept,
+        kept(&web, "could not read linked worktree entries")
     );
 }
 
@@ -626,7 +739,6 @@ fn hand_cloned_gone_env(
         "hand clone is recognised as cloned: {remote_only:?}"
     );
 
-    set_policy(&e, ClonePolicy::Manual, true);
     e.api.set_listing(Ok(listing_for(&["api"], &e.bares[..1])));
     e.api
         .missing
@@ -637,7 +749,7 @@ fn hand_cloned_gone_env(
 }
 
 fn assert_hand_clone_kept(e: &CloneEnv, path: &Path) {
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.pruned, 0, "{summary:?}");
     assert!(path.join(".git").is_dir(), "hand clone must survive");
@@ -646,11 +758,8 @@ fn assert_hand_clone_kept(e: &CloneEnv, path: &Path) {
         HashSet::from([path.display().to_string()])
     );
     assert_eq!(
-        prune_report(e).kept,
-        vec![(
-            path.display().to_string(),
-            "outside the source clone_root".to_string()
-        )]
+        summary.prune_local.expect("asked for").kept,
+        kept(path, "outside the source clone_root")
     );
 }
 
@@ -668,26 +777,62 @@ fn prune_never_deletes_the_clone_root_itself() {
     assert_hand_clone_kept(&e, &path);
 }
 
+#[test]
+fn every_clone_of_a_deleted_repo_is_in_the_report() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let elsewhere = e.dir.path().join("elsewhere");
+    let url = e.bares[1].to_str().expect("utf8");
+    let target = elsewhere.to_str().expect("utf8");
+    git_in(e.dir.path(), &["clone", "-q", url, target]);
+    let elsewhere = e.ctx.register_manual(&elsewhere).expect("register").path;
+    e.ctx.run_local_catalog_sync().expect("attach");
+
+    let report = sync_and_prune(&e.ctx).prune_local.expect("asked for");
+
+    assert_eq!(report.deleted, [web.display().to_string()]);
+    assert_eq!(
+        report.kept,
+        kept(&elsewhere, "outside the source clone_root")
+    );
+}
+
+/// A folder that is only half gone must not pass for one that was kept as it is.
+#[test]
+fn clone_that_cannot_be_deleted_is_reported_as_such() {
+    use std::os::unix::fs::PermissionsExt;
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let locked = web.join(".git/objects");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    set_mode(0o500);
+    if std::fs::write(locked.join("probe"), "").is_ok() {
+        return; // Root may write everywhere.
+    }
+
+    let summary = sync_and_prune(&e.ctx);
+
+    set_mode(0o700);
+    assert_eq!(summary.pruned, 0);
+    let report = summary.prune_local.expect("asked for");
+    assert_eq!(report.kept.len(), 1);
+    let reason = &report.kept[0].reason;
+    assert!(reason.contains("only a part of it"), "{reason}");
+}
+
 // ---- host confirmation ----------------------------------------------------------------------------
 
 #[test]
 fn prune_keeps_and_unflags_a_repo_the_host_still_lists() {
     // Listing glitch: absent from the listing, but the direct lookup still finds it.
-    let (e, web) = gone_env(&["api", "web"], "web", false);
+    let (e, web) = gone_env(&["api", "web"], "web");
     e.ctx.run_remote_catalog_sync(true).expect("mark gone");
     assert_eq!(e.ctx.removed_upstream_paths().expect("flags").len(), 1);
     e.api.missing.lock().expect("missing").clear();
-    set_policy(&e, ClonePolicy::Manual, true);
 
     let report = prune_report(&e);
-    assert_eq!(report.pruned, 0);
-    assert_eq!(
-        report.kept,
-        vec![(
-            web.display().to_string(),
-            "still exists upstream".to_string()
-        )]
-    );
+    assert_eq!(report.deleted.len(), 0);
+    assert_eq!(report.kept, kept(&web, "still exists upstream"));
     assert!(web.exists());
     assert!(
         e.ctx.removed_upstream_paths().expect("flags").is_empty(),
@@ -699,7 +844,7 @@ fn prune_keeps_and_unflags_a_repo_the_host_still_lists() {
 
 #[test]
 fn prune_never_deletes_when_host_lookup_fails() {
-    let (e, web) = prune_env(&["api", "web"], "web");
+    let (e, web) = gone_env(&["api", "web"], "web");
     // Listing says gone, but the direct lookup errors (not a 404): must keep.
     e.api.missing.lock().expect("missing").clear();
     e.api
@@ -708,7 +853,7 @@ fn prune_never_deletes_when_host_lookup_fails() {
         .expect("exists_error")
         .insert("acme/platform/web".into());
 
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.gone, 1);
     assert_eq!(summary.pruned, 0);
@@ -717,20 +862,131 @@ fn prune_never_deletes_when_host_lookup_fails() {
 
     let report = prune_report(&e);
     assert_eq!(report.kept.len(), 1, "{report:?}");
-    assert_eq!(report.kept[0].0, web.display().to_string());
-    assert!(report.kept[0].1.contains("boom"), "{report:?}");
+    assert_eq!(report.kept[0].path, web.display().to_string());
+    assert!(report.kept[0].reason.contains("boom"), "{report:?}");
 }
 
 #[test]
 fn prune_drops_the_catalog_row_when_the_checkout_is_already_gone_from_disk() {
-    let (e, web) = prune_env(&["api", "web"], "web");
+    let (e, web) = gone_env(&["api", "web"], "web");
     std::fs::remove_dir_all(&web).expect("rm checkout");
 
-    let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
+    let summary = sync_and_prune(&e.ctx);
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.pruned, 1, "{summary:?}");
     assert_eq!(e.ctx.list_repos().expect("repos").len(), 1);
     assert!(e.ctx.removed_upstream_paths().expect("flags").is_empty());
+    let report = PruneReport {
+        missing: vec![web.display().to_string()],
+        ..PruneReport::default()
+    };
+    assert_eq!(summary.prune_local, Some(report), "nothing was deleted");
+}
+
+#[test]
+fn clone_on_a_disk_that_is_not_mounted_is_not_deleted() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let unmounted = e.dir.path().join("unmounted");
+    std::fs::rename(&e.clone_root, &unmounted).expect("unmount");
+
+    let summary = sync_and_prune(&e.ctx);
+
+    let reason = "its folder is missing, and not under a clone_root that is there";
+    assert_eq!(summary.pruned, 0);
+    let report = summary.prune_local.expect("asked for");
+    assert_eq!((report.deleted.len(), report.kept), (0, kept(&web, reason)));
+    std::fs::rename(&unmounted, &e.clone_root).expect("mount");
+    assert!(e.ctx.removed_upstream_paths().expect("flags").len() == 1);
+}
+
+#[test]
+fn prune_keeps_clone_with_another_repo_in_an_ignored_folder() {
+    for (init, folder) in [
+        (&["init", "-q"][..], "sub/deep"),
+        (&["init", "-q", "--bare"], "sub/mirror"),
+    ] {
+        assert_kept(
+            |web| {
+                commit_and_push_file(web, ".gitignore", "sub/\n");
+                let inner = web.join(folder);
+                std::fs::create_dir_all(&inner).expect("mkdir");
+                git_in(&inner, init);
+            },
+            &format!("another repo is inside it: {folder}"),
+        );
+    }
+}
+
+#[test]
+fn prune_deletes_ignored_files_and_does_not_follow_links_out_of_the_clone() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    commit_and_push_file(&web, ".gitignore", "build/\n");
+    std::fs::create_dir_all(web.join("build/deep")).expect("mkdir");
+    std::fs::write(web.join("build/deep/out"), "x").expect("write");
+    let api = e.clone_root.join("api");
+    std::os::unix::fs::symlink(&api, web.join("build/link")).expect("link");
+
+    assert_eq!(sync_and_prune(&e.ctx).pruned, 1);
+
+    assert!(!web.exists());
+    assert!(api.join(".git").is_dir());
+}
+
+#[test]
+fn prune_keeps_clone_with_changes_that_git_was_told_not_to_see() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        assert_kept(
+            |web| {
+                commit_and_push_file(web, "f.txt", "one");
+                git_in(web, &["update-index", flag, "f.txt"]);
+                std::fs::write(web.join("f.txt"), "mine").expect("edit");
+            },
+            "git was told not to look for changes of some files (sparse checkout, skip-worktree or \
+             assume-unchanged)",
+        );
+    }
+}
+
+#[test]
+fn prune_keeps_clone_whose_branches_track_only_each_other() {
+    assert_kept(
+        |web| {
+            git_in(web, &["checkout", "-q", "-b", "a"]);
+            git_in(web, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+            git_in(web, &["branch", "-q", "--track", "b", "a"]);
+            git_in(web, &["branch", "-q", "--set-upstream-to", "b", "a"]);
+        },
+        "branch a is not on any remote branch",
+    );
+}
+
+#[test]
+fn prune_keeps_clone_with_commits_that_only_another_ref_holds() {
+    for name in ["wip/x", "stash-backup/x"] {
+        assert_kept(
+            |web| {
+                git_in(web, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+                git_in(web, &["update-ref", &format!("refs/{name}"), "HEAD"]);
+                git_in(web, &["reset", "-q", "--hard", "origin/main"]);
+            },
+            &format!("ref {name} is not on any remote branch"),
+        );
+    }
+}
+
+#[test]
+fn clones_that_cannot_be_looked_up_are_an_error() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let break_lookup = "ALTER TABLE project_remotes RENAME TO hidden";
+    let source = e.ctx.config().expect("config").remote("acme").cloned();
+    let db = e.ctx.db();
+    db.with_write(|conn| Ok(conn.execute_batch(break_lookup)?))
+        .expect("break");
+
+    let report = remote_prune::prune_source(db, e.api.as_ref(), &source.expect("source"), &|| true);
+
+    assert!(report.is_err(), "{report:?}");
+    assert!(web.join(".git").is_dir());
 }
 
 #[test]
@@ -763,8 +1019,7 @@ fn prune_only_touches_clones_of_its_own_source() {
         .expect("clone tool")
         .local_path;
 
-    // Both clones lose their upstream repo; only `acme` may prune.
-    set_policy(&e, ClonePolicy::Manual, true);
+    // Both clones lose their upstream repo.
     e.api.set_listing(Ok(listing_for(&["api"], &e.bares[..1])));
     e.api.set_listing_for("beta", Ok(beta_listing(&[&tool2])));
     {
@@ -776,9 +1031,11 @@ fn prune_only_touches_clones_of_its_own_source() {
     let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.gone, 2, "{summary:?}");
-    assert_eq!(summary.pruned, 1, "{summary:?}");
+    let report = prune_report(&e);
+    assert_eq!(report.deleted, [web.display().to_string()]);
+    assert_eq!(report.kept, []);
     assert!(!web.exists(), "acme prunes its own clone");
-    assert!(beta_tool.exists(), "beta has prune disabled");
+    assert!(beta_tool.exists(), "and none of beta");
     assert_eq!(
         e.ctx.removed_upstream_paths().expect("flags"),
         HashSet::from([beta_tool.display().to_string()])
@@ -787,4 +1044,193 @@ fn prune_only_touches_clones_of_its_own_source() {
     // Pruning `acme` again must neither act on nor even report beta's gone clone.
     assert_eq!(prune_report(&e), PruneReport::default());
     assert!(beta_tool.exists());
+
+    assert_eq!(sync_and_prune(&e.ctx).pruned, 1);
+    assert!(!beta_tool.exists(), "a sync prunes every source");
+}
+
+// ---- what a host in trouble answers --------------------------------------------------------------
+
+/// Answer of `glab`: standard output, or the error output of a call that fails.
+type Answer = Result<String, &'static str>;
+
+/// Plays `glab` for a host that listed `api` and `web` before. `None` stands for a call that ran
+/// into its time limit.
+struct Glab {
+    listing: Option<Answer>,
+    lookup: Option<Answer>,
+    user: Option<Answer>,
+}
+
+impl CommandRunner for Glab {
+    fn run(&self, _: &str, args: &[String], _: Wanted<'_>) -> std::io::Result<CommandOutput> {
+        let answer = match args.last().map(String::as_str) {
+            Some(endpoint) if endpoint.starts_with("groups/") => &self.listing,
+            Some(endpoint) if endpoint.starts_with("projects/") => &self.lookup,
+            Some("user") => &self.user,
+            other => panic!("unexpected call: {other:?}"),
+        };
+        match answer {
+            None => Err(std::io::ErrorKind::TimedOut.into()),
+            Some(Ok(stdout)) => Ok(CommandOutput {
+                success: true,
+                stdout: stdout.clone(),
+                stderr: String::new(),
+            }),
+            Some(Err(stderr)) => Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+            }),
+        }
+    }
+}
+
+const NOT_FOUND: &str = "glab: 404 Project Not Found (HTTP 404)";
+
+/// Neither says that a repo was deleted.
+fn answers_in_trouble() -> Vec<(&'static str, Option<Answer>)> {
+    vec![
+        ("time limit", None),
+        (
+            "unreachable",
+            Some(Err("dial tcp: lookup git.example.com: no such host")),
+        ),
+        (
+            "refused",
+            Some(Err("dial tcp: connect: connection refused")),
+        ),
+        ("401", Some(Err("glab: 401 Unauthorized (HTTP 401)"))),
+        ("403", Some(Err("glab: 403 Forbidden (HTTP 403)"))),
+        (
+            "500",
+            Some(Err("glab: 500 Internal Server Error (HTTP 500)")),
+        ),
+        ("502", Some(Err("glab: Bad Gateway (HTTP 502)"))),
+        ("503", Some(Err("glab: Service Unavailable (HTTP 503)"))),
+        (
+            "no login",
+            Some(Err("To get started, please run: glab auth login")),
+        ),
+    ]
+}
+
+/// Prunes with the answers of `glab`, which gets the listing without `web`. Returns the report and
+/// whether `web` is still there.
+fn prune_with(glab: impl FnOnce(String) -> Glab) -> (RemoteSyncSummary, bool, String) {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    // Marked as gone by an earlier sync, so that only this run is in the way of a deletion.
+    e.ctx.run_remote_catalog_sync(true).expect("mark as gone");
+    let url = e.bares[0].display();
+    let listing = format!(
+        r#"[{{"path_with_namespace":"acme/platform/api","path":"api",
+            "web_url":"https://git.example.com/acme/platform/api",
+            "http_url_to_repo":"{url}","ssh_url_to_repo":"{url}"}}]"#
+    );
+    let provider = GhGlabProvider::with_runner(glab(listing));
+    let ctx = AppContext::open_with_paths(
+        e.ctx.config_path().to_path_buf(),
+        e.dir.path().join("workpot.db"),
+    )
+    .expect("open")
+    .with_remote_api(std::sync::Arc::new(provider));
+    let summary = sync_and_prune(&ctx);
+    let is_there = web.join(".git").is_dir();
+    (summary, is_there, web.display().to_string())
+}
+
+#[test]
+fn only_a_404_for_a_user_with_a_login_deletes() {
+    let (summary, is_there, _) = prune_with(|listing| Glab {
+        listing: Some(Ok(listing)),
+        lookup: Some(Err(NOT_FOUND)),
+        user: Some(Ok(r#"{"username":"me"}"#.into())),
+    });
+    assert_eq!((summary.pruned, is_there), (1, false), "{summary:?}");
+
+    for (trouble, answer) in answers_in_trouble() {
+        let (summary, is_there, web) = prune_with(|listing| Glab {
+            listing: Some(Ok(listing)),
+            lookup: answer.clone(),
+            user: Some(Ok("{}".into())),
+        });
+        assert!(is_there, "{trouble} for the repo");
+        assert_eq!(summary.pruned, 0);
+        let report = summary.prune_local.expect("asked for");
+        assert_eq!(report.kept.len(), 1, "{trouble}: {report:?}");
+        assert_eq!(report.kept[0].path, web);
+
+        // Without a login, a host answers 404 for each private repo.
+        let (summary, is_there, _) = prune_with(|listing| Glab {
+            listing: Some(Ok(listing)),
+            lookup: Some(Err(NOT_FOUND)),
+            user: answer,
+        });
+        assert!(is_there, "{trouble} for the user");
+        assert_eq!(summary.pruned, 0);
+    }
+}
+
+#[test]
+fn listing_that_fails_or_is_not_complete_deletes_nothing() {
+    let broken = [
+        ("empty", Some(Ok("[]".to_string()))),
+        ("nothing", Some(Ok(String::new()))),
+        (
+            "cut off",
+            Some(Ok("[{\"path_with_namespace\":".to_string())),
+        ),
+        ("no repos", Some(Ok("[{\"message\":\"busy\"}]".to_string()))),
+        ("404", Some(Err("glab: 404 Group Not Found (HTTP 404)"))),
+    ];
+    for (trouble, answer) in answers_in_trouble().into_iter().chain(broken) {
+        let (summary, is_there, web) = prune_with(|_| Glab {
+            listing: answer,
+            lookup: Some(Err(NOT_FOUND)),
+            user: Some(Ok("{}".into())),
+        });
+        assert!(is_there, "{trouble}");
+        assert_eq!((summary.pruned, summary.errors), (0, 1), "{trouble}");
+        let report = summary.prune_local.expect("asked for");
+        assert_eq!(report.deleted, [""; 0]);
+        let reason = "the repos of its remote source could not be listed";
+        assert_eq!(report.kept, kept(Path::new(&web), reason), "{trouble}");
+    }
+}
+
+/// The new host answers 404 for a repo that was never there.
+#[test]
+fn clone_is_kept_when_its_source_was_pointed_to_another_host() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let path = e.ctx.config_path().to_path_buf();
+    let text = std::fs::read_to_string(&path).expect("read");
+    let moved = text.replace("\"git.example.com\"", "\"new.example.com\"");
+    assert_ne!(moved, text);
+    std::fs::write(&path, moved).expect("write");
+
+    let summary = sync_and_prune(&e.ctx);
+
+    assert_eq!((summary.gone, summary.pruned), (1, 0));
+    assert!(web.join(".git").is_dir());
+    let report = summary.prune_local.expect("asked for");
+    let reason = "it is not known to be a repo of new.example.com";
+    assert_eq!(report.kept, kept(&web, reason));
+}
+
+#[test]
+fn clone_of_a_fork_is_kept_when_only_its_upstream_is_gone() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let fork = make_bare(&e.dir.path().join("remotes"), "fork");
+    git_in(&web, &["remote", "rename", "origin", "upstream"]);
+    git_in(
+        &web,
+        &["remote", "add", "origin", fork.to_str().expect("utf8")],
+    );
+
+    let summary = sync_and_prune(&e.ctx);
+
+    assert_eq!((summary.gone, summary.pruned), (1, 0));
+    assert!(web.join(".git").is_dir());
+    let report = summary.prune_local.expect("asked for");
+    assert_eq!(report.kept, kept(&web, "it is a clone of another repo"));
 }

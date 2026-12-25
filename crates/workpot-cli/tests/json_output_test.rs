@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Home, Service, answer_clients, output, wait_for, write_script};
+use common::{HANG, Home, Service, answer_clients, output, wait_for, write_script};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -322,6 +322,7 @@ fn list_and_search_print_exactly_the_documented_keys() {
     succeed(&scene.home, &["sync", "local"]);
     scene.add_remote();
     scene.describe_repos();
+    let begun = Instant::now();
 
     let list = json(&scene.home, &["list", "--json"]);
 
@@ -362,8 +363,19 @@ fn list_and_search_print_exactly_the_documented_keys() {
         "https://***@git.example.com/acme/platform/api.git"
     );
 
-    let everything = json(&scene.home, &["search", " ", "--json"]);
-    assert_eq!(everything, list);
+    // The service refreshes the pinned and opened repos meanwhile, which changes when their state
+    // was last read. So this compares with a catalog that is the same before and after the search.
+    let mut before = list;
+    let everything = loop {
+        let everything = json(&scene.home, &["search", " ", "--json"]);
+        let after = json(&scene.home, &["list", "--json"]);
+        if before == after {
+            break everything;
+        }
+        assert!(begun.elapsed() < HANG, "the catalog never stays the same");
+        before = after;
+    };
+    assert_eq!(everything, before);
     // The search also looks at paths, and "web" alone can be in the random name of the home.
     let found = json(&scene.home, &["search", "platform/web", "--json"]);
     contract.check(&found);

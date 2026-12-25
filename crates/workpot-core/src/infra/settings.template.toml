@@ -66,8 +66,8 @@ max_remote_repos = 2000
 active_days = 14
 # Seconds between two looks at the git state of all active repos (5–3600). Finds edited files.
 active_refresh_seconds = 60
-# Minutes between two full syncs with fetch (0–1440; 0 = never). They also clone and delete repos
-# of [[remotes]] sources that have clone_policy = "auto" or prune_removed = true.
+# Minutes between two full syncs with fetch (0–1440; 0 = never). They also clone the repos of
+# [[remotes]] sources that have clone_policy = "auto".
 full_sync_minutes = 30
 
 # Repo layout conversion (`workpot repo convert`). Templates are global only.
@@ -112,6 +112,5 @@ project_name_source = "folder_name"
 # path = "acme/platform"         # GitHub org/user, or GitLab group path
 # clone_root = "~/code/acme"     # clones land under here, mirroring the remote path
 # clone_policy = "manual"        # manual | on_open | auto (Clone button works in all modes)
-# prune_removed = false          # safe-only delete of clean, pushed clones removed upstream
 # include_archived = true
 # protocol = "ssh"               # optional override; default is gh/glab `git_protocol`

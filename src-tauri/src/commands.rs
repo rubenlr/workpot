@@ -1348,7 +1348,6 @@ pub(crate) struct RemoteSourceDto {
     path: String,
     clone_root: String,
     clone_policy: String,
-    prune_removed: bool,
     repo_count: u32,
     cloned_count: u32,
     removed_upstream_count: u32,
@@ -1375,7 +1374,6 @@ pub(crate) async fn get_remote_sources(
                     path: s.path,
                     clone_root: s.clone_root.display().to_string(),
                     clone_policy: s.clone_policy.as_str().to_string(),
-                    prune_removed: s.prune_removed,
                     repo_count: s.repo_count,
                     cloned_count: s.cloned_count,
                     removed_upstream_count: s.gone_count,
@@ -1929,7 +1927,6 @@ mod tests {
                 path: "acme/platform".to_string(),
                 clone_root,
                 clone_policy: ClonePolicy::Manual,
-                prune_removed: false,
                 include_archived: true,
                 protocol: None,
             })
@@ -2166,16 +2163,7 @@ mod tests {
                 .clone_remote(&planned_clone_path(&env, name))
                 .expect("clone");
         }
-        env.state
-            .remotes_set(
-                "acme",
-                RemotePatch {
-                    prune_removed: Some(true),
-                    ..RemotePatch::default()
-                },
-            )
-            .expect("enable prune");
-        // `web` disappears upstream; an untracked file makes prune keep (and flag) the clone.
+        // `web` disappears upstream. The tray only flags its clone, however clean it is.
         env.api
             .listing
             .lock()
@@ -2194,8 +2182,9 @@ mod tests {
             .find(|r| r.name == "web")
             .expect("web registered")
             .path;
-        std::fs::write(web_path.join("local.txt"), "wip").expect("write");
-        env.state.run_remote_catalog_sync(true).expect("sync");
+        let summary = env.state.run_sync_full(true).expect("sync").remote;
+        assert_eq!((summary.gone, summary.pruned), (1, 0));
+        assert!(web_path.join(".git").is_dir(), "deleted");
 
         let mut dtos =
             repo_records_to_dtos(env.state.list_repos().expect("list"), &default_migration());

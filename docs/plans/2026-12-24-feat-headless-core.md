@@ -41,9 +41,9 @@ Turn Workpot from a macOS tray app into a headless local service that knows your
 | R20 | Desktop notifications: approved, pipeline failed, review requested, on macOS and Linux         | S19                |
 | R21 | Ticket key from branch name, then MR title, by configurable pattern; manual link               | S21                |
 | R22 | `workpot tickets` and `workpot ticket KEY`                                                     | S21                |
-| R23 | `workpot start KEY --repo a --repo b`                                                          | S22                |
+| R23 | Dropped on 2026-12-25: `workpot start KEY --repo a --repo b`                                   | none               |
 | R24 | `workpot finish KEY` removes only merged, clean, pushed worktrees                              | S23                |
-| R25 | `workpot mcp` over stdio with the official Rust SDK, read tools, one write tool                | S25, S26           |
+| R25 | `workpot mcp` over stdio with the official Rust SDK, read tools                                | S25                |
 | R26 | Settings tools (explain, propose, apply) and `workpot settings approve` for dangerous settings | S27                |
 | R27 | Display settings move out of the service into the CLI                                          | S28                |
 | R28 | Each phase ends in a release the user can live with                                            | S14, S20, S24, S29 |
@@ -51,11 +51,12 @@ Turn Workpot from a macOS tray app into a headless local service that knows your
 ## How to run this plan
 
 - `origin` is GitHub. Plan runners that ship only through GitLab merge requests stop on every step here. Use the step workflow below instead.
-- Work strictly in order, S1 to S29. One branch and one pull request per step, cut from an up-to-date `master` after the previous step has merged. `master` accepts squash merges only and requires review threads to be resolved and CodeQL to pass.
+- Work strictly in order, S1 to S29, and skip steps marked `status: dropped`. One branch and one pull request per step, cut from an up-to-date `master` after the previous step has merged. `master` accepts squash merges only and requires review threads to be resolved and CodeQL to pass.
 - Commit this file with the S1 pull request.
 - At the start of the run, ask the user once whether you may squash-merge your own green pull requests. Without a clear yes, stop at each green pull request and wait.
 - **S1, S14, S20, S24 and S29 publish.** Merging a `version` bump to `master` creates a tag, a GitHub release and a Homebrew tap commit. Ask the user before merging each of them, even with a general yes.
 - Do not bump `version` outside those steps: between S6 and S13 `master` holds both a service and an old tray, and must not be released.
+- The current run goes through S20 and then stops (decided on 2026-12-25).
 - After S24, stop at the checkpoint below.
 
 ## Step workflow
@@ -111,8 +112,8 @@ These are run by the user, or with the user, on the real machine after each rele
 
 - **Phase 1:** a commit made in any terminal shows in `workpot list` within 5 seconds without a sync. After `kill -9` on the service, it is back without help. Over a normal day it stays under 1% average CPU (`ps -o time,etime`) and 100 MB resident memory (`ps -o rss`).
 - **Phase 2:** for one working week, Workpot reports approvals and failures before the user opens GitLab. With the VPN off, it shows the last status and its age, not an error.
-- **Phase 3:** a real ticket that touches two repos is started, worked on and finished with these commands only.
-- **Phase 4:** a new Claude, Codex or Cursor session opened in a ticket folder names its ticket, MRs and sibling repos without being told.
+- **Phase 3:** for a real ticket that touches two repos, with worktrees created by git, `workpot ticket KEY` shows all MRs and worktrees, and `workpot finish KEY` removes the worktrees once the MRs are merged.
+- **Phase 4:** a new Claude, Codex or Cursor session opened in a worktree of a ticket names its ticket, MRs and sibling repos without being told.
 
 ## Prerequisite
 
@@ -155,6 +156,12 @@ The user decided:
 - Phases 1 to 4 are in scope. Recipes and the VS Code extension are not.
 - No issue tracker integration. A ticket is only a key found in branch names and MR titles.
 
+The user decided on 2026-12-25:
+
+- No sync deletes a clone by itself, whoever starts it. A host that cannot be reached is not a deleted repo. Only `workpot sync --prune-local` and `workpot sync remote --prune-local` delete the clones of repos that were deleted on their host, for that one run and with all safety checks. The setting `prune_removed` is gone.
+- Ticket folders are out of scope for now. S22 (`workpot start`) and S26 (its MCP tool) are dropped, and there is no `tickets.root`. S23 (`workpot finish`) stays: it covers worktrees that the user created with git and that match a ticket.
+- The current run goes through S20 and then stops.
+
 Chosen during planning; the user can still change them before the step starts:
 
 - Two-crate split (`workpot-core`, `workpot-service`) with newline-delimited JSON and threads (S4).
@@ -162,11 +169,9 @@ Chosen during planning; the user can still change them before the step starts:
 - Watching covers git metadata; edits that never touch git are caught by a 60 second poll of active projects (S10).
 - The rules that turn MR facts into one of five statuses (S17).
 - Hosts to poll are the distinct hosts of the configured `[[remotes]]` (S18).
-- The branch name for `workpot start` defaults to the ticket key (S22).
 
 ## Deferred to implementation
 
-- **Where ticket folders live** is still open and must be settled with the user before S22. The plan makes it a setting, `tickets.root`, with no default. The existing `migration.worktree_template` places worktrees per project, not per ticket, so it is not reused.
 - **GitLab query on real data.** The schema of the user's GitLab was checked on 2026-12-24 (schema only, no MR was read): one GraphQL query can return every field S15 needs. Running that query on the user's own MRs is still to be done in S15. If the server rejects it, for example for complexity, combine REST calls.
 - **Homebrew cask to formula.** Settled in S12: `brew upgrade` cannot do it, so `INSTALL.md` documents a manual switch. Reasons are in `docs/distribution-strategy.md`.
 - **Homebrew services on Linux.** Settled in S12: `keep_alive true` becomes `Restart=on-failure`, so a crash restarts the service and a clean stop does not.
@@ -586,6 +591,24 @@ risk: high
 
 - Signing, notarisation, arm64 Linux, and pushing to the tap by hand.
 
+### Extra step between S12 and S13: Delete clones only when asked
+
+status: done
+risk: high
+
+#### Deliverable
+
+`workpot sync --prune-local` and `workpot sync remote --prune-local` delete, for that run only, the local clones whose repo was deleted on its host. No other sync deletes a clone: not the timed one, not a plain `workpot sync`, not the tray. The setting `prune_removed` is removed; an old `config.toml` that has it keeps working and deletes nothing.
+
+- The option is a parameter of the API methods `sync.full` and `sync.remote`. It defaults to false and is never stored. A sync that may delete and one that may not never answer for each other.
+- A running service that does not know the option ignores it. The CLI notices and fails with a clear message.
+- The output lists every deleted path, and every kept path with the reason.
+
+#### Done when
+
+- Tests show that full, remote and timed syncs delete nothing without the option, and that a run with it deletes the clone of a deleted repo.
+- Tests show that nothing is deleted when the host is unreachable, times out, answers 401, 403 or 5xx, has no login, or gives an incomplete or empty listing.
+
 ### S13: Remove Tauri, Svelte and the JavaScript tooling
 
 risk: high
@@ -891,7 +914,10 @@ A ticket is a key found in the branch name, or else in the MR title. There is no
 
 ### S22: Add `workpot start`
 
+status: dropped
 risk: high
+
+Dropped on 2026-12-25: ticket folders are out of scope for now. The text below is kept for later.
 
 #### Deliverable
 
@@ -939,7 +965,7 @@ risk: high
 
 #### Deliverable
 
-`workpot finish KEY [--dry-run]` removes the worktrees of a ticket whose MRs are merged. It deletes files, so every check must pass; anything uncertain keeps the worktree and prints the reason. The command refreshes the MR state first; if the host cannot be reached, it removes nothing.
+`workpot finish KEY [--dry-run]` removes the worktrees of a ticket whose MRs are merged. The user created these worktrees with git; they belong to the ticket when S21 matches them to its key. The command deletes files, so every check must pass; anything uncertain keeps the worktree and prints the reason. The command refreshes the MR state first; if the host cannot be reached, it removes nothing.
 
 A worktree is removed only when all of these hold:
 
@@ -949,11 +975,12 @@ A worktree is removed only when all of these hold:
 - its `HEAD` is the MR's head commit or an ancestor of it, which shows that everything was pushed even when the remote branch is gone after the merge
 - it is not locked and has no submodules
 
-Reuse the checks in `services/remote_prune.rs` and `infra/git.rs` where they fit. Run `git worktree remove` without `--force`. Git deletes ignored files such as a local `.env` together with the worktree; name them in the `--dry-run` output. Keep the local branch. Remove the ticket folder only when it is empty. Exit with 0 when the run completed, even if worktrees were kept, and list both groups.
+Reuse the checks in `services/remote_prune.rs` and `infra/git.rs` where they fit. Run `git worktree remove` without `--force`. Git deletes ignored files such as a local `.env` together with the worktree; name them in the `--dry-run` output. Keep the local branch. Remove nothing but the worktrees themselves, not the folders around them. Exit with 0 when the run completed, even if worktrees were kept, and list both groups.
 
 #### Files
 
 - `crates/workpot-core/src/services/ticket_worktrees.rs`
+- `crates/workpot-core/src/services/mod.rs`
 - `crates/workpot-core/src/services/remote_prune.rs`
 - `crates/workpot-core/src/infra/git.rs`
 - `crates/workpot-core/src/lib.rs`
@@ -967,13 +994,13 @@ Reuse the checks in `services/remote_prune.rs` and `infra/git.rs` where they fit
 #### Done when
 
 - One test per condition shows that the worktree is kept with the right reason, and one shows a removal when all hold.
-- Tests cover: a commit made after the merge, a deleted remote branch, an unreachable host, two repos of which one is not merged, a ticket folder with another file in it, and `--dry-run` changing nothing.
+- Tests cover: a commit made after the merge, a deleted remote branch, an unreachable host, two repos of which one is not merged, and `--dry-run` changing nothing.
 
 ### S24: Release 0.3.0 with tickets
 
 #### Deliverable
 
-A release pull request for 0.3.0 with ticket grouping, `workpot start` and `workpot finish`.
+A release pull request for 0.3.0 with ticket grouping and `workpot finish`.
 
 #### Files
 
@@ -998,7 +1025,7 @@ A release pull request for 0.3.0 with ticket grouping, `workpot start` and `work
 
 `workpot mcp` runs an MCP server over stdio with the official Rust SDK (`rmcp`, version 3 on crates.io). It is a thin client of the service and starts it like any other command. Read tools:
 
-- `where_am_i`: the project, branch, ticket, MR and sibling worktrees of a folder; the working directory by default. It also works in the ticket folder itself, which is not a repo.
+- `where_am_i`: the project, branch, ticket, MR and sibling worktrees of a folder; the working directory by default.
 - `show_ticket`: the MRs and worktrees of a ticket
 - `list_my_mrs`: MRs with their status, optionally only those that need the user
 - `find_repo`: fuzzy search over the catalog, cloned or not
@@ -1021,14 +1048,20 @@ Tokio stays inside this command. `docs/mcp.md` shows how to register the server 
 #### Done when
 
 - Tests drive the real binary over stdio: initialise, list the tools and call each one.
-- Tests cover `where_am_i` in a worktree, in the ticket folder and outside any project, and show that `instructions` contain the ticket key but not the MR title.
+- Tests cover `where_am_i` in a worktree and outside any project, and show that `instructions` contain the ticket key but not the MR title.
+- A test checks the full list of tool names, so that adding a write tool needs a deliberate change.
 - `distribution_contract.rs` still passes.
 
 #### Out of scope
 
 - Tools that repeat what GitLab's or GitHub's own MCP servers offer.
+- Tools that create worktrees, push, finish a ticket, clone, delete clones or convert repos.
 
 ### S26: Let MCP start a ticket worktree
+
+status: dropped
+
+Dropped on 2026-12-25 together with S22, whose service method it needs. The text below is kept for later.
 
 #### Deliverable
 
@@ -1062,7 +1095,7 @@ Guarded settings:
 
 - command templates: `launch_cmd`, `fetch`, `push_cmd`, `pull_cmd`
 - automatic cloning: `clone_policy = "auto"` on a remote
-- anything that deletes: `prune_removed` on a remote, `migration.delete_original`
+- anything that deletes: `migration.delete_original`
 
 Guard the setting whichever way it is written, also when a whole `[[remotes]]` entry is added. New settings must be classified: a test fails when a key is neither guarded nor listed as safe.
 

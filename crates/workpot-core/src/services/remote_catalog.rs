@@ -208,18 +208,18 @@ pub(crate) fn local_path_for(
     .map_err(WorkpotError::Database)
 }
 
-/// Cloned remote records whose upstream repo is gone (candidates for prune / UI flag).
+/// Every clone whose upstream repo is gone, with its remote record (candidates for `--prune-local` /
+/// UI flag). The one at the planned path comes first.
 pub(crate) fn list_gone_cloned(conn: &Connection) -> Result<Vec<(RemoteRepoRecord, String)>> {
     let sql = format!(
-        "{REMOTE_ROW_SELECT}, (
-            SELECT l.path FROM locations l
-            JOIN project_remotes pr ON pr.project_id = l.project_id
-            WHERE l.excluded = 0 AND pr.url_normalized = r.url_normalized
-            ORDER BY (l.path = r.clone_path) DESC, l.registered_at LIMIT 1
-         ) AS local_path
+        "{REMOTE_ROW_SELECT}, l.path
          FROM remote_repos r
-         WHERE r.state = 'gone' AND {CLONED_EXISTS}
-         ORDER BY r.source_id, r.full_path"
+         JOIN locations l ON l.excluded = 0 AND l.project_id IN (
+            SELECT pr.project_id FROM project_remotes pr
+            WHERE pr.url_normalized = r.url_normalized
+         )
+         WHERE r.state = 'gone'
+         ORDER BY r.source_id, r.full_path, (l.path = r.clone_path) DESC, l.registered_at"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
@@ -269,7 +269,6 @@ pub struct RemoteSourceStatus {
     pub path: String,
     pub clone_root: PathBuf,
     pub clone_policy: ClonePolicy,
-    pub prune_removed: bool,
     pub repo_count: u32,
     pub cloned_count: u32,
     pub gone_count: u32,
@@ -310,7 +309,6 @@ fn source_status(conn: &Connection, source: &RemoteSource) -> Result<RemoteSourc
         path: source.trimmed_path().to_string(),
         clone_root: source.resolved_clone_root(),
         clone_policy: source.clone_policy,
-        prune_removed: source.prune_removed,
         repo_count: to_u32(repo_count),
         cloned_count: to_u32(cloned_count),
         gone_count: to_u32(gone_count),

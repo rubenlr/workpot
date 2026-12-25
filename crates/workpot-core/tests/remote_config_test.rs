@@ -1,6 +1,6 @@
 #![allow(clippy::disallowed_methods)]
 
-//! `[[remotes]]` config: serde defaults (notably the opt-in `prune_removed`) and validation.
+//! `[[remotes]]` config: serde defaults and validation.
 
 use std::path::PathBuf;
 use workpot_core::AppContext;
@@ -15,7 +15,6 @@ fn source(name: &str, path: &str, root: &str) -> RemoteSource {
         path: path.into(),
         clone_root: PathBuf::from(root),
         clone_policy: ClonePolicy::Manual,
-        prune_removed: false,
         include_archived: true,
         protocol: None,
     }
@@ -53,7 +52,6 @@ clone_root = "/tmp/workpot-acme"
     let config = ctx.config().expect("config");
     assert_eq!(config.remotes.len(), 1);
     let remote = &config.remotes[0];
-    assert!(!remote.prune_removed, "prune is opt-in");
     assert_eq!(remote.clone_policy, ClonePolicy::Manual);
     assert!(remote.include_archived);
     assert_eq!(remote.protocol, None);
@@ -77,14 +75,12 @@ host = "git.example.com"
 path = "acme/platform"
 clone_root = "/tmp/workpot-acme"
 clone_policy = "on_open"
-prune_removed = true
 include_archived = false
 protocol = "ssh"
 "#,
     )
     .expect("parse");
     let remote = &config.remotes[0];
-    assert!(remote.prune_removed);
     assert_eq!(remote.clone_policy, ClonePolicy::OnOpen);
     assert!(!remote.include_archived);
     assert_eq!(remote.effective_host(), "git.example.com");

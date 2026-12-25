@@ -8,8 +8,8 @@ use crate::protocol::{
     HideBranchParams, IncomingRequest, PROTOCOL_VERSION, PathParams, Paths, Problem,
     RemoteNameParams, RemoteSourceList, RemoveRootParams, RepoList, RepoParams, ResolvedRepo,
     RootList, SetAliasParams, SetNotesParams, SetPinnedParams, SetRemoteParams, Status,
-    SwitchedWorktree, SyncBranchParams, SyncStatus, TagList, TagParams, UnclonedRepoList,
-    error_code, method, problem_code,
+    SwitchedWorktree, SyncBranchParams, SyncParams, SyncStatus, TagList, TagParams,
+    UnclonedRepoList, error_code, method, problem_code,
 };
 use crate::server::Shared;
 use crate::turns::{Scope, SyncRequest};
@@ -79,9 +79,9 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) 
         method::BRANCHES_SET_HIDDEN => set_branch_hidden(shared, &request.params()?),
         method::BRANCHES_SWITCH => switch_branch(shared, &request.params()?, wanted),
 
-        method::SYNC_FULL => sync(shared, Scope::Full),
-        method::SYNC_LOCAL => sync(shared, Scope::Local),
-        method::SYNC_REMOTE => sync(shared, Scope::Remote),
+        method::SYNC_FULL => sync(shared, Scope::Full, request.params()?, wanted),
+        method::SYNC_LOCAL => sync(shared, Scope::Local, SyncParams::default(), wanted),
+        method::SYNC_REMOTE => sync(shared, Scope::Remote, request.params()?, wanted),
 
         method::REMOTES_LIST => list_remotes(shared),
         method::REMOTES_ADD => done(shared.state().remotes_add(request.params()?)),
@@ -344,18 +344,30 @@ fn repo_turn(shared: &Shared, repo: &Path, wanted: Wanted<'_>) -> Result<RepoTur
     })
 }
 
-fn sync(shared: &Shared, scope: Scope) -> Outcome {
+fn sync(shared: &Shared, scope: Scope, params: SyncParams, wanted: Wanted<'_>) -> Outcome {
+    let SyncParams { prune_local } = params;
     // First, or this could join a sync that does not know an edit of a moment ago.
     if let Err(e) = shared.state().reload_config() {
         log::warn!("syncing with the configuration from before: {e}");
     }
     let config = shared.state().config_snapshot().or_fail()?;
-    shared.turns.sync(SyncRequest { scope, config }, || {
+    let request = SyncRequest {
+        scope,
+        prune_local,
+        config,
+    };
+    // Nobody expects folders to be deleted after the command was ended.
+    let may_start = || !prune_local || wanted();
+    shared.turns.sync(request, &may_start, || {
         let state = shared.state();
-        match scope {
-            Scope::Full => reply(&state.run_sync_full(true).or_fail()?),
-            Scope::Local => reply(&state.run_local_catalog_sync().or_fail()?),
-            Scope::Remote => reply(&state.run_remote_catalog_sync(true).or_fail()?),
+        match (scope, prune_local) {
+            (Scope::Full, false) => reply(&state.run_sync_full(true).or_fail()?),
+            (Scope::Full, true) => reply(&state.run_sync_full_and_prune(wanted).or_fail()?),
+            (Scope::Local, _) => reply(&state.run_local_catalog_sync().or_fail()?),
+            (Scope::Remote, false) => reply(&state.run_remote_catalog_sync(true).or_fail()?),
+            (Scope::Remote, true) => {
+                reply(&state.run_remote_catalog_sync_and_prune(wanted).or_fail()?)
+            }
         }
     })
 }

@@ -17,7 +17,7 @@ pub use messages::{
     HideBranchParams, Nullable, PathParams, Paths, Problem, RemoteNameParams, RemoteSourceList,
     RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, RunningSync, SetAliasParams,
     SetNotesParams, SetPinnedParams, SetRemoteParams, Status, Subscribed, SwitchedWorktree,
-    SyncBranchParams, SyncStatus, TagList, TagParams, UnclonedRepoList,
+    SyncBranchParams, SyncParams, SyncStatus, TagList, TagParams, UnclonedRepoList,
 };
 pub use names::{error_code, event, method, problem_code};
 

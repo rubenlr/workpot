@@ -105,7 +105,7 @@ fn hand_cloned_repo_is_recognised_as_cloned_after_registering() {
 #[test]
 fn auto_policy_clones_everything_on_sync_once() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     let first = e.ctx.run_sync_full(true).expect("sync");
     assert_eq!(first.remote.cloned, 2, "{:?}", first.remote);
     assert!(e.clone_root.join("api/.git").is_dir());
@@ -120,7 +120,7 @@ fn auto_policy_clones_everything_on_sync_once() {
 #[test]
 fn auto_policy_does_not_reclone_a_repo_the_user_removed() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     e.ctx.run_sync_full(true).expect("sync");
     let api_path = e.clone_root.join("api").canonicalize().expect("canon");
     e.ctx.remove_repo(&api_path).expect("remove adds exclude");
@@ -148,7 +148,7 @@ fn open_policy_manual_refuses_and_on_open_clones() {
     assert!(err.contains("not cloned"), "{err}");
     assert!(!e.clone_root.join("api").exists());
 
-    set_policy(&e, ClonePolicy::OnOpen, false);
+    set_policy(&e, ClonePolicy::OnOpen);
     let cloned = ensure_cloned_for_open(&e.ctx, &planned)
         .expect("on_open clones")
         .expect("path");
@@ -174,7 +174,7 @@ fn clone_button_path_works_under_manual_policy() {
 #[test]
 fn auto_policy_open_path_clones_remote_only_repo() {
     let e = env(&["api"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     let planned = e.clone_root.join("api").display().to_string();
     let cloned = ensure_cloned_for_open(&e.ctx, &planned)
         .expect("auto clones on open")
@@ -196,7 +196,7 @@ fn open_fails_when_the_source_is_no_longer_configured() {
 #[test]
 fn launch_clones_a_remote_only_repo_then_records_the_open() {
     let e = env(&["api"]);
-    set_policy(&e, ClonePolicy::OnOpen, false);
+    set_policy(&e, ClonePolicy::OnOpen);
     e.ctx.config_mut().expect("config").launch_cmd = "/usr/bin/true {path}".into();
     let planned = e.clone_root.join("api");
 
@@ -334,7 +334,7 @@ fn sync_cloned_names(e: &Env) -> Vec<String> {
 fn manual_and_on_open_policies_never_clone_during_sync() {
     for policy in [ClonePolicy::Manual, ClonePolicy::OnOpen] {
         let e = env(&["api", "web"]);
-        set_policy(&e, policy, false);
+        set_policy(&e, policy);
         let summary = e.ctx.run_sync_full(true).expect("sync");
         assert_eq!(summary.remote.cloned, 0, "{policy:?}: {:?}", summary.remote);
         assert_eq!(summary.remote.errors, 0, "{policy:?}: {:?}", summary.remote);
@@ -350,7 +350,7 @@ fn auto_policy_respects_include_archived() {
         listing[0].archived = true;
         listing
     });
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     e.ctx
         .remotes_set(
             "acme",
@@ -385,7 +385,7 @@ fn auto_policy_respects_include_archived() {
 #[test]
 fn auto_policy_skips_an_occupied_target_and_still_clones_into_an_empty_one() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     let occupied = e.clone_root.join("web");
     std::fs::create_dir_all(&occupied).expect("occupied");
     std::fs::write(occupied.join("keep.txt"), "mine").expect("file");
@@ -402,7 +402,7 @@ fn auto_policy_skips_an_occupied_target_and_still_clones_into_an_empty_one() {
 #[test]
 fn auto_policy_reports_a_failing_repo_and_clones_the_rest() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     std::fs::remove_dir_all(&e.bares[0]).expect("break api remote");
 
     let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
@@ -417,7 +417,7 @@ fn auto_policy_reports_a_failing_repo_and_clones_the_rest() {
 #[test]
 fn auto_policy_honours_a_user_exclude_glob() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     let root = e.dir.path().canonicalize().expect("canon").join("clones");
     e.ctx
         .config_mut()
@@ -433,7 +433,7 @@ fn auto_policy_honours_a_user_exclude_glob() {
 #[test]
 fn auto_policy_clones_nothing_past_an_invalid_exclude_glob() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     e.ctx
         .config_mut()
         .expect("config")
@@ -527,7 +527,7 @@ fn cloned_repo_that_disappears_and_returns_upstream_is_present_again() {
 #[test]
 fn auto_clone_counts_are_recorded_on_the_run_row() {
     let e = env(&["api", "web"]);
-    set_policy(&e, ClonePolicy::Auto, false);
+    set_policy(&e, ClonePolicy::Auto);
     let summary = e.ctx.run_remote_catalog_sync(true).expect("sync");
     assert_eq!(summary.cloned, 2);
     assert_eq!(last_run_counts(&e.ctx), (2, 0));

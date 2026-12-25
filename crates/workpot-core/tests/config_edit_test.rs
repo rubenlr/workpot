@@ -135,6 +135,7 @@ provider = "gitlab"
 path = "acme/platform" # the group
 clone_root = "~/one"
 later = true
+prune_removed = true # from before
 
 [[remotes]]
 name = "two"
@@ -148,7 +149,7 @@ key = "value"
     let scene = Scene::new(CONFIG);
     scene.state.excludes_remove("**/a/**").expect("exclude");
     let patch = RemotePatch {
-        prune_removed: Some(true),
+        include_archived: Some(false),
         ..RemotePatch::default()
     };
     scene.state.remotes_set("one", patch).expect("remote");
@@ -166,7 +167,7 @@ key = "value"
         "[limits] # small\nmax_repos = 10\n",
         "# first\nname = \"one\"\n",
         "path = \"acme/platform\" # the group\n",
-        "later = true\nprune_removed = true\n",
+        "later = true\nprune_removed = true # from before\ninclude_archived = false\n",
         "\nname = \"two\"\nprovider = \"github\"\npath = \"acme\"\nclone_root = \"~/two\"\n",
         "[strange]\nkey = \"value\"\n",
     ] {
@@ -489,7 +490,7 @@ fn running_sync_goes_on_with_the_configuration_it_has() {
 #[test]
 fn running_sync_clones_nothing_more_for_an_edited_source() {
     let env = clone_env(&["api", "web"]);
-    set_policy(&env, ClonePolicy::Auto, false);
+    set_policy(&env, ClonePolicy::Auto);
     env.ctx
         .config_mut()
         .expect("config")

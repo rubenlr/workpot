@@ -5,14 +5,13 @@
 
 mod common;
 
-use common::{clone_env, git_in, listing_for, make_bare, set_policy};
+use common::{clone_env, git_in, listing_for, make_bare};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use workpot_core::domain::RepoChange::{Added, Branches, Record, Removed, Worktrees};
-use workpot_core::domain::config::ClonePolicy;
 use workpot_core::domain::{Change, RepoChange};
 use workpot_core::services::repo_convert::ConvertTarget;
 use workpot_core::{AppState, Result, WorkpotError};
@@ -349,13 +348,12 @@ fn clones_and_pruned_upstreams_are_told() {
     let changes = repo_changes(&told);
     assert_eq!(changes, only("api", &[Added]));
 
-    set_policy(&env, ClonePolicy::Manual, true);
     api.missing
         .lock()
         .expect("missing")
         .insert("acme/platform/api".into());
     api.set_listing(Ok(listing_for(&["web"], &env.bares[1..])));
-    env.ctx.run_remote_catalog_sync(true).expect("sync");
+    common::sync_and_prune(&env.ctx);
     assert_eq!(repo_changes(&told), only("api", &[Removed]));
 }
 

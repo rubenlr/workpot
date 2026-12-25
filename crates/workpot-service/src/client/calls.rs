@@ -5,7 +5,7 @@ use crate::protocol::{
     BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, HideBranchParams,
     PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams,
     RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams, SetPinnedParams,
-    SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams, TagList, TagParams,
+    SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams, SyncParams, TagList, TagParams,
     UnclonedRepoList, method,
 };
 use std::path::{Path, PathBuf};
@@ -188,7 +188,14 @@ impl Client {
     }
 
     pub fn sync_full(&mut self) -> Result<FullSyncSummary> {
-        self.request(method::SYNC_FULL, &Empty {})
+        self.request(method::SYNC_FULL, &SyncParams::default())
+    }
+
+    /// Also deletes the local clones whose repo is gone from its host. Without
+    /// [`RemoteSyncSummary::prune_local`] in the result, the service is older than this option and
+    /// has ignored it.
+    pub fn sync_full_and_prune(&mut self) -> Result<FullSyncSummary> {
+        self.request(method::SYNC_FULL, &SyncParams { prune_local: true })
     }
 
     pub fn sync_local(&mut self) -> Result<LocalCatalogSyncSummary> {
@@ -196,7 +203,12 @@ impl Client {
     }
 
     pub fn sync_remote(&mut self) -> Result<RemoteSyncSummary> {
-        self.request(method::SYNC_REMOTE, &Empty {})
+        self.request(method::SYNC_REMOTE, &SyncParams::default())
+    }
+
+    /// See [`Self::sync_full_and_prune`].
+    pub fn sync_remote_and_prune(&mut self) -> Result<RemoteSyncSummary> {
+        self.request(method::SYNC_REMOTE, &SyncParams { prune_local: true })
     }
 
     pub fn list_remotes(&mut self) -> Result<Vec<RemoteSourceStatus>> {

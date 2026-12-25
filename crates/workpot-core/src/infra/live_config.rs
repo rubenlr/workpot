@@ -4,6 +4,7 @@ use crate::domain::config::ClonePolicy;
 use crate::domain::{Change, Config};
 use crate::error::{Result, WorkpotError};
 use crate::infra::config_file::{self, Content};
+use std::collections::HashSet;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -38,6 +39,8 @@ struct Source {
     edits: u64,
     /// For syncs that have begun before an edit was taken up. See [`LiveConfig::for_sync`].
     before_edit: Option<Config>,
+    /// Names of the remote sources that an edit has changed since the running sync began.
+    edited_remotes: HashSet<String>,
 }
 
 impl LiveConfig {
@@ -57,6 +60,7 @@ impl LiveConfig {
                 problem: None,
                 edits: 0,
                 before_edit: None,
+                edited_remotes: HashSet::new(),
             }),
         })
     }
@@ -92,7 +96,14 @@ impl LiveConfig {
     pub(crate) fn start_sync(&self) -> u64 {
         let mut source = self.source();
         source.before_edit = None;
+        source.edited_remotes.clear();
         source.edits
+    }
+
+    /// Whether somebody has edited this remote source in the file since [`Self::start_sync`]. The
+    /// user may have done that to stop the sync, which must delete nothing more for it.
+    pub(crate) fn is_remote_edited(&self, name: &str) -> bool {
+        self.source().edited_remotes.contains(name)
     }
 
     /// The configuration that a running sync follows: the one it has started with, and what was
@@ -212,7 +223,7 @@ impl Source {
                 let was_broken = self.problem.take().is_some();
                 if edited != *current {
                     let running = self.before_edit.get_or_insert_with(|| current.clone());
-                    hold_back(running, &edited);
+                    self.edited_remotes.extend(hold_back(running, &edited));
                     *current = edited;
                     self.edits += 1;
                     log::info!("config.toml has changed; its new values are in use");
@@ -233,15 +244,17 @@ impl Source {
     }
 }
 
-/// A sync that runs clones and deletes nothing more for a source that somebody has edited. The user
-/// may have done that to stop it.
-fn hold_back(running: &mut Config, edited: &Config) {
+/// A sync that runs clones nothing more for a source that somebody has edited. The user may have
+/// done that to stop it. Returns the names of these sources.
+fn hold_back(running: &mut Config, edited: &Config) -> Vec<String> {
+    let mut names = Vec::new();
     for source in &mut running.remotes {
         if edited.remote(&source.name) != Some(source) {
             source.clone_policy = ClonePolicy::Manual;
-            source.prune_removed = false;
+            names.push(source.name.clone());
         }
     }
+    names
 }
 
 fn lock_poison<T>(_: PoisonError<T>) -> WorkpotError {

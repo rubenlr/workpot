@@ -223,6 +223,16 @@ pub struct RemoveRootParams {
     pub skip_prune: bool,
 }
 
+/// For `sync.full` and `sync.remote`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncParams {
+    /// Delete the local clones whose repo is gone from its host, in this run only. A service that
+    /// knows this parameter answers with
+    /// [`RemoteSyncSummary::prune_local`](workpot_core::services::remote_catalog_sync::RemoteSyncSummary::prune_local).
+    pub prune_local: bool,
+}
+
 /// No parameters, or nothing to report beyond success.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Empty {}

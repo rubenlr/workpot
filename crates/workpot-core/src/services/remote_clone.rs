@@ -635,7 +635,6 @@ mod tests {
             path: "acme".into(),
             clone_root: dir.path().join("clones"),
             clone_policy: ClonePolicy::Auto,
-            prune_removed: false,
             include_archived: true,
             protocol: None,
         });

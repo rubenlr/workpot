@@ -344,9 +344,6 @@ pub struct RemoteSource {
     pub clone_root: PathBuf,
     #[serde(default = "default_clone_policy")]
     pub clone_policy: ClonePolicy,
-    /// Safe-only deletion of local clones whose upstream repo no longer exists.
-    #[serde(default)]
-    pub prune_removed: bool,
     #[serde(default = "default_include_archived")]
     pub include_archived: bool,
     /// Override of the CLI's configured `git_protocol` for this host.

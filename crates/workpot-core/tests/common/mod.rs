@@ -162,7 +162,7 @@ pub fn remote_info(full_path: &str, url: &str) -> RemoteRepoInfo {
             .next()
             .unwrap_or(full_path)
             .to_string(),
-        web_url: None,
+        web_url: Some(format!("https://git.example.com/{full_path}")),
         ssh_url: Some(url.to_string()),
         https_url: Some(url.to_string()),
         default_branch: Some("main".into()),
@@ -181,7 +181,6 @@ pub fn gitlab_source(name: &str, path: &str, clone_root: &Path) -> RemoteSource 
         path: path.to_string(),
         clone_root: clone_root.to_path_buf(),
         clone_policy: ClonePolicy::Manual,
-        prune_removed: false,
         include_archived: true,
         protocol: None,
     }
@@ -193,6 +192,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use workpot_core::AppContext;
 use workpot_core::domain::config::ClonePolicy;
+use workpot_core::services::remote_catalog_sync::RemoteSyncSummary;
 use workpot_core::services::remotes::RemotePatch;
 
 /// An [`AppContext`] wired to a [`FakeRemoteApi`] whose listing points at real local bare repos,
@@ -272,17 +272,23 @@ pub fn clone_env(names: &[&str]) -> CloneEnv {
 }
 
 #[allow(dead_code)]
-pub fn set_policy(e: &CloneEnv, policy: ClonePolicy, prune: bool) {
+pub fn set_policy(e: &CloneEnv, policy: ClonePolicy) {
     e.ctx
         .remotes_set(
             "acme",
             RemotePatch {
                 clone_policy: Some(policy),
-                prune_removed: Some(prune),
                 ..RemotePatch::default()
             },
         )
         .expect("set policy");
+}
+
+/// `workpot sync remote --prune-local`.
+#[allow(dead_code)]
+pub fn sync_and_prune(ctx: &AppContext) -> RemoteSyncSummary {
+    ctx.run_remote_catalog_sync_and_prune(&|| true)
+        .expect("sync")
 }
 
 /// Run `git <args>` in `dir` with a fixed identity; panics on failure.

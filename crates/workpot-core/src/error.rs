@@ -1,3 +1,4 @@
+use crate::services::remote_prune::PruneReport;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -75,6 +76,13 @@ pub enum WorkpotError {
     /// A pull or push ran and failed. Holds what it printed, which can be many lines.
     #[error("git failed: {0}")]
     GitFailed(String),
+
+    /// A sync has deleted or kept clones as asked, and failed after that.
+    #[error("{cause}\nbefore that, the sync has pruned local clones:\n{report}")]
+    FailedAfterPruning {
+        cause: Box<WorkpotError>,
+        report: PruneReport,
+    },
 
     /// Work that nobody has asked for made way for something else.
     #[error("stopped, because something else had to run")]
