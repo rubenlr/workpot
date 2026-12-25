@@ -106,7 +106,7 @@ Do **not** push `v*` tags manually for routine releases.
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | [release-publish.yml](../.github/workflows/release-publish.yml) | Push to `master` → tag + GitHub Release + chain `release.yml` when `version` increases |
 | [release.yml](../.github/workflows/release.yml)                 | Smoke build (`dry_run`), macOS build, `gh release upload`, Homebrew tap update         |
-| [ci.yml](../.github/workflows/ci.yml)                           | PR tests, coverage, SonarCloud, release-check                                          |
+| [ci.yml](../.github/workflows/ci.yml)                           | PR tests, coverage, SonarCloud, release-check. Push to `master` → SonarCloud scan      |
 
 ## Squash commit = PR title + description
 
