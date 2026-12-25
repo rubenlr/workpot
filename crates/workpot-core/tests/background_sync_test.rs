@@ -16,7 +16,7 @@ use workpot_core::services::catalog_status::{FailedClone, SyncResult};
 use workpot_core::services::remotes::RemotePatch;
 
 fn sync(env: &CloneEnv) -> workpot_core::services::sync::FullSyncSummary {
-    env.ctx.run_background_sync(&|| true).expect("sync")
+    env.ctx.run_background_sync(0, &|| true).expect("sync")
 }
 
 fn failed_clones(env: &CloneEnv) -> Vec<FailedClone> {
@@ -59,7 +59,7 @@ fn sync_that_is_not_wanted_any_more_stops_and_leaves_no_failure() {
     for may_go_on in 0.. {
         let asked = AtomicU32::new(0);
         let wanted = || asked.fetch_add(1, Ordering::SeqCst) < may_go_on;
-        let outcome = env.ctx.run_background_sync(&wanted);
+        let outcome = env.ctx.run_background_sync(0, &wanted);
 
         let status = env.ctx.catalog_status().expect("status");
         assert_eq!(status.failed_clones, [], "after {may_go_on}");
@@ -100,7 +100,7 @@ fn next_sync_finishes_what_a_stopped_one_has_left() {
         forget.expect("forget the first listing");
         let asked = AtomicU32::new(0);
         let wanted = || asked.fetch_add(1, Ordering::SeqCst) < may_go_on;
-        let outcome = env.ctx.run_background_sync(&wanted);
+        let outcome = env.ctx.run_background_sync(0, &wanted);
         env.ctx
             .config_mut()
             .expect("config")

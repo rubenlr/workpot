@@ -133,6 +133,7 @@ fn sync_tells_a_changed_branch_and_is_silent_about_the_same_state() {
         names(&events),
         [
             event::SYNC_STARTED,
+            event::CONFIG_CHANGED,
             event::REPO_ADDED,
             event::REPO_CHANGED,
             event::WORKTREE_CHANGED,
@@ -515,16 +516,17 @@ fn clones_and_their_removal_after_the_upstream_can_be_followed() {
     api.set_listing(Ok(listing_for(&["web"], &[web])));
     client.sync_remote().expect("sync");
 
-    let events: Vec<Event> = (0..3).map(|_| next(&mut stream)).collect();
+    let events: Vec<Event> = (0..4).map(|_| next(&mut stream)).collect();
     assert_eq!(
         names(&events),
         [
+            event::CONFIG_CHANGED,
             event::SYNC_STARTED,
             event::REPO_REMOVED,
             event::SYNC_FINISHED
         ]
     );
-    assert_eq!(events[1].path, added.path);
+    assert_eq!(events[2].path, added.path);
 }
 
 #[test]

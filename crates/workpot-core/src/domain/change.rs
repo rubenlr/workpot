@@ -14,6 +14,11 @@ pub enum Change {
         path: PathBuf,
         change: RepoChange,
     },
+    /// The configuration has other values, or its file can be used again.
+    Config,
+    /// The file of the configuration cannot be used, for another reason than before. The values
+    /// from before stay in use.
+    ConfigInvalid,
 }
 
 /// `Added` and `Removed` stand for everything about the repo, so nothing else comes with them.

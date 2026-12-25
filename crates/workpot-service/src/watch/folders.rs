@@ -52,7 +52,7 @@ pub(crate) struct Folder {
 }
 
 impl Folder {
-    fn find(path: PathBuf, is_recursive: bool) -> Option<Self> {
+    pub(crate) fn find(path: PathBuf, is_recursive: bool) -> Option<Self> {
         let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_dir)?;
         Some(Self {
             path,
@@ -60,6 +60,11 @@ impl Folder {
             device: metadata.dev(),
             inode: metadata.ino(),
         })
+    }
+
+    /// Whatever the paths are.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        (self.device, self.inode) == (other.device, other.inode)
     }
 
     pub(crate) fn watch(&self) -> PathOp {

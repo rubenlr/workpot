@@ -106,6 +106,11 @@ impl FakeSystem {
     }
 }
 
+/// Edits of the configuration are found when the service wakes up, see [`Env::pass`].
+fn nothing_to_watch_with() -> StartWatcher {
+    Box::new(|_| Err(notify::Error::generic("no watcher for this")))
+}
+
 /// A host that never answers. Whoever asks waits until the answer is not wanted any more.
 #[derive(Default)]
 struct SilentHost {
@@ -162,7 +167,11 @@ impl Env {
         let clock = Arc::new(TestClock(Mutex::new(1000 * MINUTE)));
         let system = Arc::new(FakeSystem::default());
         Self {
-            background: Background::new(Box::new(Arc::clone(&clock)), system.starter()),
+            background: Background::new(
+                Box::new(Arc::clone(&clock)),
+                system.starter(),
+                nothing_to_watch_with(),
+            ),
             shutdown: Arc::new(Shutdown::new().expect("shutdown")),
             directory,
             clock,
@@ -170,6 +179,15 @@ impl Env {
             host: Arc::default(),
             server: None,
         }
+    }
+
+    fn edit(&self, service_config: &str) {
+        let config = format!("watch_roots = []\n[service]\n{service_config}\n");
+        fs::write(self.path("config.toml"), config).expect("config");
+    }
+
+    fn uses_active_days(&self, active_days: u32) -> bool {
+        self.client().config().expect("config").service.active_days == active_days
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -552,6 +570,55 @@ fn sync_of_the_user_counts_and_zero_means_never() {
     assert_eq!(env.syncs(), 0);
 }
 
+/// There is no watcher for the configuration here, so only the regular look can find it.
+#[test]
+fn edit_is_found_without_a_watcher_and_its_values_apply() {
+    let mut env = Env::new(NO_SYNC);
+    let repo = env.repo("api");
+    env.start();
+    let mut client = env.client();
+    client.add_repo(&repo).expect("add");
+    client.mark_opened(&repo).expect("open");
+    wait_for("the watch", || {
+        env.pass(Duration::from_secs(1));
+        env.system.watches(&repo.join(".git"))
+    });
+
+    // Only pinned projects are active then.
+    env.edit("active_days = 0\nfull_sync_minutes = 30");
+    env.background.wake();
+    wait_for("the edit", || env.uses_active_days(0));
+    wait_for("the end of the watch", || {
+        env.pass(Duration::from_secs(1));
+        !env.system.watches(&repo.join(".git"))
+    });
+
+    env.settle();
+    env.pass(30 * MINUTE);
+    wait_for("the sync", || env.syncs() == 1);
+}
+
+/// It removes what is under a watch root that is gone.
+#[test]
+fn sync_after_an_edit_comes_a_whole_interval_later() {
+    let mut env = Env::new("full_sync_minutes = 30");
+    env.start();
+    env.settle();
+    env.pass(29 * MINUTE);
+    env.settle();
+
+    env.edit("active_days = 0\nfull_sync_minutes = 20");
+    env.background.wake();
+    wait_for("the edit", || env.uses_active_days(0));
+    env.settle();
+    env.pass(19 * MINUTE);
+    env.settle();
+    assert_eq!(env.syncs(), 0, "too early");
+
+    env.pass(MINUTE);
+    wait_for("the sync", || env.syncs() == 1);
+}
+
 #[test]
 fn failed_sync_waits_as_long_as_any_other() {
     let mut env = Env::new("full_sync_minutes = 30");
@@ -573,7 +640,11 @@ fn failed_sync_waits_as_long_as_any_other() {
     let config = shared_config.replace("ROOT", root.to_str().expect("utf8"));
     fs::write(env.path("config.toml"), config).expect("config");
     let system = Arc::clone(&env.system);
-    env.background = Background::new(Box::new(Arc::clone(&env.clock)), system.starter());
+    env.background = Background::new(
+        Box::new(Arc::clone(&env.clock)),
+        system.starter(),
+        nothing_to_watch_with(),
+    );
     env.shutdown = Arc::new(Shutdown::new().expect("shutdown"));
     env.start();
     env.settle();

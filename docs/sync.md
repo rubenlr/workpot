@@ -40,6 +40,8 @@ When the system lets the service watch no more folders, it looks at the remainin
 - A sync that failed is not repeated before the next 30 minutes are over. `workpot status` shows what went wrong, including clones that failed.
 - After the machine wakes up, a sync that is overdue runs once.
 
+- After you have edited `config.toml`, the next one comes a whole interval later, so that you can take back a mistake such as a missing watch root. One that is running goes on with the settings from before. See [SETTINGS.md](../SETTINGS.md#editing-the-file).
+
 Set `full_sync_minutes = 0` to turn it off.
 
 **Nobody is there to answer.** Git, `gh` and `glab` cannot ask for anything in the service; they fail instead. SSH runs with `BatchMode=yes`, unless you have set an SSH command of your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which is used as it is. A program that they use can still ask you, though: an SSH agent that wants every use of a key confirmed, a security key that waits for a touch, or a keychain. If that comes up every 30 minutes, set `full_sync_minutes = 0`, or `fetch = ""`. A fetch ends after 10 minutes, a listing after 5, and a clone after an hour.
@@ -84,7 +86,7 @@ After the walk, Workpot merges candidates into `locations`:
 - Rows are removed when one of these holds:
   - The path has vanished from disk, unless a sync [in the background](#in-the-background) finds that for a manual repo, or it is under a watch root that cannot be read in this run (for example on a volume that is not mounted).
   - The repo was found by a scan, is under a watch root that was scanned, and was not seen this run (deleted, excluded, or no longer a git repo).
-  - The repo was found by a scan and no configured watch root accounts for it any more, for example after editing the roots. A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
+  - The repo was found by a scan and no configured watch root accounts for it any more, for example after you have removed the root [in `config.toml`](../SETTINGS.md#editing-the-file). A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
 - Manual repos **outside** all watch roots are kept if they still exist and are valid git; otherwise they are cleaned up.
 
 Then each location is attached to a **project** (remote-rooted identity). See [Projects](#projects-and-schema) below.

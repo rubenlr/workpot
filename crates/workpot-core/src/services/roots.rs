@@ -49,18 +49,17 @@ pub fn list_roots(state: &AppState) -> Vec<PathBuf> {
 
 /// Also removes a root whose folder is gone.
 pub fn remove_root(state: &AppState, path: &Path, skip_prune: bool) -> Result<()> {
-    let is_configured = list_roots(state).iter().any(|root| root == path);
-    let canonical = match canonicalize_watch_root(path) {
-        Err(_) if is_configured => path.to_path_buf(),
-        result => result?,
-    };
-    let (position, removed) = state.update_config(|config| {
-        let position = config
-            .watch_roots
+    let (position, removed, canonical) = state.update_config(|config| {
+        let roots = &mut config.watch_roots;
+        let canonical = match canonicalize_watch_root(path) {
+            Err(_) if roots.iter().any(|root| root == path) => path.to_path_buf(),
+            result => result?,
+        };
+        let position = roots
             .iter()
             .position(|r| roots_equal(r, &canonical))
             .ok_or_else(|| WorkpotError::WatchRootNotFound(canonical.display().to_string()))?;
-        Ok((position, config.watch_roots.remove(position)))
+        Ok((position, roots.remove(position), canonical))
     })?;
 
     if skip_prune {
@@ -69,18 +68,11 @@ pub fn remove_root(state: &AppState, path: &Path, skip_prune: bool) -> Result<()
     if let Err(e) = prune_scan_repos_under_root(state, &canonical) {
         state.update_config(|config| {
             let position = position.min(config.watch_roots.len());
-            config.watch_roots.insert(position, removed);
+            config.watch_roots.insert(position, removed.clone());
             Ok(())
         })?;
         return Err(e);
     }
-    Ok(())
-}
-
-/// Reload config from disk (D-19).
-pub fn reload_config(state: &AppState) -> Result<()> {
-    let config = crate::load_config(state.config_path())?;
-    *state.config_mut()? = config;
     Ok(())
 }
 

@@ -1,6 +1,8 @@
 //! Starts what the service does without being asked, and stops it: looking at the active projects,
-//! see [`watch`], and a full sync now and then.
+//! see [`watch`], a full sync now and then, and taking up edits of the configuration, see
+//! [`config_watch`].
 
+use crate::config_watch::{self, ConfigMail};
 use crate::methods;
 use crate::protocol::{Problem, error_code, problem_code};
 use crate::server::{Shared, unix_now};
@@ -16,7 +18,7 @@ use workpot_core::domain::{Change, RepoChange};
 
 /// Timers of a thread stand still while the machine sleeps. Whoever waits looks at the clock this
 /// often, so that overdue work starts soon after it wakes up.
-const LONGEST_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
 /// A sync that is due for longer than [`LATE`] waits this long: the service has just started or
 /// the machine has just woken up, and may have no network yet.
@@ -82,7 +84,10 @@ impl<T: Default> Mailbox<T> {
 pub(crate) struct Background {
     pub(crate) clock: Box<dyn Clock>,
     pub(crate) start_watcher: StartWatcher,
+    /// Not the same: the other one can be at its limit, or in pieces.
+    pub(crate) start_config_watcher: StartWatcher,
     pub(crate) mail: Mailbox<Mail>,
+    pub(crate) config_mail: Mailbox<ConfigMail>,
     /// Set while the thread that watches reads a repo. It needs nothing of the service then.
     pub(crate) is_reading: AtomicBool,
     pub(crate) unwatched: Mutex<Option<Unwatched>>,
@@ -97,18 +102,29 @@ pub(crate) struct Background {
 pub(crate) struct Threads {
     watching: Option<JoinHandle<()>>,
     syncing: Option<JoinHandle<()>>,
+    configuring: Option<JoinHandle<()>>,
 }
 
 impl Background {
     pub(crate) fn of_this_system() -> Arc<Self> {
-        Self::new(Box::new(SystemClock), watch::start_watcher())
+        Self::new(
+            Box::new(SystemClock),
+            watch::start_watcher(),
+            watch::start_watcher(),
+        )
     }
 
-    pub(crate) fn new(clock: Box<dyn Clock>, start_watcher: StartWatcher) -> Arc<Self> {
+    pub(crate) fn new(
+        clock: Box<dyn Clock>,
+        start_watcher: StartWatcher,
+        start_config_watcher: StartWatcher,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             clock,
             start_watcher,
+            start_config_watcher,
             mail: Mailbox::default(),
+            config_mail: Mailbox::default(),
             is_reading: AtomicBool::new(false),
             unwatched: Mutex::default(),
             alarm: Mailbox::default(),
@@ -126,6 +142,7 @@ impl Background {
         Threads {
             watching: spawn("workpot-watch", shared, watch::run),
             syncing: spawn("workpot-sync", shared, sync_now_and_then),
+            configuring: spawn("workpot-config", shared, config_watch::run),
         }
     }
 
@@ -139,8 +156,9 @@ impl Background {
         self.wake();
     }
 
-    /// Make both threads look at the clock.
+    /// Make the threads look at the clock, and at the configuration.
     pub(crate) fn wake(&self) {
+        self.config_mail.post(|_| {});
         self.mail.post(|_| {});
         self.alarm.post(|()| {});
     }
@@ -164,21 +182,28 @@ impl Background {
             thread.join().is_ok()
         };
         let is_reading = || self.is_reading.load(Ordering::SeqCst);
-        ends(threads.watching, &is_reading) && ends(threads.syncing, &|| false)
+        ends(threads.watching, &is_reading)
+            && ends(threads.syncing, &|| false)
+            && ends(threads.configuring, &|| false)
     }
 
-    /// Called for every change of the catalog, on the thread that made it.
+    /// Called for every change of the catalog and the configuration, on the thread that made it.
     pub(crate) fn note_change(&self, change: &Change) {
-        // Branches and worktrees make no project active.
-        let is_detail = matches!(
-            change,
+        match change {
+            // These make no project active.
             Change::Repo {
                 change: RepoChange::Branches | RepoChange::Worktrees,
                 ..
             }
-        );
-        if !is_detail {
-            self.mail.post(|mail| mail.catalog_changed = true);
+            | Change::ConfigInvalid => {}
+            Change::Catalog | Change::Repo { .. } => {
+                self.mail.post(|mail| mail.catalog_changed = true);
+            }
+            Change::Config => {
+                self.mail.post(|mail| mail.catalog_changed = true);
+                // The timer goes by the configuration.
+                self.alarm.post(|()| {});
+            }
         }
     }
 
@@ -229,12 +254,12 @@ fn sync_now_and_then(shared: &Weak<Shared>, background: &Background) {
     else {
         return;
     };
-    let mut full_syncs = 0;
+    let mut seen = Seen::default();
     while !background.is_stopping() {
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let step = sync_when_due(&shared, background, &mut timer, &mut full_syncs);
+        let step = sync_when_due(&shared, background, &mut timer, &mut seen);
         drop(shared);
         if let ControlFlow::Break(pause) = step {
             background.alarm.wait(pause);
@@ -242,12 +267,22 @@ fn sync_now_and_then(shared: &Weak<Shared>, background: &Background) {
     }
 }
 
+/// What has started the timer again.
+#[derive(Default, PartialEq, Eq)]
+struct Seen {
+    /// Counts the ones that users ask for, too.
+    full_syncs: u64,
+    /// The next sync removes the repos of a watch root that is gone. After an edit of the file, the
+    /// user has a whole interval to notice a mistake.
+    config_edits: u64,
+}
+
 /// Breaks with the time to wait when nothing is due.
 fn sync_when_due(
     shared: &Shared,
     background: &Background,
     timer: &mut SyncTimer,
-    full_syncs: &mut u64,
+    seen: &mut Seen,
 ) -> ControlFlow<Duration> {
     let minutes = match shared.state().config_snapshot() {
         Ok(config) => config.service.full_sync_minutes,
@@ -257,10 +292,13 @@ fn sync_when_due(
         }
     };
     let now = background.clock.now();
-    // Counts the ones that users ask for, too.
-    let ended = shared.turns.full_syncs();
-    if ended != *full_syncs {
-        *full_syncs = ended;
+    // After the interval: an edit in between must not make a sync due at once.
+    let current = Seen {
+        full_syncs: shared.turns.full_syncs(),
+        config_edits: shared.state().config_edits(),
+    };
+    if current != *seen {
+        *seen = current;
         timer.restart(now);
     }
     if minutes == 0 {
@@ -271,10 +309,10 @@ fn sync_when_due(
         return ControlFlow::Break(background.wait_until(due));
     }
     log::debug!("background sync: start");
-    match methods::sync_in_background(shared) {
+    match methods::sync_in_background(shared, seen.config_edits) {
         Ok(()) => log::debug!("background sync: done"),
         Err(e) if e.code == error_code::CANCELLED => {
-            log::info!("background sync: made way for a request");
+            log::info!("background sync: made way for a request or a new configuration");
             timer.postpone(background.clock.now() + RETRY);
         }
         Err(e) if e.code == error_code::STOPPING => {}

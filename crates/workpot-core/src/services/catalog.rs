@@ -1,7 +1,7 @@
-use crate::domain::{Config, RepoRecord, SOURCE_MANUAL, SOURCE_SCAN};
+use crate::domain::{Change, Config, RepoRecord, SOURCE_MANUAL, SOURCE_SCAN};
 use crate::error::{Result, WorkpotError};
 use crate::infra::git::{self, BranchKind, BranchRef, resolve_git_common_dir};
-use crate::save_config;
+use crate::infra::live_config::LiveConfig;
 use crate::services::git_state::unix_now_secs;
 use rusqlite::{Connection, Row, params};
 use std::collections::HashMap;
@@ -351,11 +351,12 @@ pub fn remove_repo(conn: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Delete row and append `{parent}/{name}/**` to config excludes (D-10).
-pub fn remove_repo_with_exclude(
+/// Delete row and append `{parent}/{name}/**` to config excludes (D-10). `changes` gets what is to
+/// be told about the configuration.
+pub(crate) fn remove_repo_with_exclude(
     conn: &Connection,
-    config_path: &Path,
-    config: &mut Config,
+    config: &LiveConfig,
+    changes: &mut Vec<Change>,
     path: &Path,
 ) -> Result<()> {
     let (repo_path, _path_key) = resolve_repo_location(conn, path)?;
@@ -368,34 +369,25 @@ pub fn remove_repo_with_exclude(
     }
     let base = path_to_exclude_glob_prefix(&repo_path);
     let tree = format!("{base}/**");
-
-    let mut config_to_save = config.clone();
-    let mut added_globs: Vec<String> = Vec::new();
-    for glob in [base, tree] {
-        if !config_to_save.excludes.iter().any(|g| g == &glob) {
-            config_to_save.excludes.push(glob.clone());
-            added_globs.push(glob);
-        }
-    }
-
-    let persisted_excludes = !added_globs.is_empty();
-    if persisted_excludes {
-        save_config(config_path, &config_to_save)?;
-        *config = config_to_save.clone();
-    }
-
-    if let Err(e) = remove_repo(conn, path) {
-        if persisted_excludes {
-            for glob in &added_globs {
-                config_to_save.excludes.retain(|g| g != glob);
+    let globs = [base, tree];
+    let added = config.update(changes, |config| {
+        let mut added = Vec::new();
+        for glob in &globs {
+            if !config.excludes.contains(glob) {
+                config.excludes.push(glob.clone());
+                added.push(glob.clone());
             }
-            save_config(config_path, &config_to_save)?;
-            *config = config_to_save;
         }
-        return Err(e);
-    }
+        Ok(added)
+    })?;
 
-    Ok(())
+    remove_repo(conn, path).or_else(|e| {
+        config.update(changes, |config| {
+            config.excludes.retain(|glob| !added.contains(glob));
+            Ok(())
+        })?;
+        Err(e)
+    })
 }
 
 /// Escape glob metacharacters in one path segment for globset patterns.

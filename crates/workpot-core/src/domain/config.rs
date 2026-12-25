@@ -385,17 +385,20 @@ impl RemoteSource {
         }
         let path = self.trimmed_path();
         if path.is_empty() || path.chars().any(char::is_whitespace) || path.contains("//") {
-            return Err(format!("remotes[{name}].path {:?} is invalid", self.path));
+            // Without the value: a pasted URL can have a password in it.
+            return Err(format!("remotes[{name}].path is invalid"));
         }
         if self.provider == RemoteProvider::Github && path.contains('/') {
             return Err(format!(
-                "remotes[{name}].path must be a single org/user for github (got {path:?})"
+                "remotes[{name}].path must be a single org/user for github"
             ));
         }
         if let Some(host) = self.host.as_deref()
             && (host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c == '/'))
         {
-            return Err(format!("remotes[{name}].host {host:?} is invalid"));
+            return Err(format!(
+                "remotes[{name}].host is invalid: only the name of the host is allowed"
+            ));
         }
         if !self.resolved_clone_root().is_absolute() {
             return Err(format!(

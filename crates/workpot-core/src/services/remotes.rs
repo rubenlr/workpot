@@ -43,7 +43,7 @@ pub(crate) fn add_remote(state: &AppState, source: RemoteSource) -> Result<()> {
                 source.name
             )));
         }
-        remotes.push(source);
+        remotes.push(source.clone());
         Ok(())
     })
 }
@@ -64,8 +64,8 @@ pub(crate) fn set_remote(state: &AppState, name: &str, patch: RemotePatch) -> Re
         if let Some(include) = patch.include_archived {
             source.include_archived = include;
         }
-        if let Some(root) = patch.clone_root {
-            source.clone_root = root;
+        if let Some(root) = &patch.clone_root {
+            source.clone_root.clone_from(root);
         }
         if let Some(protocol) = patch.protocol {
             source.protocol = protocol;

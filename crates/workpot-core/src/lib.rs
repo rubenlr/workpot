@@ -14,7 +14,9 @@ pub mod testing;
 use crate::domain::Config;
 use crate::infra::changes::ChangeListener;
 use crate::infra::config_doc;
+use crate::infra::config_file::{self, Content};
 use crate::infra::db::{self, DbPool};
+use crate::infra::live_config::LiveConfig;
 use crate::infra::paths;
 use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
 use crate::infra::store;
@@ -26,9 +28,8 @@ use crate::services::{
 };
 use rusqlite::Connection;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
 
 pub use crate::domain::GitState;
 pub use crate::domain::RepoRecord;
@@ -62,15 +63,10 @@ pub fn default_config(home: &Path) -> Config {
     config
 }
 
-fn lock_poison<T>(_: PoisonError<T>) -> WorkpotError {
-    WorkpotError::Config("application state lock poisoned".to_string())
-}
-
 /// Application state: config + read/write SQLite pool. Open via [`AppState::open`] in production.
 pub struct AppState {
-    config_path: PathBuf,
     db_path: PathBuf,
-    config: RwLock<Config>,
+    config: LiveConfig,
     db: DbPool,
     remote_api: Arc<dyn RemoteApi>,
 }
@@ -88,14 +84,13 @@ impl AppState {
 
     /// Open with explicit paths — intended for integration tests; production CLI uses [`Self::open`].
     pub fn open_with_paths(config_path: PathBuf, db_path: PathBuf) -> Result<Self> {
-        remove_stale_config_temp(&config_path);
+        config_file::remove_left_draft(&config_path);
         ensure_default_config(&config_path)?;
-        let config = load_config(&config_path)?;
+        let config = LiveConfig::open(config_path)?;
         let db = store::open_pool(&db_path)?;
         Ok(Self {
-            config_path,
             db_path,
-            config: RwLock::new(config),
+            config,
             db,
             remote_api: Arc::new(GhGlabProvider::system()),
         })
@@ -107,7 +102,7 @@ impl AppState {
         self
     }
 
-    /// From now on, tell `listener` what changes in the catalog.
+    /// From now on, tell `listener` what changes in the catalog and in the configuration.
     pub fn with_change_listener(mut self, listener: ChangeListener) -> Self {
         self.db.set_change_listener(listener);
         self
@@ -118,7 +113,7 @@ impl AppState {
     }
 
     pub fn config_path(&self) -> &Path {
-        &self.config_path
+        self.config.path()
     }
 
     pub fn database_path(&self) -> &Path {
@@ -130,7 +125,7 @@ impl AppState {
     /// Lock order: folders ([`DbPool`]), database, configuration. Do not take a database lock, start
     /// a process or use the network while holding this guard; use [`Self::config_snapshot`] there.
     pub fn config(&self) -> Result<RwLockReadGuard<'_, Config>> {
-        self.config.read().map_err(lock_poison)
+        self.config.read()
     }
 
     /// Copy of the current configuration, for work that must not hold the lock.
@@ -138,19 +133,35 @@ impl AppState {
         self.config().map(|config| config.clone())
     }
 
-    /// Change the configuration in memory and on disk, or in neither when something fails.
+    /// Take up what somebody has changed in the file. Returns at once when nobody has. Starts no
+    /// sync, and one that runs goes on with the configuration that it has.
     ///
-    /// Known gap: a key that is missing from the file is only changed in memory.
-    pub(crate) fn update_config<T>(
-        &self,
-        change: impl FnOnce(&mut Config) -> Result<T>,
-    ) -> Result<T> {
-        let mut config = self.config_mut()?;
-        let mut changed = config.clone();
-        let result = change(&mut changed)?;
-        save_config(&self.config_path, &changed)?;
-        *config = changed;
-        Ok(result)
+    /// Fails when the file cannot be used: it is missing, empty or invalid. The configuration stays
+    /// as it is then, and [`Self::config_problem`] tells why until the file is fixed.
+    pub fn reload_config(&self) -> Result<()> {
+        let mut changes = Vec::new();
+        let result = self.config.reload(&mut changes);
+        self.db.tell(changes);
+        result
+    }
+
+    /// Why the file is not in use as it is now. Holds nothing from the file but names of keys.
+    pub fn config_problem(&self) -> Option<String> {
+        self.config.problem()
+    }
+
+    /// Grows whenever an edit of the file is taken up, but not with changes made here.
+    pub fn config_edits(&self) -> u64 {
+        self.config.edits()
+    }
+
+    /// Change the configuration in memory and on disk, or in neither when something fails. Edits
+    /// that somebody has made in the file stay, and are in use from then on.
+    pub(crate) fn update_config<T>(&self, change: impl Fn(&mut Config) -> Result<T>) -> Result<T> {
+        let mut changes = Vec::new();
+        let result = self.config.update(&mut changes, change);
+        self.db.tell(changes);
+        result
     }
 
     pub fn db(&self) -> &DbPool {
@@ -183,10 +194,13 @@ impl AppState {
     }
 
     pub fn remove_repo(&self, path: &Path) -> Result<()> {
-        self.db.with_write(|conn| {
-            let mut config = self.config_mut()?;
-            catalog::remove_repo_with_exclude(conn, &self.config_path, &mut config, path)
-        })
+        let mut changes = Vec::new();
+        let removed = self.db.with_write(|conn| {
+            catalog::remove_repo_with_exclude(conn, &self.config, &mut changes, path)
+        });
+        // Not under the lock of the database.
+        self.db.tell(changes);
+        removed
     }
 
     pub fn excludes_list(&self) -> Result<Vec<String>> {
@@ -195,6 +209,14 @@ impl AppState {
 
     pub fn excludes_remove(&self, glob: &str) -> Result<()> {
         self.update_config(|config| excludes::remove_exclude(config, glob))
+    }
+
+    /// Whoever edits the file and then starts a sync expects it to know the edit.
+    fn start_wanted_sync(&self) {
+        if let Err(e) = self.reload_config() {
+            log::warn!("syncing with the configuration from before: {e}");
+        }
+        self.config.start_sync();
     }
 
     /// Full sync: remote catalog index, then local catalog sync. Returns the local summary;
@@ -206,9 +228,10 @@ impl AppState {
     /// Full sync with remote + local summaries. `force_remote = false` honours
     /// `remote_sync_ttl_minutes` (used by tray panel open).
     pub fn run_sync_full(&self, force_remote: bool) -> Result<sync::FullSyncSummary> {
+        self.start_wanted_sync();
         sync::run_full(
             &self.db,
-            &|| self.config_snapshot(),
+            &|| self.config.for_sync(),
             self.remote_api.as_ref(),
             force_remote,
             MissingManual::Remove,
@@ -218,13 +241,20 @@ impl AppState {
     /// Full sync that nobody has asked for. Honours `remote_sync_ttl_minutes`, keeps repos that
     /// the user has added when their folder is missing, and ends early with
     /// [`WorkpotError::Cancelled`] when it is not `wanted` any more.
+    ///
+    /// Does not start when [`Self::config_edits`] is not `config_edits` any more: the user has just
+    /// edited the file, and this sync would act on it at once.
     pub fn run_background_sync(
         &self,
+        config_edits: u64,
         wanted: &(dyn Fn() -> bool + Sync),
     ) -> Result<sync::FullSyncSummary> {
+        if self.config.start_sync() != config_edits {
+            return Err(WorkpotError::Cancelled);
+        }
         let current_config = || {
             if wanted() {
-                self.config_snapshot()
+                self.config.for_sync()
             } else {
                 Err(WorkpotError::Cancelled)
             }
@@ -257,9 +287,10 @@ impl AppState {
         &self,
         force: bool,
     ) -> Result<crate::services::remote_catalog_sync::RemoteSyncSummary> {
+        self.start_wanted_sync();
         sync::run_remote(
             &self.db,
-            &|| self.config_snapshot(),
+            &|| self.config.for_sync(),
             self.remote_api.as_ref(),
             force,
         )
@@ -347,11 +378,14 @@ impl AppState {
 
     /// Local catalog sync (watch-root rescan + git refresh).
     pub fn run_local_catalog_sync(&self) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
-        local_catalog_sync::run_phased(&self.db, &|| self.config_snapshot(), MissingManual::Remove)
+        self.start_wanted_sync();
+        let config = || self.config.for_sync();
+        local_catalog_sync::run_phased(&self.db, &config, MissingManual::Remove)
     }
 
+    /// Only for tests: what is changed here is not in the file until the next change that is saved.
     pub fn config_mut(&self) -> Result<RwLockWriteGuard<'_, Config>> {
-        self.config.write().map_err(lock_poison)
+        self.config.write()
     }
 
     pub(crate) fn with_write_connection<F, T>(&self, f: F) -> Result<T>
@@ -359,10 +393,6 @@ impl AppState {
         F: FnOnce(&Connection) -> Result<T>,
     {
         self.db.with_write(f)
-    }
-
-    pub fn reload_config(&self) -> Result<()> {
-        roots::reload_config(self)
     }
 
     pub fn roots_add(&self, path: &Path) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
@@ -575,35 +605,14 @@ impl AppState {
     }
 }
 
-/// Sibling temp file `write_atomic` stages `path` in (also what crash cleanup removes).
-fn config_temp_path(path: &Path) -> PathBuf {
-    path.with_extension("tmp")
-}
-
-/// Drop orphaned `config.toml.tmp` left by a crash between write and rename.
-fn remove_stale_config_temp(path: &Path) {
-    let tmp = config_temp_path(path);
-    if tmp.is_file()
-        && let Err(e) = fs::remove_file(&tmp)
-    {
-        log::warn!("could not remove stale config temp {}: {e}", tmp.display());
-    }
-}
-
 fn ensure_default_config(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if path.exists() {
+    if config_file::exists(path)? {
         return Ok(());
     }
     let home = directories::BaseDirs::new()
         .map(|b| b.home_dir().to_path_buf())
         .ok_or(WorkpotError::PathsUnavailable)?;
-    let default = default_config(&home);
-    let contents = config_doc::render_init_config(&default);
-    write_atomic(path, &contents)?;
-    Ok(())
+    write_default_config(path, &home)
 }
 
 /// Write a documented default `config.toml` (explicit bootstrap / `workpot settings init`).
@@ -613,61 +622,32 @@ pub fn init_config_file(path: &Path, home: &Path, force: bool) -> Result<()> {
             "config already exists; pass --force to overwrite".to_string(),
         ));
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    write_default_config(path, home)
+}
+
+fn write_default_config(path: &Path, home: &Path) -> Result<()> {
     let contents = config_doc::render_init_config(&default_config(home));
-    write_atomic(path, &contents)?;
-    Ok(())
+    config_file::replace_or_fail(path, &config_file::read(path), &contents)
 }
 
 /// Backfill missing documentation comments in an existing config file.
 pub fn annotate_config_comments(path: &Path) -> Result<usize> {
-    let raw = fs::read_to_string(path)?;
-    parse_config(&raw)?;
-    let mut doc = raw
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| WorkpotError::Config(e.to_string()))?;
+    let content = config_file::read(path);
+    let raw = match &content {
+        Content::Text(raw) => raw,
+        Content::Missing => return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into()),
+        Content::Unreadable(reason) => return Err(WorkpotError::Config(reason.clone())),
+    };
+    config_file::parse(raw)?;
+    let mut doc = config_doc::parse_document(raw)?;
     let added = config_doc::add_missing_comments(&mut doc);
-    config_doc::write_document(path, &doc)?;
-    Ok(added)
-}
-
-pub(crate) fn load_config(path: &Path) -> Result<Config> {
-    if !path.exists() {
-        return Ok(Config::default());
+    if added > 0 {
+        config_file::replace_or_fail(path, &content, &doc.to_string())?;
     }
-    parse_config(&fs::read_to_string(path)?)
-}
-
-/// Parse `config.toml` text and validate the result.
-fn parse_config(raw: &str) -> Result<Config> {
-    let config: Config = toml::from_str(raw).map_err(|e| WorkpotError::Config(e.to_string()))?;
-    config.validate().map_err(WorkpotError::Config)?;
-    Ok(config)
+    Ok(added)
 }
 
 /// Persist config to disk, preserving inline documentation comments.
 pub fn save_config(config_path: &Path, config: &Config) -> Result<()> {
-    config.validate().map_err(WorkpotError::Config)?;
-    let mut doc = config_doc::load_document(config_path)?;
-    config_doc::apply_config_to_document(&mut doc, config);
-    config_doc::write_document(config_path, &doc)?;
-    Ok(())
-}
-
-/// Write `contents` to `path` atomically via temp file + fsync + rename.
-pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = config_temp_path(path);
-    fs::write(&tmp, contents)?;
-    #[cfg(unix)]
-    {
-        let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    config_file::save(config_path, config)
 }

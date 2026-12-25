@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod client;
+mod config_watch;
 mod connection;
 mod connections;
 mod error;
