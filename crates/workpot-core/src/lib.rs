@@ -21,7 +21,7 @@ use crate::infra::paths;
 use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
 use crate::infra::store;
 use crate::services::active_projects::{self, ActiveProject, ProjectSnapshot};
-use crate::services::local_catalog_sync::MissingManual;
+use crate::services::local_catalog_sync::Trigger;
 use crate::services::{
     branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, org,
     remote_catalog, remotes, repo_convert, roots, sync,
@@ -212,7 +212,8 @@ impl AppState {
         self.update_config(|config| excludes::remove_exclude(config, glob))
     }
 
-    /// Whoever edits the file and then starts a sync expects it to know the edit.
+    /// Whoever edits the file and then starts a sync expects it to know the edit. An outdated
+    /// configuration would also remove what another process has added meanwhile.
     fn start_wanted_sync(&self) {
         if let Err(e) = self.reload_config() {
             log::warn!("syncing with the configuration from before: {e}");
@@ -227,20 +228,20 @@ impl AppState {
     }
 
     /// Full sync with remote + local summaries. `force_remote = false` is for when the user has not
-    /// asked for a sync (tray panel open): it honours `remote_sync_ttl_minutes`, and leaves an edit
-    /// of the file for later, because that can make a sync remove repos.
+    /// asked for a sync (tray panel open): it honours `remote_sync_ttl_minutes`, and keeps repos that
+    /// no watch root accounts for any more.
     pub fn run_sync_full(&self, force_remote: bool) -> Result<sync::FullSyncSummary> {
-        if force_remote {
-            self.start_wanted_sync();
-        } else {
-            self.config.start_sync();
-        }
+        self.start_wanted_sync();
         sync::run_full(
             &self.db,
             &|| self.config.for_sync(),
             self.remote_api.as_ref(),
             force_remote,
-            MissingManual::Remove,
+            if force_remote {
+                Trigger::User
+            } else {
+                Trigger::Look
+            },
         )
     }
 
@@ -270,7 +271,7 @@ impl AppState {
             &current_config,
             self.remote_api.as_ref(),
             false,
-            MissingManual::Keep,
+            Trigger::Timer,
         )
     }
 
@@ -386,7 +387,7 @@ impl AppState {
     pub fn run_local_catalog_sync(&self) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
         self.start_wanted_sync();
         let config = || self.config.for_sync();
-        local_catalog_sync::run_phased(&self.db, &config, MissingManual::Remove)
+        local_catalog_sync::run_phased(&self.db, &config, Trigger::User)
     }
 
     /// Only for tests: what is changed here is not in the file until the next change that is saved.

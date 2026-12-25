@@ -164,11 +164,7 @@ impl Env {
             .tempdir_in("/tmp")
             .expect("tempdir");
         let config = format!("[service]\n{service_config}\n");
-        let file = directory.path().join("config.toml");
-        fs::write(&file, config).expect("config");
-        // Long ago, or it would hold up the first sync.
-        let file = File::options().write(true).open(file).expect("open");
-        file.set_modified(SystemTime::UNIX_EPOCH).expect("time");
+        fs::write(directory.path().join("config.toml"), config).expect("config");
         let clock = Arc::new(TestClock(Mutex::new(1000 * MINUTE)));
         let system = Arc::new(FakeSystem::default());
         Self {
@@ -638,7 +634,13 @@ fn sync_after_a_restart_leaves_time_after_an_edit() {
     assert_eq!(changed.expect("backdate"), 1);
     drop(state);
 
+    // An old version comes back, and keeps its time.
     env.edit("full_sync_minutes = 30");
+    let backup = env.path("config.bak");
+    fs::rename(env.path("config.toml"), &backup).expect("rename");
+    let file = File::options().write(true).open(&backup).expect("open");
+    file.set_modified(SystemTime::UNIX_EPOCH).expect("time");
+    fs::rename(&backup, env.path("config.toml")).expect("rename");
     env.background = Background::new(
         Box::new(Arc::clone(&env.clock)),
         env.system.starter(),

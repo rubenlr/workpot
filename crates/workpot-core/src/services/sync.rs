@@ -3,7 +3,7 @@ use crate::domain::config::RemoteSource;
 use crate::error::Result;
 use crate::infra::db::DbPool;
 use crate::infra::remote_provider::RemoteApi;
-use crate::services::local_catalog_sync::{self, LocalCatalogSyncSummary, MissingManual};
+use crate::services::local_catalog_sync::{self, LocalCatalogSyncSummary, Trigger};
 use crate::services::remote_catalog_store::purge_unconfigured_sources;
 use crate::services::remote_catalog_sync::{self, RemoteSourceError, RemoteSyncSummary};
 use serde::{Deserialize, Serialize};
@@ -43,10 +43,10 @@ pub(crate) fn run_full(
     current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     force_remote: bool,
-    missing_manual: MissingManual,
+    trigger: Trigger,
 ) -> Result<FullSyncSummary> {
     let remote = run_remote(pool, current_config, api, force_remote)?;
-    let local = local_catalog_sync::run_phased(pool, current_config, missing_manual)?;
+    let local = local_catalog_sync::run_phased(pool, current_config, trigger)?;
     Ok(FullSyncSummary { local, remote })
 }
 

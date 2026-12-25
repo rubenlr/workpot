@@ -19,7 +19,7 @@ workpot sync local   # local catalog sync only
 workpot sync remote  # remote catalog only (index, auto-clone, prune per source policy)
 ```
 
-Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Concurrent runs in the tray are guarded so overlapping triggers skip.
+Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Only the one of the panel [keeps repos](#what-gets-into-the-catalog) whose watch root is no longer configured. Concurrent runs in the tray are guarded so overlapping triggers skip.
 
 `workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
 
@@ -86,7 +86,7 @@ After the walk, Workpot merges candidates into `locations`:
 - Rows are removed when one of these holds:
   - The path has vanished from disk, unless a sync [in the background](#in-the-background) finds that for a manual repo, or it is under a watch root that cannot be read in this run (for example on a volume that is not mounted).
   - The repo was found by a scan, is under a watch root that was scanned, and was not seen this run (deleted, excluded, or no longer a git repo).
-  - The repo was found by a scan and no configured watch root accounts for it any more, for example after you have removed the root [in `config.toml`](../SETTINGS.md#editing-the-file). A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
+  - The repo was found by a scan and no configured watch root accounts for it any more, for example after you have removed the root [in `config.toml`](../SETTINGS.md#editing-the-file). The sync that runs when you open the tray panel keeps it. A linked worktree outside every watch root stays as long as the scan finds its bare repository and that still lists the worktree. It also stays when the bare repository or its watch root cannot be read in this run.
 - Manual repos **outside** all watch roots are kept if they still exist and are valid git; otherwise they are cleaned up.
 
 Then each location is attached to a **project** (remote-rooted identity). See [Projects](#projects-and-schema) below.

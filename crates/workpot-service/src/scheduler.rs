@@ -8,13 +8,15 @@ use crate::protocol::{Problem, error_code, problem_code};
 use crate::server::{Shared, unix_now};
 use crate::watch::{self, Mail, StartWatcher, Unwatched};
 use rustix::time::{ClockId, clock_gettime};
-use std::fs;
 use std::ops::ControlFlow;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 use workpot_core::domain::{Change, RepoChange};
 
 /// Timers of a thread stand still while the machine sleeps. Whoever waits looks at the clock this
@@ -327,11 +329,20 @@ fn sync_when_due(
 /// Time since the last sync or, when that was later, since the configuration was changed. The user
 /// may have edited the file while no service ran.
 fn age_at_start(shared: &Shared) -> Option<Duration> {
-    let changed = fs::metadata(shared.state().config_path())
-        .and_then(|metadata| metadata.modified())
-        .inspect_err(|e| log::warn!("cannot tell when config.toml was changed: {e}"));
-    let age = changed.map_or(Duration::ZERO, |time| time.elapsed().unwrap_or_default());
+    let age = age_of_file(shared.state().config_path())
+        .inspect_err(|e| log::warn!("cannot tell when config.toml was changed: {e}"))
+        .unwrap_or_default();
     Some(age_of_last_sync(shared)?.min(age))
+}
+
+/// Time since the file, or a link to it, was written or put there. An older file that takes its place
+/// keeps the time of its content, but not the one of its status.
+fn age_of_file(path: &Path) -> io::Result<Duration> {
+    let changed = fs::metadata(path)?
+        .ctime()
+        .max(fs::symlink_metadata(path)?.ctime());
+    let seconds = unix_now() - changed;
+    Ok(Duration::from_secs(u64::try_from(seconds).unwrap_or(0)))
 }
 
 /// `None` when there was none, or nobody knows.

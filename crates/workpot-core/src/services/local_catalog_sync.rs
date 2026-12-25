@@ -78,18 +78,22 @@ struct DiskScan {
     warnings: Vec<String>,
 }
 
-/// What to do with repos that the user has added by hand and whose folder is missing.
+/// What has started a sync. Decides which repos leave the catalog, with their pin, tags and notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MissingManual {
-    /// They leave the catalog, with their pin, tags and notes.
-    Remove,
-    /// The folder may be on a drive that is not connected. Nobody can ask the user.
-    Keep,
+pub(crate) enum Trigger {
+    /// Everything that is gone leaves.
+    User,
+    /// Nobody can ask the user, so repos added by hand stay when their folder is missing. It may be
+    /// on a drive that is not connected.
+    Timer,
+    /// The user looks at the catalog and has not asked for a sync. Repos stay when no watch root
+    /// accounts for them any more, because an edit of a moment ago may be a mistake.
+    Look,
 }
 
 /// Phase 1: scan watch roots and plan catalog changes (read connection only).
 pub fn discover_phase(conn: &Connection, config: &Config) -> Result<DiscoveryPlan> {
-    plan_changes(conn, config, scan_disk(config)?, MissingManual::Remove)
+    plan_changes(conn, config, scan_disk(config)?, Trigger::User)
 }
 
 /// Walks whole directory trees, so it runs without a database lock.
@@ -119,7 +123,7 @@ fn plan_changes(
     conn: &Connection,
     config: &Config,
     scan: DiskScan,
-    missing_manual: MissingManual,
+    trigger: Trigger,
 ) -> Result<DiscoveryPlan> {
     let DiskScan {
         started_at,
@@ -134,19 +138,21 @@ fn plan_changes(
     let configured_roots = &config.watch_roots;
 
     let mut removes = collect_stale_scan_paths(conn, configured_roots, &watch_roots, &seen_paths)?;
-    removes.extend(collect_orphan_scan_paths(
-        conn,
-        configured_roots,
-        &watch_roots,
-        &seen_paths,
-    )?);
+    if trigger != Trigger::Look {
+        removes.extend(collect_orphan_scan_paths(
+            conn,
+            configured_roots,
+            &watch_roots,
+            &seen_paths,
+        )?);
+    }
     // Below a root that cannot be read everything looks missing, as when a volume is not mounted.
     let missing = catalog::missing_repo_paths(conn)?;
     removes.extend(missing.into_iter().filter(|path_key| {
         !is_under_skipped_root(Path::new(path_key), configured_roots, &watch_roots)
     }));
     validate_manual_outside_roots(conn, configured_roots, &mut removes)?;
-    if missing_manual == MissingManual::Keep {
+    if trigger == Trigger::Timer {
         let manual: HashSet<String> = scan_paths_by_source(conn, SOURCE_MANUAL)?
             .into_iter()
             .collect();
@@ -373,14 +379,14 @@ fn update_git_columns(
 pub(crate) fn run_phased(
     pool: &DbPool,
     current_config: CurrentConfig<'_>,
-    missing_manual: MissingManual,
+    trigger: Trigger,
 ) -> Result<LocalCatalogSyncSummary> {
     let started_at = git_state::unix_now_secs();
     run_local_catalog_sync_with_audit(
         "run_phased",
         || {
             run_local_catalog_sync_pipeline(
-                || scan_and_merge(pool, current_config, missing_manual),
+                || scan_and_merge(pool, current_config, trigger),
                 || pool.with_read(local_catalog_git_paths),
                 |paths, fetch_cmd| {
                     let wanted = || current_config().is_ok();
@@ -404,13 +410,13 @@ pub(crate) fn run_phased(
 fn scan_and_merge(
     pool: &DbPool,
     current_config: CurrentConfig<'_>,
-    missing_manual: MissingManual,
+    trigger: Trigger,
 ) -> Result<(Config, MergedRun)> {
     let mut config = current_config()?;
     loop {
         let _folders = pool.lock_folders();
         let scan = scan_disk(&config)?;
-        let plan = pool.with_read(|conn| plan_changes(conn, &config, scan, missing_manual))?;
+        let plan = pool.with_read(|conn| plan_changes(conn, &config, scan, trigger))?;
         // Checked under the write lock: a removal that comes later finds the merged rows and
         // deletes them itself.
         let merged = pool.with_write(|conn| {
@@ -1483,7 +1489,7 @@ mod tests {
         };
 
         let (used, _summary) =
-            scan_and_merge(&pool, &current_config, MissingManual::Remove).expect("merge");
+            scan_and_merge(&pool, &current_config, Trigger::User).expect("merge");
 
         assert_eq!(&used, after);
         let paths = pool.with_read(local_catalog_git_paths).expect("paths");

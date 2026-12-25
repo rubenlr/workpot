@@ -256,7 +256,7 @@ fn line_ends_and_the_byte_order_mark_survive_a_change() {
 
 /// The user has not asked for a sync by opening the panel of the tray app.
 #[test]
-fn sync_that_nobody_asked_for_leaves_an_edit_for_later() {
+fn look_at_the_catalog_keeps_repos_whose_root_is_gone() {
     let scene = Scene::new("");
     let repo = scene.folder("code/api");
     git_in(&repo, &["init", "-q", "-b", "main"]);
@@ -265,9 +265,31 @@ fn sync_that_nobody_asked_for_leaves_an_edit_for_later() {
     scene.edit("watch_roots = []\n");
     scene.state.run_sync_full(false).expect("sync");
     assert_eq!(scene.state.list_repos().expect("list").len(), 1);
+    // Neither does one that has never known the root.
+    let other = open(scene.directory.path()).expect("state");
+    other.run_sync_full(false).expect("sync");
+    assert_eq!(scene.state.list_repos().expect("list").len(), 1);
 
     scene.state.run_sync_full(true).expect("sync");
     assert_eq!(scene.state.list_repos().expect("list").len(), 0);
+}
+
+/// The tray app and the service have the same catalog, each with a configuration of its own.
+#[test]
+fn look_at_the_catalog_knows_what_another_process_has_changed() {
+    let tray = Scene::new("");
+    let service = open(tray.directory.path()).expect("state");
+    let root = tray.folder("code");
+    git_in(&tray.folder("code/api"), &["init", "-q", "-b", "main"]);
+
+    service.roots_add(&root).expect("add");
+    tray.state.run_sync_full(false).expect("sync");
+    assert_eq!(service.list_repos().expect("list").len(), 1);
+    assert_eq!(tray.roots(), [root.as_path()]);
+
+    service.roots_remove(&root, false).expect("remove");
+    tray.state.run_sync_full(false).expect("sync");
+    assert_eq!(service.list_repos().expect("list").len(), 0);
 }
 
 #[test]
