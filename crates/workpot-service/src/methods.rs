@@ -361,7 +361,7 @@ fn sync(shared: &Shared, scope: Scope, params: SyncParams, wanted: Wanted<'_>) -
     shared.turns.sync(request, &may_start, || {
         let state = shared.state();
         match (scope, prune_local) {
-            (Scope::Full, false) => reply(&state.run_sync_full(true).or_fail()?),
+            (Scope::Full, false) => reply(&state.run_sync_full().or_fail()?),
             (Scope::Full, true) => reply(&state.run_sync_full_and_prune(wanted).or_fail()?),
             (Scope::Local, _) => reply(&state.run_local_catalog_sync().or_fail()?),
             (Scope::Remote, false) => reply(&state.run_remote_catalog_sync(true).or_fail()?),

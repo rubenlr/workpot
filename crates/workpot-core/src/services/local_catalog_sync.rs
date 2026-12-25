@@ -61,7 +61,7 @@ pub struct DiscoveryPlan {
 /// A run whose discovery is merged and that goes on with the git state.
 #[derive(Debug)]
 pub struct MergedRun {
-    /// Its row in `local_catalog_sync_runs`. The tray may sync at the same time and has its own.
+    /// Its row in `local_catalog_sync_runs`.
     run_id: i64,
     pub summary: LocalCatalogSyncSummary,
 }
@@ -87,9 +87,6 @@ pub(crate) enum Trigger {
     /// Nobody can ask the user, so repos added by hand stay when their folder is missing. It may be
     /// on a drive that is not connected.
     Timer,
-    /// The user looks at the catalog and has not asked for a sync. Repos stay when no watch root
-    /// accounts for them any more, because an edit of a moment ago may be a mistake.
-    Look,
 }
 
 /// Phase 1: scan watch roots and plan catalog changes (read connection only).
@@ -139,14 +136,12 @@ fn plan_changes(
     let configured_roots = &config.watch_roots;
 
     let mut removes = collect_stale_scan_paths(conn, configured_roots, &watch_roots, &seen_paths)?;
-    if trigger != Trigger::Look {
-        removes.extend(collect_orphan_scan_paths(
-            conn,
-            configured_roots,
-            &watch_roots,
-            &seen_paths,
-        )?);
-    }
+    removes.extend(collect_orphan_scan_paths(
+        conn,
+        configured_roots,
+        &watch_roots,
+        &seen_paths,
+    )?);
     // Below a root that cannot be read everything looks missing, as when a volume is not mounted.
     let missing = catalog::missing_repo_paths(conn)?;
     removes.extend(missing.into_iter().filter(|path_key| {
@@ -330,7 +325,6 @@ pub(crate) fn local_catalog_git_paths(conn: &Connection) -> Result<Vec<PathBuf>>
 /// Phase 4: persist rayon git refresh results (write connection, one transaction).
 pub fn persist_local_catalog_git_phase(
     conn: &Connection,
-    config: &Config,
     summary: &mut LocalCatalogSyncSummary,
     git_results: Vec<git_state::GitRefreshResult>,
 ) -> Result<()> {
@@ -345,7 +339,6 @@ pub fn persist_local_catalog_git_phase(
 
     let git_tx = conn.unchecked_transaction()?;
     update_git_columns(&git_tx, &git_results, summary)?;
-    crate::services::repo_convert::persist_all_structural_preflight(&git_tx, config)?;
     // Replace worktrees/branches after fetch+HEAD query; prune empty projects.
     persist_location_git_graph(&git_tx)?;
     prune_empty_projects(&git_tx)?;
@@ -395,9 +388,7 @@ pub(crate) fn run_phased(
                     // Says why, when it was cut short.
                     current_config().map(|_| results)
                 },
-                |config, run, git_results| {
-                    pool.with_write(|conn| finish_run(conn, config, run, git_results))
-                },
+                |run, git_results| pool.with_write(|conn| finish_run(conn, run, git_results)),
             )
         },
         |e| pool.with_write(|conn| record_error_run(conn, started_at, e)),
@@ -456,7 +447,7 @@ pub fn run_full_connection(conn: &Connection, config: &Config) -> Result<LocalCa
                 },
                 || local_catalog_git_paths(conn),
                 |paths, fetch_cmd| Ok(refresh_git_states(paths, fetch_cmd, &|| true)),
-                |config, run, git_results| finish_run(conn, config, run, git_results),
+                |run, git_results| finish_run(conn, run, git_results),
             )
         },
         |e| record_error_run(conn, started_at, e),
@@ -498,24 +489,23 @@ fn run_local_catalog_sync_pipeline(
     scan_and_merge: impl FnOnce() -> Result<(Config, MergedRun)>,
     git_paths: impl FnOnce() -> Result<Vec<PathBuf>>,
     refresh: impl FnOnce(Vec<PathBuf>, &str) -> Result<Vec<git_state::GitRefreshResult>>,
-    finish: impl FnOnce(&Config, &mut MergedRun, Vec<git_state::GitRefreshResult>) -> Result<()>,
+    finish: impl FnOnce(&mut MergedRun, Vec<git_state::GitRefreshResult>) -> Result<()>,
 ) -> Result<LocalCatalogSyncSummary> {
     test_local_catalog_sync_delay();
     let (config, mut run) = scan_and_merge()?;
     let all_paths = git_paths()?;
     let git_results = refresh(all_paths, &config.fetch)?;
     test_local_catalog_sync_delay();
-    finish(&config, &mut run, git_results)?;
+    finish(&mut run, git_results)?;
     Ok(run.summary)
 }
 
 fn finish_run(
     conn: &Connection,
-    config: &Config,
     run: &mut MergedRun,
     git_results: Vec<git_state::GitRefreshResult>,
 ) -> Result<()> {
-    persist_local_catalog_git_phase(conn, config, &mut run.summary, git_results)?;
+    persist_local_catalog_git_phase(conn, &mut run.summary, git_results)?;
     close_sync_run(conn, run.run_id)
 }
 

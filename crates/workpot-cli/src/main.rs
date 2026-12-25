@@ -214,7 +214,7 @@ enum DbCommands {
     /// Delete the local SQLite database and WAL/SHM sidecars.
     ///
     /// Idempotent: succeeds if the database is already absent.
-    /// Quit the Workpot tray app before reset if the database may be locked.
+    /// A running service deletes it itself and goes on with an empty catalog.
     Reset,
 }
 
@@ -381,7 +381,7 @@ enum RepoCommands {
     Add { path: PathBuf },
     /// Flat catalog dump with git-state columns (admin/debug).
     ///
-    /// Unlike `workpot list`, does not apply tray priority order or icons.
+    /// Unlike `workpot list`, does not apply its priority order or icons.
     List,
     /// Remove a registered repository.
     Remove { path: PathBuf },
@@ -520,7 +520,7 @@ fn unix_now_secs() -> i64 {
 
 fn print_ordered_repos(client: &mut Client, repos: Vec<RepoRecord>) -> anyhow::Result<()> {
     let config = client.config()?;
-    let ordered = list_display::flat_tray_ordered_with_icons(repos, &config, unix_now_secs());
+    let ordered = list_display::ordered_with_icons(repos, &config, unix_now_secs());
     for (repo, icon) in &ordered {
         println!("{}", list_display::format_list_row(repo, icon));
     }
@@ -594,12 +594,7 @@ fn run_db_reset() -> anyhow::Result<()> {
             ServiceError::Client(e) => explain(e),
             other => other.into(),
         })
-        .with_context(|| {
-            format!(
-                "failed to delete database at {} — quit the Workpot tray app if the DB is locked",
-                db_path.display()
-            )
-        })?;
+        .with_context(|| format!("failed to delete database at {}", db_path.display()))?;
     if report.deleted.is_empty() {
         println!("already absent: {}", report.database.display());
     } else {
@@ -921,7 +916,6 @@ fn remote_as_repo_record(record: &RemoteRepoRecord) -> RepoRecord {
         notes: None,
         tags: vec![record.full_path.clone()],
         alias: None,
-        convert_block_reason: None,
     }
 }
 

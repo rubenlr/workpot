@@ -157,10 +157,6 @@ fn linked_worktrees_in_the_catalog_do_not_change_on_every_sync() {
     for path in [&repo, &linked] {
         scene
             .state
-            .refresh_and_persist_git_state(path)
-            .expect("refresh");
-        scene
-            .state
             .checkout_repo_branch(path, if *path == repo { "main" } else { "topic" })
             .expect("already there");
     }
@@ -224,15 +220,12 @@ fn what_the_user_sets_is_told_once() {
     let path = key(&repo);
 
     type Action<'a> = (&'a str, RepoChange, &'a dyn Fn() -> Result<()>);
-    let actions: [Action<'_>; 11] = [
+    let actions: [Action<'_>; 8] = [
         ("pin", Record, &|| state.set_pin(path, true)),
-        ("order", Record, &|| state.set_pin_order(&[(path, 7)])),
         ("unpin", Record, &|| state.set_pin(path, false)),
         ("alias", Record, &|| state.set_alias(path, Some("a"))),
         ("notes", Record, &|| state.set_notes(path, Some("n"))),
-        ("add tag", Record, &|| state.add_tag(path, "x")),
-        ("tags", Record, &|| state.set_tags(path, &["x", "y"])),
-        ("fewer tags", Record, &|| state.set_tags(path, &["Y"])),
+        ("add tag", Record, &|| state.add_tag(path, "Y")),
         ("remove tag", Record, &|| state.remove_tag(path, "y")),
         ("hide", Branches, &|| {
             state.set_branch_hidden(path, "main", true)
@@ -284,32 +277,6 @@ fn repo_that_leaves_is_told_once_whatever_removes_it() {
 
     scene.state.roots_remove(&code, false).expect("remove root");
     assert_eq!(scene.told(), only("pruned", &[Removed]));
-}
-
-#[test]
-fn batch_refresh_tells_what_differs() {
-    let scene = Scene::new();
-    let (repo, gone) = (scene.clone("sample"), scene.clone("gone"));
-    for path in [&repo, &gone] {
-        scene.state.register_manual(path).expect("register");
-    }
-    scene.sync();
-    scene.told();
-
-    scene.state.refresh_all_git_state().expect("refresh");
-    assert_eq!(scene.told(), []);
-
-    std::fs::write(repo.join("new.txt"), "x").expect("write");
-    git_in(&repo, &["add", "."]);
-    std::fs::remove_dir_all(&gone).expect("delete");
-    scene.state.refresh_all_git_state().expect("refresh");
-    let mut told = scene.told();
-    told.sort_by(|a, b| a.1.cmp(&b.1));
-    let expected = [
-        (Removed, "gone".to_string()),
-        (Record, "sample".to_string()),
-    ];
-    assert_eq!(told, expected);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Distribution — repo invariants: CLI tarballs for two targets and a Homebrew formula with a
-//! service. Guards against the return of the cask, `workpot update`, DMG artifacts or install.sh.
+//! service. Guards against the return of the desktop app, the cask, `workpot update`, DMG artifacts
+//! or install.sh.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -78,31 +79,18 @@ fn cli_dependencies_exclude_update_crates() {
     }
 }
 
+/// Everything that ships is in the `workpot` binary, which cargo alone can build.
 #[test]
-fn tauri_bundle_targets_app_only() {
-    let conf = read_repo_file("src-tauri/tauri.conf.json");
-    assert!(
-        conf.contains("\"targets\": [\"app\"]") || conf.contains("\"targets\":[\"app\"]"),
-        "bundle.targets must be app-only (no dmg)"
+fn workspace_is_the_three_crates_of_the_binary() {
+    let manifest = read_repo_file("Cargo.toml");
+    let members = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("members = "));
+    assert_eq!(
+        members,
+        Some(r#"["crates/workpot-core", "crates/workpot-service", "crates/workpot-cli"]"#)
     );
-    assert!(
-        !conf.contains("\"dmg\""),
-        "tauri.conf.json must not reference dmg bundle target"
-    );
-}
-
-#[test]
-fn tauri_bundle_hides_macos_dock_icon() {
-    let conf = read_repo_file("src-tauri/tauri.conf.json");
-    assert!(
-        conf.contains("\"infoPlist\"") && conf.contains("Info.plist"),
-        "bundle.macOS.infoPlist must reference Info.plist for dock-less tray launches"
-    );
-    let plist = read_repo_file("src-tauri/Info.plist");
-    assert!(
-        plist.contains("LSUIElement") && plist.contains("<true/>"),
-        "Info.plist must set LSUIElement so tray .app launches without a Dock icon"
-    );
+    assert_path_missing("package.json");
 }
 
 #[test]
@@ -217,7 +205,7 @@ fn release_yml_builds_both_targets_and_no_app_bundle() {
     ] {
         assert!(release.contains(&format!("bash scripts/{script} ")));
     }
-    for gone in ["tauri", "pnpm", "Workpot.app", "Casks"] {
+    for gone in ["npm", "Workpot.app", "Casks"] {
         assert!(!release.contains(gone), "release.yml still has {gone}");
     }
     assert_path_missing(".github/workflows/release-smoke.yml");

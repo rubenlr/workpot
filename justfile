@@ -1,78 +1,40 @@
 # Quiet by default — stdout suppressed where safe; stderr always shows errors.
 set quiet
 cargo := "cargo -q"
-pnpm := "pnpm --reporter=silent"
 
-# Once per clone: pinned tools (mise.toml), npm packages and git hooks (lefthook.yml).
+# Once per clone: pinned tools (mise.toml) and git hooks (lefthook.yml).
 setup:
     mise install
-    mise exec -- {{pnpm}} install --frozen-lockfile
     mise exec -- lefthook install
 
 # Local dev (fast, may auto-fix)
 clean:
     {{cargo}} clean
-    {{pnpm}} run clean
 
-# CLI release + tray bundle (macOS)
+# Release build of the `workpot` binary (CLI and service).
+# Traces: RUST_LOG=workpot_core=debug,workpot_service=debug,workpot_cli=debug
 build:
     {{cargo}} fetch
     {{cargo}} build --release -p workpot-cli
-    {{pnpm}} install --frozen-lockfile
-    CI=true {{pnpm}} run tauri:build
 
 install: build
     {{cargo}} install --path crates/workpot-cli -q
-
-# Tray dev only (no release DMG — use `just build` for bundles).
-# macOS only — requires Tauri tray + webview (v1 has no Linux/Windows tray).
-# Git refresh loading is tray-icon only (no panel spinner).
-# Trace tray: RUST_LOG=workpot_tray_lib=debug,workpot_core=debug just launch
-# Sync push/pull traces: RUST_LOG=workpot_tray_lib=info just launch
-# Trace CLI: RUST_LOG=workpot_core=debug,workpot_cli=debug workpot sync
-# Webview: right-click panel → Inspect → Console ([workpot-tray] lines)
-launch:
-    {{cargo}} build -p workpot-tray
-    RUST_LOG=workpot_tray_lib=debug,workpot_core=debug {{pnpm}} run tauri dev
-
-sbook:
-    {{pnpm}} run build:storybook
-    {{pnpm}} run storybook
-
-# CI `storybook` job — stories as Vitest browser tests (headless Chromium via Playwright)
-test-storybook:
-    {{pnpm}} run test:storybook:run
 
 # Rewrite formatting (run before clippy / tests)
 fmt-fix:
     {{cargo}} fmt --all
     {{cargo}} fix --workspace --allow-dirty --allow-staged --all-targets
-    {{pnpm}} exec eslint --fix . --quiet
-    {{pnpm}} exec prettier --write . --log-level warn
 
 # Strict fmt — CI parity; run after fmt if you want to verify
 fmt-check:
     {{cargo}} fmt --all -- --check
-    {{pnpm}} exec eslint . --quiet
-    {{pnpm}} exec prettier --check . --log-level warn
-    {{pnpm}} exec svelte-kit sync >/dev/null
-    {{pnpm}} exec svelte-check --tsconfig ./tsconfig.json --threshold error
-    {{cargo}} clippy --workspace --fix --allow-dirty --allow-staged --all-targets -- -D warnings
+    {{cargo}} clippy --workspace --all-targets -- -D warnings
 
-# Full tests on a Mac (CI has no macOS runner) — cargo/vitest/coverage/bundle only (`fmt-check` covers format/lint/svelte-check).
-# macOS only — ends with `tauri:build` (tray bundle smoke). Linux: `cargo test` + `pnpm test` only.
-# Opt-in AppKit tray regression test (puts a real icon in the menu bar briefly; macOS only)
-test-gui:
-    WORKPOT_GUI_TESTS=1 cargo test -p workpot-tray --test tray_menu_gui
-
+# All tests of all crates. CI runs the same on Linux only, so run it on a Mac before a push.
 test:
     {{cargo}} fetch
-    {{pnpm}} install --frozen-lockfile
-    {{cargo}} test -p workpot-core -p workpot-service -p workpot-cli -p workpot-tray --all-targets -q
-    {{pnpm}} run test:coverage -- --reporter=dot
-    CI=true {{pnpm}} run tauri:build
+    {{cargo}} test --workspace --all-targets -q
 
-# macOS only — alias for `test`.
 alias try := test
 
 fix: fmt-fix
@@ -80,17 +42,15 @@ fix: fmt-fix
 alias fmt := fmt-fix
 
 coverage:
-    {{cargo}} llvm-cov test -q -p workpot-core -p workpot-service -p workpot-cli --all-targets --lcov --output-path lcov-core-cli.info
-    {{cargo}} llvm-cov test -q -p workpot-tray --all-targets --lcov --output-path lcov-tray.info
+    {{cargo}} llvm-cov test -q --workspace --all-targets --lcov --output-path lcov-rust.info
 
-# Pre-push: release build + fmt/clippy (CI `code-quality` on Ubuntu). Tests: `just test` (CI does not test macOS).
-# macOS only — `build` includes `tauri:build`. No cargo deny/audit until Tauri 3 — see CONTRIBUTING.md.
+# Before a push: release build + fmt/clippy (CI `code-quality` on Ubuntu). Tests: `just test`.
 pre: build fix fmt-check
     ./target/release/workpot --version
 
 alias precommit := pre
 
-# Sync version from repo-root version file into all manifests and lockfiles
+# Sync version from repo-root version file into all manifests and Cargo.lock
 version:
     bash scripts/sync-version.sh >/dev/null
 
@@ -98,6 +58,6 @@ version:
 version-check:
     bash scripts/sync-version.sh --check >/dev/null
 
-# Delete local SQLite DB + WAL/SHM (quit tray first if locked).
+# Delete local SQLite DB + WAL/SHM (stop the service first if it is locked).
 db-reset:
     {{cargo}} run -p workpot-cli -- db reset

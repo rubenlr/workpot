@@ -611,6 +611,7 @@ risk: high
 
 ### S13: Remove Tauri, Svelte and the JavaScript tooling
 
+status: done
 risk: high
 
 #### Deliverable

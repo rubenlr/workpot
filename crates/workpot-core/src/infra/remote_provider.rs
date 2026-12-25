@@ -91,7 +91,7 @@ impl CommandRunner for SystemRunner {
     }
 }
 
-/// GUI apps (tray) inherit a minimal PATH; probe the usual install locations first.
+/// A service that launchd or systemd starts has a minimal PATH; probe the usual install locations first.
 /// `WORKPOT_CLI_DIR` (a directory holding `gh` / `glab`) takes precedence; used by tests.
 fn resolve_cli(program: &str) -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();

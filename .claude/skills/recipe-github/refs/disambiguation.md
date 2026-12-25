@@ -10,7 +10,7 @@ Load at intake. Pick the narrowest action id.
 ## Default assumptions
 
 - Remote name: `origin`
-- Branch glob: `dependabot/**` on `origin` (after `git fetch --prune`) — nested ecosystems, e.g. `dependabot/npm_and_yarn/eslint-10.8.0`
+- Branch glob: `dependabot/**` on `origin` (after `git fetch --prune`) — nested ecosystems, e.g. `dependabot/cargo/cargo-deps-0123456789`
 - Target: current HEAD branch
 - After a successful batch (incl. delete recovery): push integration branch + open PR
 

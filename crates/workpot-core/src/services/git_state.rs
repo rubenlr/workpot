@@ -4,18 +4,9 @@ use crate::infra::git::resolve_git_common_dir;
 use crate::infra::repo_turn::RepoTurn;
 use rayon::prelude::*;
 use rusqlite::{Connection, params};
-use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Summary returned after batch git refresh (tray background refresh).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GitRefreshSummary {
-    pub refreshed: u32,
-    pub errors: u32,
-    pub any_dirty: bool,
-}
 
 /// Result of a single-repo git refresh, returned from batch refresh_all.
 pub struct GitRefreshResult {
@@ -107,7 +98,6 @@ pub fn refresh_and_persist(conn: &Connection, path: &Path) -> Result<GitState> {
 /// Public API: refresh git state for a single repository at `path`.
 ///
 /// Canonicalizes path before delegating to infra (T-03-04 path traversal mitigation).
-/// This is the per-repo API for Phase 4 tray (D-18).
 pub fn refresh_git_state(path: &Path) -> Result<GitState> {
     // T-03-04: canonicalize path before passing to Repository::open
     let canonical = path

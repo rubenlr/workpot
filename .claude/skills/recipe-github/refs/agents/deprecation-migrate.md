@@ -47,6 +47,6 @@ TRIGGER_SITES: <int call sites already updated, else 0>
 ## Stop conditions
 
 - Unclear replacement or behavior change → escalate (leave commit 1)
-- Would need `allow(deprecated)` / eslint-disable → escalate unless user already approved
+- Would need `allow(deprecated)` → escalate unless user already approved
 - On `migrated`: stage only migration files; orchestrator creates commit with message `chore(deps): migrate off deprecations after <branch>`
 - Do not run full verify inside the agent — orchestrator runs `verify-full.sh` after

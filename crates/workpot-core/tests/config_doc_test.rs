@@ -5,7 +5,7 @@ use workpot_core::domain::Config;
 use workpot_core::infra::config_doc::{
     add_missing_comments, apply_config_to_document, load_document, render_init_config,
 };
-use workpot_core::save_config;
+use workpot_core::{AppContext, save_config};
 
 #[test]
 fn render_init_config_round_trips_through_serde() {
@@ -176,4 +176,26 @@ fn comments_in_a_list_stay_with_their_elements() {
         let text = fs::read_to_string(&config_path).expect("read");
         assert_eq!(text, format!("excludes = {after} # list\n"), "{before}");
     }
+}
+
+/// Workpot 0.0.9 read these keys. They have no effect any more, and nobody should lose a setting
+/// or the use of the file because of them.
+#[test]
+fn keys_of_an_older_version_still_load_and_stay_in_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let old_keys = "[migration]\ntemp_suffix = \".old\"\nallow_conversion_to_bare_repo = true\n\
+                    allow_conversion_to_local_repo = false\ndefault_repo_layout = \"bare\"\n";
+    fs::write(&config_path, old_keys).expect("write config");
+
+    let ctx = AppContext::open_with_paths(config_path.clone(), dir.path().join("workpot.db"))
+        .expect("open");
+    assert_eq!(ctx.config_problem(), None);
+    assert_eq!(ctx.config().expect("config").migration.temp_suffix, ".old");
+    let root = dir.path().join("code");
+    fs::create_dir(&root).expect("mkdir");
+    ctx.roots_add(&root).expect("change the file");
+
+    let text = fs::read_to_string(&config_path).expect("read");
+    assert!(text.contains(old_keys), "{text}");
 }

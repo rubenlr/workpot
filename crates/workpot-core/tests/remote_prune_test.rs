@@ -8,8 +8,8 @@
 mod common;
 
 use common::{
-    CloneEnv, clone_env, git_cmd, git_in, git_out, gitlab_source, last_run_counts, listing_for,
-    make_bare, remote_info, sync_and_prune,
+    CloneEnv, clone_env, git_cmd, git_in, git_out, gitlab_source, gone_clones, last_run_counts,
+    listing_for, make_bare, remote_info, sync_and_prune,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -90,9 +90,9 @@ fn assert_kept(mutate: impl FnOnce(&Path), reason: &str) {
     assert_eq!(summary.pruned, 0, "must keep ({reason}): {summary:?}");
     assert!(web.exists(), "kept clone must still be on disk ({reason})");
     assert_eq!(
-        e.ctx.removed_upstream_paths().expect("flags"),
+        gone_clones(&e.ctx),
         HashSet::from([web.display().to_string()]),
-        "kept clone is flagged as removed upstream"
+        "the repo of a kept clone stays gone"
     );
 
     let report = summary.prune_local.expect("asked for");
@@ -110,7 +110,7 @@ fn assert_pruned(mutate: impl FnOnce(&Path)) {
     assert_eq!(summary.pruned, 1, "{summary:?}");
     assert!(!web.exists(), "safe clone must be deleted");
     assert_eq!(e.ctx.list_repos().expect("repos").len(), 1);
-    assert!(e.ctx.removed_upstream_paths().expect("flags").is_empty());
+    assert!(gone_clones(&e.ctx).is_empty());
 }
 
 // ---- happy path / opt-in ------------------------------------------------------------------
@@ -131,17 +131,16 @@ fn prune_deletes_clean_pushed_clone_removed_upstream() {
     assert!(e.clone_root.join("api").exists());
     let repos = e.ctx.list_repos().expect("repos");
     assert_eq!(repos.len(), 1);
-    assert!(e.ctx.removed_upstream_paths().expect("flags").is_empty());
+    assert!(gone_clones(&e.ctx).is_empty());
     assert_eq!(last_run_counts(&e.ctx), (0, 1), "pruned count is recorded");
 }
 
 /// Every way to sync but the one with the option.
 #[test]
 fn no_other_sync_deletes_a_clone() {
-    let syncs: [fn(&AppContext) -> RemoteSyncSummary; 4] = [
+    let syncs: [fn(&AppContext) -> RemoteSyncSummary; 3] = [
         |ctx| ctx.run_remote_catalog_sync(true).expect("sync remote"),
-        |ctx| ctx.run_sync_full(true).expect("sync").remote,
-        |ctx| ctx.run_sync_full(false).expect("panel of the tray").remote,
+        |ctx| ctx.run_sync_full().expect("sync").remote,
         |ctx| {
             let edits = ctx.config_edits();
             let summary = ctx.run_background_sync(edits, &|| true);
@@ -159,7 +158,7 @@ fn no_other_sync_deletes_a_clone() {
         assert_eq!(summary.prune_local, None);
         assert!(web.join(".git").is_dir(), "sync {number}");
         assert_eq!(
-            e.ctx.removed_upstream_paths().expect("flags"),
+            gone_clones(&e.ctx),
             HashSet::from([web.display().to_string()])
         );
         // The option is not remembered, neither before nor after a run with it.
@@ -237,7 +236,7 @@ fn config_with_the_old_setting_works_and_deletes_nothing() {
         .expect("open")
         .with_remote_api(e.api.clone());
 
-    let summary = ctx.run_sync_full(true).expect("sync").remote;
+    let summary = ctx.run_sync_full().expect("sync").remote;
 
     assert_eq!((summary.gone, summary.pruned), (1, 0));
     assert!(web.join(".git").is_dir());
@@ -754,7 +753,7 @@ fn assert_hand_clone_kept(e: &CloneEnv, path: &Path) {
     assert_eq!(summary.pruned, 0, "{summary:?}");
     assert!(path.join(".git").is_dir(), "hand clone must survive");
     assert_eq!(
-        e.ctx.removed_upstream_paths().expect("flags"),
+        gone_clones(&e.ctx),
         HashSet::from([path.display().to_string()])
     );
     assert_eq!(
@@ -823,11 +822,11 @@ fn clone_that_cannot_be_deleted_is_reported_as_such() {
 // ---- host confirmation ----------------------------------------------------------------------------
 
 #[test]
-fn prune_keeps_and_unflags_a_repo_the_host_still_lists() {
+fn prune_keeps_a_repo_the_host_still_lists() {
     // Listing glitch: absent from the listing, but the direct lookup still finds it.
     let (e, web) = gone_env(&["api", "web"], "web");
     e.ctx.run_remote_catalog_sync(true).expect("mark gone");
-    assert_eq!(e.ctx.removed_upstream_paths().expect("flags").len(), 1);
+    assert_eq!(gone_clones(&e.ctx).len(), 1);
     e.api.missing.lock().expect("missing").clear();
 
     let report = prune_report(&e);
@@ -835,8 +834,8 @@ fn prune_keeps_and_unflags_a_repo_the_host_still_lists() {
     assert_eq!(report.kept, kept(&web, "still exists upstream"));
     assert!(web.exists());
     assert!(
-        e.ctx.removed_upstream_paths().expect("flags").is_empty(),
-        "confirmed-present repo is no longer flagged"
+        gone_clones(&e.ctx).is_empty(),
+        "confirmed-present repo is not gone any more"
     );
     let status = &e.ctx.remote_source_statuses().expect("statuses")[0];
     assert_eq!((status.repo_count, status.gone_count), (2, 0));
@@ -858,7 +857,7 @@ fn prune_never_deletes_when_host_lookup_fails() {
     assert_eq!(summary.gone, 1);
     assert_eq!(summary.pruned, 0);
     assert!(web.exists());
-    assert_eq!(e.ctx.removed_upstream_paths().expect("flags").len(), 1);
+    assert_eq!(gone_clones(&e.ctx).len(), 1);
 
     let report = prune_report(&e);
     assert_eq!(report.kept.len(), 1, "{report:?}");
@@ -875,7 +874,7 @@ fn prune_drops_the_catalog_row_when_the_checkout_is_already_gone_from_disk() {
     assert_eq!(summary.errors, 0, "{:?}", summary.source_errors);
     assert_eq!(summary.pruned, 1, "{summary:?}");
     assert_eq!(e.ctx.list_repos().expect("repos").len(), 1);
-    assert!(e.ctx.removed_upstream_paths().expect("flags").is_empty());
+    assert!(gone_clones(&e.ctx).is_empty());
     let report = PruneReport {
         missing: vec![web.display().to_string()],
         ..PruneReport::default()
@@ -896,7 +895,7 @@ fn clone_on_a_disk_that_is_not_mounted_is_not_deleted() {
     let report = summary.prune_local.expect("asked for");
     assert_eq!((report.deleted.len(), report.kept), (0, kept(&web, reason)));
     std::fs::rename(&unmounted, &e.clone_root).expect("mount");
-    assert!(e.ctx.removed_upstream_paths().expect("flags").len() == 1);
+    assert!(gone_clones(&e.ctx).len() == 1);
 }
 
 #[test]
@@ -1037,7 +1036,7 @@ fn prune_only_touches_clones_of_its_own_source() {
     assert!(!web.exists(), "acme prunes its own clone");
     assert!(beta_tool.exists(), "and none of beta");
     assert_eq!(
-        e.ctx.removed_upstream_paths().expect("flags"),
+        gone_clones(&e.ctx),
         HashSet::from([beta_tool.display().to_string()])
     );
 

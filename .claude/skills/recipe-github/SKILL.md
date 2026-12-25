@@ -13,7 +13,7 @@ Owns the full path through **ship**: after the branch loop, the integration bran
 
 ## When to use
 
-- Batch-merge `origin/dependabot/**` (nested, e.g. `dependabot/npm_and_yarn/eslint-10.8.0`) into the current branch with verify + deprecation cleanup + push/PR
+- Batch-merge `origin/dependabot/**` (nested, e.g. `dependabot/cargo/cargo-deps-0123456789`) into the current branch with verify + deprecation cleanup + push/PR
 - Future actions listed in `refs/disambiguation.md`
 
 ## When not to use

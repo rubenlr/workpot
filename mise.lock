@@ -99,35 +99,6 @@ url = "https://github.com/evilmartians/lefthook/releases/download/v2.3.2/lefthoo
 url_api = "https://api.github.com/repos/evilmartians/lefthook/releases/assets/846504973"
 provenance = "github-attestations"
 
-[[tools.node]]
-version = "24.24.0"
-backend = "core:node"
-specifiers = ["24"]
-
-[tools.node."platforms.linux-x64"]
-checksum = "sha256:dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937"
-url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz"
-
-[tools.node."platforms.macos-arm64"]
-checksum = "sha256:a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
-url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz"
-
-[[tools.pnpm]]
-version = "10.34.3"
-backend = "aqua:pnpm/pnpm"
-specifiers = ["10.34.3"]
-
-[tools.pnpm."platforms.linux-x64"]
-checksum = "sha256:d2529ffa064e08237a6d8344a3c54e12800a663d9976d481b2c441c10e914fc9"
-checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.3/pnpm-linux-x64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/444888756"
-
-[tools.pnpm."platforms.macos-arm64"]
-checksum = "sha256:95755e4295f54e86dec558e98b779f69f0fad6659e58f39a5a7878feeac7adc0"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.3/pnpm-macos-arm64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/444888753"
-
 [[tools.python]]
 version = "3.14.8"
 backend = "core:python"

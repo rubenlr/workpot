@@ -133,27 +133,26 @@ The result of `sync.remote` then has the key `prune_local`, also when there was 
 
 ### Repo
 
-| Key                    | Type             | Meaning                                                                              |
-| ---------------------- | ---------------- | ------------------------------------------------------------------------------------ |
-| `path`                 | string           | Absolute path of the checkout or the bare repo. Unique                               |
-| `name`                 | string           | Folder name                                                                          |
-| `registered_at`        | integer          | When it came into the catalog                                                        |
-| `source`               | string           | `scan` or `manual`                                                                   |
-| `git_common_dir`       | string           | Git directory that all its worktrees share                                           |
-| `branch`               | string or null   | Current branch, the short commit id without one, or `unborn` before the first commit |
-| `head_commit`          | string or null   | Id of the current commit. `null` before the first one                                |
-| `is_dirty`             | boolean or null  | Whether tracked files have uncommitted changes. `null` for a bare repo               |
-| `ahead`                | integer or null  | Commits that the upstream does not have. `null` without an upstream                  |
-| `behind`               | integer or null  | Commits of the upstream that the branch does not have. `null` without an upstream    |
-| `git_refreshed_at`     | integer or null  | When the git state was last read                                                     |
-| `git_state_error`      | string or null   | Why it could not be read                                                             |
-| `last_opened_at`       | integer or null  | When it was last opened with Workpot                                                 |
-| `pinned`               | boolean          | Whether it is pinned                                                                 |
-| `pin_order`            | integer or null  | Its place among the pinned ones                                                      |
-| `notes`                | string or null   | Notes of the user                                                                    |
-| `tags`                 | array of strings | Tags, without `#`                                                                    |
-| `alias`                | string or null   | Display name                                                                         |
-| `convert_block_reason` | string or null   | Why its layout cannot be converted                                                   |
+| Key                | Type             | Meaning                                                                              |
+| ------------------ | ---------------- | ------------------------------------------------------------------------------------ |
+| `path`             | string           | Absolute path of the checkout or the bare repo. Unique                               |
+| `name`             | string           | Folder name                                                                          |
+| `registered_at`    | integer          | When it came into the catalog                                                        |
+| `source`           | string           | `scan` or `manual`                                                                   |
+| `git_common_dir`   | string           | Git directory that all its worktrees share                                           |
+| `branch`           | string or null   | Current branch, the short commit id without one, or `unborn` before the first commit |
+| `head_commit`      | string or null   | Id of the current commit. `null` before the first one                                |
+| `is_dirty`         | boolean or null  | Whether tracked files have uncommitted changes. `null` for a bare repo               |
+| `ahead`            | integer or null  | Commits that the upstream does not have. `null` without an upstream                  |
+| `behind`           | integer or null  | Commits of the upstream that the branch does not have. `null` without an upstream    |
+| `git_refreshed_at` | integer or null  | When the git state was last read                                                     |
+| `git_state_error`  | string or null   | Why it could not be read                                                             |
+| `last_opened_at`   | integer or null  | When it was last opened with Workpot                                                 |
+| `pinned`           | boolean          | Whether it is pinned                                                                 |
+| `pin_order`        | integer or null  | Its place among the pinned ones                                                      |
+| `notes`            | string or null   | Notes of the user                                                                    |
+| `tags`             | array of strings | Tags, without `#`                                                                    |
+| `alias`            | string or null   | Display name                                                                         |
 
 ### Remote repo
 
@@ -292,7 +291,7 @@ Keys that do not belong to an event are left out. An event says **what to read a
 - **Without a request**, there are events as well. The service keeps [active projects](sync.md#in-the-background) current, so a commit in one of them gives `repo.changed` within seconds. It also runs a full sync now and then. That one makes way for a request that needs its turn: it then ends with `ok: false`, and starts again a minute later.
 - **Converting a repo** gives `repo.removed` for the old path and `repo.added` for the new one, in any order. When the path stays the same, it gives `repo.changed`. **Cloning** gives `repo.added`. **Removing** a repo, a watch root or a clone that is gone from the host gives `repo.removed` for each repo that leaves the catalog.
 - **`config.changed` comes once for every change** of the configuration, through a request or by an edit of the file. An edit of comments gives none. After `config.invalid`, methods that change the configuration fail with `invalid_config` and leave the file alone, until `config.changed` says that it is fixed.
-- **No event** comes for a repo of a remote source that is not cloned (read `repos.list_uncloned` when the table says so), and for what the tray app changes, because it does not use the service yet.
+- **No event** comes for a repo of a remote source that is not cloned (read `repos.list_uncloned` when the table says so).
 - A linked worktree can be a repo of the catalog itself. `worktree.changed` then comes with the path of only one of the two, so read `branches.list` again for every repo with the same `git_common_dir`.
 
 ### Order and gaps

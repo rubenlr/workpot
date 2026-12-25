@@ -82,15 +82,6 @@ pub fn start_editor(target: &OpenTarget) -> Result<(), String> {
     Ok(())
 }
 
-/// Launch an indexed repo via configured `launch_cmd` and record `last_opened_at` on success.
-pub fn launch_repo(ctx: &AppState, path: &str) -> Result<(), String> {
-    let target = prepare_open(ctx, path)?;
-    start_editor(&target)?;
-    ctx.touch_last_opened_at(&target.path)
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 /// When `path` is an indexed-but-not-cloned remote repo, clone it first if its source policy
 /// allows (`on_open` / `auto`). Returns the catalog path of the fresh clone, or `None` when
 /// `path` is not a remote-only entry.
@@ -129,7 +120,6 @@ pub fn ensure_cloned_for_open(
 mod tests {
     use super::*;
     use crate::AppState;
-    use std::fs;
 
     #[test]
     fn build_command_cursor_template() {
@@ -198,46 +188,15 @@ mod tests {
     }
 
     #[test]
-    fn launch_repo_rejects_unindexed_path() {
+    fn prepare_open_rejects_unindexed_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_path = dir.path().join("config.toml");
         let db_path = dir.path().join("workpot.db");
         let ctx = AppState::open_with_paths(config_path, db_path).expect("open");
-        let err = launch_repo(&ctx, "/tmp/not-in-index").expect_err("not indexed");
+        let err = prepare_open(&ctx, "/tmp/not-in-index").expect_err("not indexed");
         assert!(
             err.to_lowercase().contains("not found"),
             "expected not found, got: {err}"
-        );
-    }
-
-    #[test]
-    fn launch_repo_updates_last_opened_at() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config_path = dir.path().join("config.toml");
-        let db_path = dir.path().join("workpot.db");
-        fs::write(
-            &config_path,
-            r#"
-watch_roots = []
-excludes = []
-launch_cmd = "/usr/bin/true {path}"
-"#,
-        )
-        .expect("write config");
-        let ctx = AppState::open_with_paths(config_path, db_path).expect("open");
-        let repo_path = dir.path().join("sample");
-        fs::create_dir_all(&repo_path).expect("mkdir");
-        crate::testing::git_cmd()
-            .args(["init"])
-            .current_dir(&repo_path)
-            .output()
-            .expect("git init");
-        ctx.register_manual(&repo_path).expect("register");
-        launch_repo(&ctx, &repo_path.display().to_string()).expect("launch");
-        let repos = ctx.list_repos().expect("list");
-        assert!(
-            repos[0].last_opened_at.is_some(),
-            "last_opened_at should be set after launch"
         );
     }
 }

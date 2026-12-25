@@ -38,15 +38,9 @@ pub use crate::error::{Result, WorkpotError};
 pub use crate::infra::repo_turn::RepoTurn;
 pub use crate::infra::unattended::printable;
 pub use crate::services::branches::{BranchListItem, BranchTracking};
-pub use crate::services::git_state::GitRefreshSummary;
-pub use crate::services::repo_priority::{
-    SectionedRepos, flat_tray_ordered, flat_tray_ordered_repos, section_sort,
-};
-pub use crate::services::repo_sync::{
-    SyncDirection, SyncFailure, SyncedBranch, run_repo_sync, sync_branch,
-};
+pub use crate::services::repo_priority::{SectionedRepos, section_sort};
+pub use crate::services::repo_sync::{SyncDirection, SyncedBranch, sync_branch};
 pub use crate::services::resolve::{ResolveError, resolve_repo_identifier};
-pub use crate::services::stale_dirty::has_stale_dirty;
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -76,7 +70,7 @@ pub struct AppState {
 pub type AppContext = AppState;
 
 impl AppState {
-    /// Lazy bootstrap using macOS default paths.
+    /// Lazy bootstrap using the default paths of the platform.
     pub fn open() -> Result<Self> {
         let config_path = paths::config_file()?;
         let db_path = paths::database_file()?;
@@ -225,24 +219,18 @@ impl AppState {
     /// Full sync: remote catalog index, then local catalog sync. Returns the local summary;
     /// use [`Self::run_sync_full`] for the remote counts too. Always lists remotes.
     pub fn run_sync(&self) -> Result<local_catalog_sync::LocalCatalogSyncSummary> {
-        self.run_sync_full(true).map(|s| s.local)
+        self.run_sync_full().map(|s| s.local)
     }
 
-    /// Full sync with remote + local summaries. `force_remote = false` is for when the user has not
-    /// asked for a sync (tray panel open): it honours `remote_sync_ttl_minutes`, and keeps repos that
-    /// no watch root accounts for any more. Deletes no clones.
-    pub fn run_sync_full(&self, force_remote: bool) -> Result<sync::FullSyncSummary> {
+    /// Full sync with remote + local summaries. Always lists remotes, and deletes no clones.
+    pub fn run_sync_full(&self) -> Result<sync::FullSyncSummary> {
         self.start_wanted_sync();
         sync::run_full(
             &self.db,
             &|| self.config.for_sync(),
             self.remote_api.as_ref(),
-            force_remote,
-            if force_remote {
-                Trigger::User
-            } else {
-                Trigger::Look
-            },
+            true,
+            Trigger::User,
             None,
         )
     }
@@ -352,11 +340,6 @@ impl AppState {
             .with_read(|conn| remote_catalog::list_remote_only(conn, &config))
     }
 
-    /// Local clone paths whose upstream repo no longer exists.
-    pub fn removed_upstream_paths(&self) -> Result<HashSet<String>> {
-        self.db.with_read(remote_catalog::removed_upstream_paths)
-    }
-
     pub fn remote_source_statuses(&self) -> Result<Vec<remote_catalog::RemoteSourceStatus>> {
         let config = self.config_snapshot()?;
         self.db
@@ -456,71 +439,6 @@ impl AppState {
         roots::remove_root(self, path, skip_prune)
     }
 
-    /// Refresh git state for a single repository. Public API for the tray.
-    ///
-    /// Read-only: does not persist to SQLite. Use [`Self::refresh_and_persist_git_state`]
-    /// when the DB row must be updated (clears stale `git_state_error` on success).
-    pub fn refresh_git_state(&self, path: &Path) -> Result<GitState> {
-        git_state::refresh_git_state(path)
-    }
-
-    /// Refresh git state for a single repository and persist the result to SQLite.
-    pub fn refresh_and_persist_git_state(&self, path: &Path) -> Result<GitState> {
-        self.db
-            .with_write(|conn| git_state::refresh_and_persist(conn, path))
-    }
-
-    /// Paths of non-excluded repos for batch git refresh (read connection only).
-    pub fn git_refresh_paths(&self) -> Result<Vec<PathBuf>> {
-        self.db
-            .with_read(local_catalog_sync::local_catalog_git_paths)
-    }
-
-    /// Persist batch git refresh results and return summary (`any_dirty` from DB).
-    pub fn persist_git_refresh_results(
-        &self,
-        git_results: Vec<git_state::GitRefreshResult>,
-    ) -> Result<GitRefreshSummary> {
-        let mut refreshed = 0u32;
-        let mut errors = 0u32;
-
-        let _folders = self.db.lock_folders();
-        self.db.with_write(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            for r in &git_results {
-                let path_exists = Path::new(&r.path).exists();
-                match (r.state.error.is_some(), path_exists) {
-                    (false, _) => refreshed += 1,
-                    (true, true) => errors += 1,
-                    (true, false) => {}
-                }
-                if path_exists {
-                    git_state::persist_readable_state(&tx, &r.path, &r.state)?;
-                }
-            }
-            catalog::prune_missing_repos(&tx)?;
-            let config = self.config_snapshot()?;
-            repo_convert::persist_all_structural_preflight(&tx, &config)?;
-            tx.commit()?;
-            Ok(())
-        })?;
-
-        let any_dirty: bool = self.db.with_read(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM locations WHERE excluded = 0 AND is_dirty = 1)",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(WorkpotError::from)
-        })?;
-
-        Ok(GitRefreshSummary {
-            refreshed,
-            errors,
-            any_dirty,
-        })
-    }
-
     /// Switch a cataloged repo to a branch, as
     /// [`branch_checkout`](crate::services::branch_checkout) describes, and refresh the repo in
     /// the catalog. Returns the worktree that was switched, which for a bare repo is one of its
@@ -547,18 +465,6 @@ impl AppState {
         }
     }
 
-    /// Refresh git state for all non-excluded repos (rayon batch, then single tx persist).
-    pub fn refresh_all_git_state(&self) -> Result<GitRefreshSummary> {
-        let paths = self.git_refresh_paths()?;
-        let fetch_cmd = self.config()?.fetch.clone();
-        let git_results = git_state::refresh_all(paths, &fetch_cmd);
-        self.persist_git_refresh_results(git_results)
-    }
-
-    pub fn set_tags(&self, path: &str, tags: &[&str]) -> Result<()> {
-        self.db.with_write(|conn| org::set_tags(conn, path, tags))
-    }
-
     pub fn add_tag(&self, path: &str, tag: &str) -> Result<()> {
         self.db.with_write(|conn| org::add_tag(conn, path, tag))
     }
@@ -570,10 +476,6 @@ impl AppState {
     pub fn list_tags_for_repo(&self, path: &str) -> Result<Vec<String>> {
         self.db
             .with_read(|conn| org::list_tags_for_repo(conn, path))
-    }
-
-    pub fn list_all_tags(&self) -> Result<Vec<String>> {
-        self.db.with_read(org::list_all_tags)
     }
 
     pub fn set_notes(&self, path: &str, notes: Option<&str>) -> Result<()> {
@@ -589,10 +491,6 @@ impl AppState {
         let max_pinned = self.config()?.max_pinned;
         self.db
             .with_write(|conn| org::set_pin(conn, path, pinned, max_pinned))
-    }
-
-    pub fn set_pin_order(&self, items: &[(&str, i64)]) -> Result<()> {
-        self.db.with_write(|conn| org::set_pin_order(conn, items))
     }
 
     pub fn list_hidden_branches(&self, path: &str) -> Result<Vec<String>> {

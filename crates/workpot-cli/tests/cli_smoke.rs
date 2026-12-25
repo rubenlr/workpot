@@ -1452,18 +1452,6 @@ fn db_reset_deletes_db_wal_shm_and_reopen_works() {
     );
 }
 
-#[test]
-fn db_reset_help_warns_about_tray_lock() {
-    workpot_cmd(Home::new().path())
-        .args(["db", "reset", "--help"])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("Quit the Workpot tray app")
-                .and(predicate::str::contains("locked")),
-        );
-}
-
 // ---- remote catalog ---------------------------------------------------------------------
 
 fn seeded_bare(parent: &std::path::Path, name: &str) -> PathBuf {

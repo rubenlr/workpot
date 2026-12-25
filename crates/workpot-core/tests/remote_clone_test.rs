@@ -3,12 +3,12 @@
 mod common;
 
 use common::{
-    CloneEnv as Env, clone_env as env, clone_env_with, git_cmd, git_out, last_run_counts,
-    listing_for, remote_info, set_policy,
+    CloneEnv as Env, clone_env as env, clone_env_with, git_cmd, git_out, gone_clones,
+    last_run_counts, listing_for, remote_info, set_policy,
 };
 use workpot_core::WorkpotError;
 use workpot_core::domain::config::{ClonePolicy, GitProtocol};
-use workpot_core::services::launch::{ensure_cloned_for_open, launch_repo};
+use workpot_core::services::launch::{ensure_cloned_for_open, prepare_open};
 use workpot_core::services::remotes::RemotePatch;
 
 #[test]
@@ -106,13 +106,13 @@ fn hand_cloned_repo_is_recognised_as_cloned_after_registering() {
 fn auto_policy_clones_everything_on_sync_once() {
     let e = env(&["api", "web"]);
     set_policy(&e, ClonePolicy::Auto);
-    let first = e.ctx.run_sync_full(true).expect("sync");
+    let first = e.ctx.run_sync_full().expect("sync");
     assert_eq!(first.remote.cloned, 2, "{:?}", first.remote);
     assert!(e.clone_root.join("api/.git").is_dir());
     assert!(e.clone_root.join("web/.git").is_dir());
     assert!(e.ctx.list_remote_only().expect("list").is_empty());
 
-    let second = e.ctx.run_sync_full(true).expect("sync again");
+    let second = e.ctx.run_sync_full().expect("sync again");
     assert_eq!(second.remote.cloned, 0);
     assert_eq!(second.remote.errors, 0);
 }
@@ -121,12 +121,12 @@ fn auto_policy_clones_everything_on_sync_once() {
 fn auto_policy_does_not_reclone_a_repo_the_user_removed() {
     let e = env(&["api", "web"]);
     set_policy(&e, ClonePolicy::Auto);
-    e.ctx.run_sync_full(true).expect("sync");
+    e.ctx.run_sync_full().expect("sync");
     let api_path = e.clone_root.join("api").canonicalize().expect("canon");
     e.ctx.remove_repo(&api_path).expect("remove adds exclude");
     std::fs::remove_dir_all(&api_path).expect("rm dir");
 
-    let summary = e.ctx.run_sync_full(true).expect("sync");
+    let summary = e.ctx.run_sync_full().expect("sync");
     assert_eq!(summary.remote.cloned, 0, "{:?}", summary.remote);
     assert!(!api_path.exists());
     let names: Vec<_> = e
@@ -194,13 +194,14 @@ fn open_fails_when_the_source_is_no_longer_configured() {
 }
 
 #[test]
-fn launch_clones_a_remote_only_repo_then_records_the_open() {
+fn prepare_open_clones_a_remote_only_repo() {
     let e = env(&["api"]);
     set_policy(&e, ClonePolicy::OnOpen);
     e.ctx.config_mut().expect("config").launch_cmd = "/usr/bin/true {path}".into();
     let planned = e.clone_root.join("api");
 
-    launch_repo(&e.ctx, &planned.display().to_string()).expect("launch");
+    let target = prepare_open(&e.ctx, &planned.display().to_string()).expect("prepare");
+    e.ctx.touch_last_opened_at(&target.path).expect("opened");
 
     assert!(planned.join(".git").is_dir(), "cloned before launching");
     let repos = e.ctx.list_repos().expect("repos");
@@ -335,7 +336,7 @@ fn manual_and_on_open_policies_never_clone_during_sync() {
     for policy in [ClonePolicy::Manual, ClonePolicy::OnOpen] {
         let e = env(&["api", "web"]);
         set_policy(&e, policy);
-        let summary = e.ctx.run_sync_full(true).expect("sync");
+        let summary = e.ctx.run_sync_full().expect("sync");
         assert_eq!(summary.remote.cloned, 0, "{policy:?}: {:?}", summary.remote);
         assert_eq!(summary.remote.errors, 0, "{policy:?}: {:?}", summary.remote);
         assert!(sync_cloned_names(&e).is_empty(), "{policy:?}");
@@ -503,7 +504,7 @@ fn cloned_repo_that_disappears_and_returns_upstream_is_present_again() {
     let gone = e.ctx.run_remote_catalog_sync(true).expect("sync");
     assert_eq!(gone.gone, 1, "{gone:?}");
     assert_eq!(
-        e.ctx.removed_upstream_paths().expect("flags"),
+        gone_clones(&e.ctx),
         std::collections::HashSet::from([web.display().to_string()])
     );
     let status = &e.ctx.remote_source_statuses().expect("statuses")[0];
@@ -516,8 +517,8 @@ fn cloned_repo_that_disappears_and_returns_upstream_is_present_again() {
     let back = e.ctx.run_remote_catalog_sync(true).expect("sync again");
     assert_eq!(back.gone, 0);
     assert!(
-        e.ctx.removed_upstream_paths().expect("flags").is_empty(),
-        "the removed-upstream flag clears when the repo reappears"
+        gone_clones(&e.ctx).is_empty(),
+        "not gone any more when the repo reappears"
     );
     let status = &e.ctx.remote_source_statuses().expect("statuses")[0];
     assert_eq!((status.repo_count, status.gone_count), (2, 0));

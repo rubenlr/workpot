@@ -1,8 +1,8 @@
 # Workpot features
 
-Workpot is a macOS menu-bar assistant for engineers who juggle many git repositories. This page lists what it does today (v0.0.7). For install steps see [INSTALL.md](../INSTALL.md); for every config key see [SETTINGS.md](../SETTINGS.md).
+Workpot is a local service and a CLI for engineers who juggle many git repositories, on macOS and Linux. This page lists what it does today. For install steps see [INSTALL.md](../INSTALL.md); for every config key see [SETTINGS.md](../SETTINGS.md).
 
-Everything is local: the catalog lives in SQLite on disk and config is a TOML file. Nothing needs an account; the only network use is the `git fetch` you already run and, if you configure remote sources, the `gh` / `glab` CLIs you already use.
+Everything is local: the catalog lives in SQLite on disk and config is a TOML file. Nothing needs an account; the only network use is git with the remotes you already have and, if you configure remote sources, the `gh` / `glab` CLIs you already use.
 
 ## Contents
 
@@ -16,24 +16,24 @@ Everything is local: the catalog lives in SQLite on disk and config is a TOML fi
 - [Branches and worktrees](#branches-and-worktrees)
 - [Bare / worktree conversion](#bare--worktree-conversion)
 - [Configuration](#configuration)
-- [Keyboard reference](#keyboard-reference)
 - [Not yet available](#not-yet-available)
 
 ## Surfaces
 
-| Surface  | What it is                                                                                                      |
-| -------- | --------------------------------------------------------------------------------------------------------------- |
-| Tray app | `Workpot.app`, a Tauri 2 menu-bar app. Click the icon to open the repo finder panel.                            |
-| CLI      | `workpot`, bundled inside the app and symlinked onto your PATH by Homebrew. Shares one Rust core with the tray. |
+| Surface | What it is                                                                                              |
+| ------- | ------------------------------------------------------------------------------------------------------- |
+| CLI     | `workpot`. Every command and its options are in `workpot --help` and `workpot <command> --help`.        |
+| JSON    | `--json` on `list`, `search` and `status`, for scripts. [json-output.md](json-output.md) has every key. |
+| Socket  | Requests and change events for your own programs. [api.md](api.md) describes the protocol.              |
 
-Both read and write the same catalog, so a repo you tag in the tray shows its tags in `workpot list`.
+All of them are one binary and one catalog.
 
 ### Service
 
-A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The tray does not use it yet and opens the catalog itself.
+A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The CLI never opens the catalog itself.
 
 - `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
-- While it runs, it keeps the catalog current: changes in the repos that you work with show up within seconds, and a full sync with fetch runs every 30 minutes. That one also clones and deletes where a remote source asks for it. See [docs/sync.md](sync.md#in-the-background).
+- While it runs, it keeps the catalog current: changes in the repos that you work with show up within seconds, and a full sync with fetch runs every 30 minutes. That one also clones where a remote source asks for it. See [docs/sync.md](sync.md#in-the-background).
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
 - The service works with the environment of the command that started it (`PATH`, SSH agent, `RUST_LOG`). A change of these needs a restart: run `workpot serve --stop`, and the next command starts a new service.
@@ -48,16 +48,9 @@ A local service does the work of the CLI and answers its requests on a Unix sock
 - One service runs per catalog. A second `workpot serve` waits and takes over when the first ends; `workpot serve --autostart` exits instead when the first one answers.
 - `workpot serve --stop`, Ctrl-C or SIGTERM stops it.
 - Syncs run one at a time; when the same sync is asked for twice, both get the result of one run. Listing and changing settings keep working meanwhile.
-- Pull, push, branch switch and conversion take turns on the same repo; different repos do not wait for each other. A sync does not wait: it neither fetches nor deletes a repo that is just being changed, and the next sync does. The tray does this among its own actions only, because it does not use the service yet.
+- Pull, push, branch switch and conversion take turns on the same repo; different repos do not wait for each other. A sync does not wait: it neither fetches nor deletes a repo that is just being changed, and the next sync does.
 - A service that stops waits a few seconds for what is under way. A pull or push that takes longer goes on without it.
-- Your own programs can use the socket as well, and get an event when something in the catalog changes; [docs/api.md](api.md) describes the protocol. What the tray app changes gives no event yet.
-
-### Tray menu and icon
-
-The tray context menu has **Sync**, **Preferences…**, **About Workpot** and **Quit Workpot**. The icon changes state:
-
-- **Syncing**: animated while a sync runs.
-- **Stale dirty**: a distinct icon when a repo has been dirty longer than `stale_dirty_days` (default 7), so forgotten uncommitted work is visible without opening the panel.
+- Your own programs can use the socket as well, and get an event when something in the catalog changes; [docs/api.md](api.md) describes the protocol.
 
 ## Discovery and catalog
 
@@ -73,20 +66,18 @@ The tray context menu has **Sync**, **Preferences…**, **About Workpot** and **
 These all run the same pipeline:
 
 - `workpot sync` (and `workpot sync local` / `workpot sync remote` for one scope; `--prune-local` also deletes clones of deleted repos)
-- Tray **Sync** menu item or `Cmd+R` in the panel
-- Opening the panel
 - The [service](#service), every 30 minutes while it runs (`service.full_sync_minutes`)
 
-Remote sources (if any) are indexed first; panel open and the service respect `remote_sync_ttl_minutes`, explicit sync always lists. Local pipeline: discover watch roots, merge into the catalog and attach projects, optionally `git fetch`, refresh git state in parallel, then persist worktrees and branches. A failure on one repo is counted and logged without aborting the rest. Overlapping runs are skipped. Details: [docs/sync.md](sync.md).
+Remote sources (if any) are indexed first; the service respects `remote_sync_ttl_minutes`, and a sync that you start always lists. Local pipeline: discover watch roots, merge into the catalog and attach projects, optionally `git fetch`, refresh git state in parallel, then persist worktrees and branches. A failure on one repo is counted and logged without aborting the rest. Syncs run one at a time. Details: [docs/sync.md](sync.md).
 
 ## Remote catalog
 
 Point Workpot at a GitHub org/user or GitLab group and every repo under it (GitLab subgroups included) is indexed without cloning:
 
 - `workpot remotes add|list|set|remove` manages sources; they live in `config.toml` as `[[remotes]]`. Access goes through your logged-in `gh` / `glab`, so Workpot stores no credentials.
-- Indexed repos that are not cloned appear in the tray under **Not cloned** and in `workpot list` / `search` as `☁️ … (not cloned)`, with a **Clone** button (tray) or `workpot clone` (CLI).
-- Per source, `clone_policy` chooses what is automatic: `manual`, `on_open` (opening it clones first) or `auto` (everything is cloned on sync). The Clone button always works.
-- Local clones whose repo disappeared upstream are flagged "removed upstream". No sync deletes them, unless you start it with `workpot sync --prune-local`. Even then only clones go that are clean and fully pushed, and only when the host answers that the repo does not exist. It [answers the same](sync.md#deleting-clones-of-deleted-repos---prune-local) for a repo that your account may not see.
+- Indexed repos that are not cloned appear in `workpot list` and `search` as `☁️ … (not cloned)`. `workpot clone` clones one.
+- Per source, `clone_policy` chooses what is automatic: `manual`, `on_open` (opening it clones first) or `auto` (everything is cloned on sync). `workpot clone` always works.
+- Local clones whose repo disappeared from its host stay. `workpot remotes list` counts them for each source (`removed-upstream=N`). No sync deletes them, unless you start it with `workpot sync --prune-local`. Even then only clones go that are clean and fully pushed, and only when the host answers that the repo does not exist. It [answers the same](sync.md#deleting-clones-of-deleted-repos---prune-local) for a repo that your account may not see.
 
 Details: [docs/sync.md](sync.md#remote-catalog-sync-sync-remote-catalog).
 
@@ -103,13 +94,9 @@ Before each fetch, Workpot checks that every remote has a multi-branch fetch ref
 
 ## Finding a repo
 
-The tray panel is a filter-as-you-type finder.
+`workpot search` matches fuzzily over name, alias, path, branch, tags and notes, and `workpot list` shows everything. Both print aliases as the display name.
 
-- **Fuzzy match** over name, path, branch, tags, and notes. Aliases are shown as the display name.
-- **Priority order** in four sections: **Pinned**, **Dirty**, **Recent**, then the rest. Manual pins win over the automatic signals. `max_recent_days` (14) and `min_recent_count` (3) tune the Recent section; `max_visible_rows` (15) controls panel height before scrolling.
-- **Detail pane** for the selected repo: branches, tags, alias, notes, and actions.
-
-The CLI mirrors the finder:
+Repos come in four sections: **Pinned**, **Dirty**, **Recent**, then the rest. Pins win over the automatic signals. `max_recent_days` (14) and `min_recent_count` (3) tune the Recent section.
 
 ```bash
 workpot list              # full list, Pinned > Dirty > Recent > Rest
@@ -121,35 +108,33 @@ workpot open my-repo      # open by name, alias, path key or canonical path
 
 ## Launching
 
-- **Open in your editor** from the panel with `Enter`, double-click, or the tray actions. Workpot is not tied to an IDE: any editor works, as long as a command can open a folder with it. The command is the `launch_cmd` template, and `{path}` is replaced with the repo path. It is split into a program and arguments and run directly, not through a shell. The default is Cursor (`cursor --new-window {path}`). Examples:
+- **Open in your editor** with `workpot open <repo>`. Workpot is not tied to an IDE: any editor works, as long as a command can open a folder with it. The command is the `launch_cmd` template, and `{path}` is replaced with the repo path. It is split into a program and arguments and run directly, not through a shell. The default is Cursor (`cursor --new-window {path}`). Examples:
 
   ```toml
   launch_cmd = "code --new-window {path}"   # VS Code
   launch_cmd = "zed {path}"                  # Zed
   launch_cmd = "idea {path}"                 # IntelliJ IDEA
-  launch_cmd = "open -a \"Sublime Text\" {path}"  # any app, no CLI needed
+  launch_cmd = "open -a \"Sublime Text\" {path}"  # any macOS app, no CLI needed
   ```
 
-- **Open in Finder** from the detail pane.
 - For bare repos, Workpot opens the linked worktree whose branch matches the catalog branch.
-- `workpot open` exits 1 if the repo is not found or the name is ambiguous (with numbered matches), and 2 if the launch fails. In the tray, launch failures show in an error banner.
+- The editor starts from the command, not from the service, so it gets the environment of your shell.
+- `workpot open` exits 1 if the repo is not found or the name is ambiguous (with numbered matches), and 2 if the launch fails.
 
 ## Organizing repos
 
-| Feature | Tray                                              | CLI                                          |
-| ------- | ------------------------------------------------- | -------------------------------------------- |
-| Tags    | `#` autocomplete in the detail pane, context menu | `workpot tag add\|remove\|list <repo>`       |
-| Pin     | Pin from the context menu; drag to reorder pinned | `workpot pin <repo>`, `workpot unpin <repo>` |
-| Alias   | Set in the detail pane                            | `workpot alias <repo> [<name>]`              |
-| Notes   | Free text in the detail pane, searchable          | `workpot note <repo> [<text>]`               |
+| Feature | CLI                                          |
+| ------- | -------------------------------------------- |
+| Tags    | `workpot tag add\|remove\|list <repo>`       |
+| Pin     | `workpot pin <repo>`, `workpot unpin <repo>` |
+| Alias   | `workpot alias <repo> [<name>]`              |
+| Notes   | `workpot note <repo> [<text>]`               |
 
 `<repo>` is a path, alias or name, as for `workpot open`. An alias has at most 64 characters and a note 500. `workpot alias` and `workpot note` without the last argument clear the alias or note; a new note replaces the old one. Put `--` first when a text looks like an option of the command: `workpot note my-repo -- --help`.
 
-Pinned repos are capped by `max_pinned` (default 5). Right-clicking a list row opens a context menu with Pin, Add/Remove tag, and Convert.
+Pinned repos are capped by `max_pinned` (default 5). They are listed in the order in which you pinned them.
 
 ## Branches and worktrees
-
-The detail pane lists each repo's branches with an indicator for where they exist: checked out, in a worktree, or remote-only. There and in the CLI you can:
 
 | Action        | CLI                                                                            |
 | ------------- | ------------------------------------------------------------------------------ |
@@ -158,8 +143,6 @@ The detail pane lists each repo's branches with an indicator for where they exis
 | Switch branch | `workpot branch switch <repo> <branch>`                                        |
 | Pull          | `workpot pull <repo> [--branch <branch>]`                                      |
 | Push          | `workpot push <repo> [--branch <branch>]`                                      |
-
-The tray hides the hidden branches by default, with a Show all / Show less toggle.
 
 **Switch** also takes a branch that only exists on `origin`, and creates a local one that tracks it. For a bare repo it switches the worktree that Workpot opens, and prints which one that is. It never forces and never stashes. It refuses, and changes nothing, when
 
@@ -192,33 +175,20 @@ workpot repo convert <path> --to local
 
 A preflight gate blocks the conversion on dirty worktrees, unborn or detached HEAD, local branches with no upstream or unpushed commits, stashes, and (when `delete_original` is on) untracked files. The original directory is renamed to `<name>.temp` and kept unless `migration.delete_original = true`, so an interrupted run is recoverable. Target paths come from the `bare_repo_template` and `worktree_template` settings.
 
-The tray shows **Convert to bare** / **Convert to local** according to the `migration.allow_conversion_*` and `default_repo_layout` settings. Full rules and recovery steps are in [SETTINGS.md](../SETTINGS.md).
+Full rules and recovery steps are in [SETTINGS.md](../SETTINGS.md).
 
 ## Configuration
 
 - Config: `~/.config/workpot/config.toml`, created on first run. `workpot settings init` writes a commented default; `workpot settings --add-comments` backfills comments into an existing file.
-- Database: `~/Library/Application Support/workpot/workpot.db`. `workpot db reset` deletes it (quit the tray first); a running service then starts a new, empty one.
+- Database: `workpot.db` in `~/Library/Application Support/workpot` on macOS and in `~/.local/share/workpot` on Linux. `workpot db reset` deletes it; a running service then starts a new, empty one.
 - `workpot paths` prints the resolved locations.
 - Logging uses `RUST_LOG`, for example `RUST_LOG=workpot_core=debug`. It takes effect in the service, so stop a running one first; the output is in `service.log`.
-
-## Keyboard reference
-
-| Key              | Action                                     |
-| ---------------- | ------------------------------------------ |
-| Type             | Filter the list                            |
-| `↑` / `↓`, `Tab` | Move the selection                         |
-| `→`              | Open the detail pane for the selection     |
-| `←`              | Close the detail pane                      |
-| `Enter`          | Open the selected repo in the editor       |
-| `Cmd+R`          | Sync                                       |
-| `Esc`            | Close the detail pane, then hide the panel |
 
 ## Not yet available
 
 Planned, not implemented (see the [changelog](../CHANGELOG.md)):
 
 - Configurable recipes (shell steps, multi-step workflows)
-- Editing remote sources from the tray (use `workpot remotes` or `config.toml`)
 - Providers other than GitHub and GitLab
 - Cross-repo content search; search is metadata-only
-- Platforms other than macOS
+- Intel Macs, Linux on ARM, and Windows

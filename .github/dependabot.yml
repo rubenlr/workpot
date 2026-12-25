@@ -10,22 +10,6 @@ updates:
   # A group covers version updates only unless it sets `applies-to`.
   # Without `rebase-strategy: disabled`, Dependabot runs again after each merge that
   # conflicts with one of its PRs. Comment `@dependabot rebase` on a PR to update it.
-  # Update JS deps (pnpm-lock.yaml via npm ecosystem) + Rust cargo
-  - package-ecosystem: "npm"
-    directory: "/" # Location of package manifests
-    schedule:
-      interval: "weekly"
-    rebase-strategy: "disabled"
-    groups:
-      npm-deps:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
-      npm-major:
-        patterns: ["*"]
-        update-types: ["major"]
-      npm-security:
-        applies-to: security-updates
-        patterns: ["*"]
   - package-ecosystem: "cargo" # See documentation for possible values
     directory: "/" # Location of package manifests
     schedule:

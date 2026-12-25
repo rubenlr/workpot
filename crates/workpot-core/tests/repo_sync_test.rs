@@ -4,10 +4,8 @@ mod common;
 
 use common::{git_in, git_out};
 use std::fs;
-use std::path::PathBuf;
-use workpot_core::services::repo_sync::{
-    SyncDirection, SyncFailure, SyncedBranch, run_repo_sync, sync_branch,
-};
+use std::path::{Path, PathBuf};
+use workpot_core::services::repo_sync::{SyncDirection, SyncedBranch, sync_branch};
 use workpot_core::services::sync_cmd::build_sync_command;
 use workpot_core::{AppContext, WorkpotError};
 
@@ -56,21 +54,26 @@ fn build_sync_command_substitutes_path_and_branch() {
 }
 
 #[test]
-fn run_repo_sync_rejects_unindexed_path() {
+fn sync_branch_rejects_unindexed_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
     let ctx = AppContext::open_with_paths(config_path, db_path).expect("open");
-    let err = run_repo_sync(&ctx, "/tmp/not-indexed", "main", SyncDirection::Push)
-        .expect_err("not indexed");
+    let err = sync_branch(
+        &ctx,
+        Path::new("/tmp/not-indexed"),
+        Some("main"),
+        SyncDirection::Push,
+    )
+    .expect_err("not indexed");
     assert!(
-        err.summary.to_lowercase().contains("not found"),
+        err.to_string().to_lowercase().contains("not found"),
         "expected not found, got: {err}"
     );
 }
 
 #[test]
-fn run_repo_sync_rejects_empty_branch() {
+fn sync_branch_rejects_empty_branch() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
@@ -78,13 +81,12 @@ fn run_repo_sync_rejects_empty_branch() {
     let (repo, path) = init_git_repo(dir.path(), "sync-empty-branch");
     make_commit(&repo, "init");
     ctx.register_manual(&path).expect("register");
-    let path_str = path.display().to_string();
-    let err = run_repo_sync(&ctx, &path_str, "", SyncDirection::Pull).expect_err("empty branch");
-    assert!(err.summary.contains("branch"));
+    let err = sync_branch(&ctx, &path, Some(""), SyncDirection::Pull).expect_err("empty branch");
+    assert!(err.to_string().contains("branch"));
 }
 
 #[test]
-fn run_repo_sync_push_success_refreshes_state() {
+fn sync_branch_push_success_refreshes_state() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
@@ -102,8 +104,7 @@ pull_cmd = "/usr/bin/true {path} {branch}"
     let (repo, path) = init_git_repo(dir.path(), "sync-push-ok");
     make_commit(&repo, "init");
     ctx.register_manual(&path).expect("register");
-    let path_str = path.canonicalize().expect("canon").display().to_string();
-    run_repo_sync(&ctx, &path_str, "main", SyncDirection::Push).expect("push sync");
+    sync_branch(&ctx, &path, Some("main"), SyncDirection::Push).expect("push sync");
     let repos = ctx.list_repos().expect("list");
     assert_eq!(repos.len(), 1);
     assert!(
@@ -114,7 +115,7 @@ pull_cmd = "/usr/bin/true {path} {branch}"
 }
 
 #[test]
-fn run_repo_sync_command_failure_returns_sync_failure() {
+fn sync_branch_tells_the_exit_status_of_a_silent_command() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
@@ -132,21 +133,15 @@ pull_cmd = "/usr/bin/true {path} {branch}"
     let (repo, path) = init_git_repo(dir.path(), "sync-fail");
     make_commit(&repo, "init");
     ctx.register_manual(&path).expect("register");
-    let path_str = path.canonicalize().expect("canon").display().to_string();
-    let err = run_repo_sync(&ctx, &path_str, "main", SyncDirection::Push).expect_err("push fail");
+    let err = sync_branch(&ctx, &path, Some("main"), SyncDirection::Push).expect_err("push fail");
     assert!(
-        err.summary.contains("exited with status"),
-        "expected exit status summary, got: {}",
-        err.summary
-    );
-    assert!(
-        !err.full_detail.is_empty() || err.summary.contains("false"),
-        "SyncFailure should carry detail or program name"
+        err.to_string().contains("exited with status"),
+        "expected exit status, got: {err}"
     );
 }
 
 #[test]
-fn run_repo_sync_success_refreshes_state() {
+fn sync_branch_success_refreshes_state() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
@@ -164,49 +159,11 @@ pull_cmd = "/usr/bin/true {path} {branch}"
     let (repo, path) = init_git_repo(dir.path(), "sync-ok");
     make_commit(&repo, "init");
     ctx.register_manual(&path).expect("register");
-    let path_str = path.canonicalize().expect("canon").display().to_string();
-    run_repo_sync(&ctx, &path_str, "main", SyncDirection::Pull).expect("sync");
+    sync_branch(&ctx, &path, Some("main"), SyncDirection::Pull).expect("sync");
     let repos = ctx.list_repos().expect("list");
     assert_eq!(repos.len(), 1);
     assert!(repos[0].branch.is_some(), "branch should be refreshed");
     assert!(repos[0].git_refreshed_at.is_some());
-}
-
-fn failure(printed: &str) -> SyncFailure {
-    WorkpotError::GitFailed(printed.to_string()).into()
-}
-
-#[test]
-fn failure_summary_names_the_git_rejection() {
-    let printed = "error: failed to push some refs to 'origin'\nhint: pull first";
-    let failure = failure(printed);
-    assert_eq!(failure.full_detail, printed);
-    assert_eq!(
-        failure.summary,
-        "error: failed to push some refs to 'origin'"
-    );
-}
-
-#[test]
-fn failure_summary_names_the_hk_step() {
-    let printed = "Running pre-push hooks\n✗ cargo-fmt-check\n  cargo fmt --check failed\n";
-    assert_eq!(
-        failure(printed).summary,
-        "pre-push hook failed: cargo-fmt-check"
-    );
-}
-
-#[test]
-fn failure_summary_is_the_last_line_otherwise() {
-    let printed = "remote: Permission denied\nfatal: unable to access\n";
-    assert_eq!(failure(printed).summary, "fatal: unable to access");
-}
-
-#[test]
-fn failure_summary_is_short() {
-    let summary = failure(&"x".repeat(250)).summary;
-    assert_eq!(summary.chars().count(), 201);
-    assert!(summary.ends_with('…'));
 }
 
 /// The clone `work` of `origin.git`, both with one commit on `main`, in a catalog.

@@ -1,14 +1,13 @@
 # Every tool the project needs, for local work and for CI.
-# Rust is pinned in rust-toolchain.toml and pnpm in package.json (`packageManager`).
+# Rust is pinned in rust-toolchain.toml.
 # Update the tools below with `mise upgrade --bump`; Dependabot does not read this file.
 
 [settings]
-idiomatic_version_file_enable_tools = ["rust", "pnpm"]
+idiomatic_version_file_enable_tools = ["rust"]
 lockfile = true
 lockfile_platforms = ["linux-x64", "macos-arm64"]
 
 [tools]
-node = "24"
 just = "1.60"
 lefthook = "2.3"
 gh = "2"

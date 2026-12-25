@@ -36,31 +36,6 @@ fn normalize_tag(tag: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-pub fn set_tags(conn: &Connection, repo_path: &str, tags: &[&str]) -> Result<()> {
-    ensure_repo_exists(conn, repo_path)?;
-    let normalized: Vec<String> = tags
-        .iter()
-        .map(|tag| normalize_tag(tag))
-        .collect::<Result<_>>()?;
-
-    let stored = list_tags_for_repo(conn, repo_path)?;
-    let tx = conn.unchecked_transaction()?;
-    for tag in stored.iter().filter(|tag| !normalized.contains(tag)) {
-        tx.execute(
-            "DELETE FROM repo_tags WHERE repo_path = ?1 AND tag = ?2",
-            params![repo_path, tag],
-        )?;
-    }
-    for tag in &normalized {
-        tx.execute(
-            "INSERT OR IGNORE INTO repo_tags (repo_path, tag) VALUES (?1, ?2)",
-            params![repo_path, tag],
-        )?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 pub fn add_tag(conn: &Connection, repo_path: &str, tag: &str) -> Result<()> {
     ensure_repo_exists(conn, repo_path)?;
     let tag = normalize_tag(tag)?;
@@ -87,19 +62,6 @@ pub fn list_tags_for_repo(conn: &Connection, repo_path: &str) -> Result<Vec<Stri
         conn.prepare("SELECT tag FROM repo_tags WHERE repo_path = ?1 ORDER BY tag COLLATE NOCASE")?;
     let tags = stmt
         .query_map(params![repo_path], |row| row.get(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(tags)
-}
-
-pub fn list_all_tags(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT tag FROM repo_tags
-         JOIN locations ON repo_tags.repo_path = locations.path
-         WHERE locations.excluded = 0
-         ORDER BY tag COLLATE NOCASE",
-    )?;
-    let tags = stmt
-        .query_map([], |row| row.get(0))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(tags)
 }
@@ -238,33 +200,5 @@ pub fn set_branch_hidden(
             params![repo_path, branch],
         )?;
     }
-    Ok(())
-}
-
-pub fn set_pin_order(conn: &Connection, items: &[(&str, i64)]) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    for (path, order) in items {
-        let pinned: i64 = tx
-            .query_row(
-                "SELECT pinned FROM locations WHERE path = ?1",
-                params![path],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| WorkpotError::NotFound((*path).to_string()))?;
-        if pinned == 0 {
-            return Err(WorkpotError::InvalidInput(format!(
-                "cannot set pin_order on unpinned repo: {path}"
-            )));
-        }
-        let updated = tx.execute(
-            "UPDATE locations SET pin_order = ?1 WHERE path = ?2 AND pinned = 1",
-            params![order, path],
-        )?;
-        if updated == 0 {
-            return Err(WorkpotError::NotFound((*path).to_string()));
-        }
-    }
-    tx.commit()?;
     Ok(())
 }

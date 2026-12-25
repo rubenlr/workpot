@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # List origin/dependabot/** short branch names after fetch --prune.
-# Dependabot refs are nested (e.g. origin/dependabot/npm_and_yarn/eslint-10.8.0);
+# Dependabot refs are nested (e.g. origin/dependabot/cargo/cargo-deps-0123456789);
 # for-each-ref '*' is one path segment only — use '**'.
 # stdout: JSON { "action", "branches": [...], "count": N }
 # exit 0 always when listing succeeds (including empty); 1 fatal

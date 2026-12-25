@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 const REPO_ROW_SELECT: &str = "SELECT path, name, registered_at, source, git_common_dir,
         branch, is_dirty, ahead, behind, git_refreshed_at, git_state_error, last_opened_at,
-        pinned, pin_order, notes, alias, convert_block_reason, head_commit";
+        pinned, pin_order, notes, alias, head_commit";
 
 fn new_repo_record(
     path: PathBuf,
@@ -38,7 +38,6 @@ fn new_repo_record(
         notes: None,
         tags: vec![],
         alias: None,
-        convert_block_reason: None,
     }
 }
 
@@ -52,7 +51,7 @@ fn repo_record_from_row(row: &Row<'_>) -> rusqlite::Result<RepoRecord> {
         source: row.get(3)?,
         git_common_dir: row.get(4)?,
         branch: row.get(5)?,
-        head_commit: row.get(17)?,
+        head_commit: row.get(16)?,
         is_dirty: row.get::<_, Option<i64>>(6)?.map(|v| v != 0),
         ahead: row.get(7)?,
         behind: row.get(8)?,
@@ -64,7 +63,6 @@ fn repo_record_from_row(row: &Row<'_>) -> rusqlite::Result<RepoRecord> {
         notes: row.get(14)?,
         tags: vec![],
         alias: row.get(15)?,
-        convert_block_reason: row.get(16)?,
     })
 }
 
@@ -229,7 +227,7 @@ pub fn catalog_launch_path(conn: &Connection, path: &Path) -> Result<PathBuf> {
     Ok(repo_path)
 }
 
-/// Record that a repo was opened from the tray (D-25).
+/// Record that a repo was opened (D-25).
 pub fn touch_last_opened_at(conn: &Connection, path: &Path) -> Result<()> {
     let path_key = repo_path_key(conn, path)?;
     let now = crate::services::git_state::unix_now_secs();
@@ -326,20 +324,6 @@ pub fn missing_repo_paths(conn: &Connection) -> Result<Vec<String>> {
         .into_iter()
         .filter(|path_key| !Path::new(path_key).exists())
         .collect())
-}
-
-/// Remove repos whose paths are gone. Returns rows deleted.
-pub fn prune_missing_repos(conn: &Connection) -> Result<u32> {
-    let paths = missing_repo_paths(conn)?;
-    let mut pruned = 0u32;
-    for path_key in paths {
-        let deleted = conn.execute("DELETE FROM locations WHERE path = ?1", params![path_key])?;
-        pruned += u32::try_from(deleted).unwrap_or(0);
-    }
-    if pruned > 0 {
-        log::info!("pruned {pruned} missing repo(s) from catalog");
-    }
-    Ok(pruned)
 }
 
 pub fn remove_repo(conn: &Connection, path: &Path) -> Result<()> {

@@ -255,42 +255,22 @@ fn line_ends_and_the_byte_order_mark_survive_a_change() {
     assert_eq!(scene.roots().len(), 1);
 }
 
-/// The user has not asked for a sync by opening the panel of the tray app.
+/// Two processes can have the same catalog open, each with a configuration of its own.
 #[test]
-fn look_at_the_catalog_keeps_repos_whose_root_is_gone() {
+fn sync_knows_what_another_process_has_changed() {
     let scene = Scene::new("");
-    let repo = scene.folder("code/api");
-    git_in(&repo, &["init", "-q", "-b", "main"]);
-    scene.state.roots_add(&scene.folder("code")).expect("add");
-
-    scene.edit("watch_roots = []\n");
-    scene.state.run_sync_full(false).expect("sync");
-    assert_eq!(scene.state.list_repos().expect("list").len(), 1);
-    // Neither does one that has never known the root.
     let other = open(scene.directory.path()).expect("state");
-    other.run_sync_full(false).expect("sync");
-    assert_eq!(scene.state.list_repos().expect("list").len(), 1);
+    let root = scene.folder("code");
+    git_in(&scene.folder("code/api"), &["init", "-q", "-b", "main"]);
 
-    scene.state.run_sync_full(true).expect("sync");
-    assert_eq!(scene.state.list_repos().expect("list").len(), 0);
-}
+    other.roots_add(&root).expect("add");
+    scene.state.run_sync_full().expect("sync");
+    assert_eq!(other.list_repos().expect("list").len(), 1);
+    assert_eq!(scene.roots(), [root.as_path()]);
 
-/// The tray app and the service have the same catalog, each with a configuration of its own.
-#[test]
-fn look_at_the_catalog_knows_what_another_process_has_changed() {
-    let tray = Scene::new("");
-    let service = open(tray.directory.path()).expect("state");
-    let root = tray.folder("code");
-    git_in(&tray.folder("code/api"), &["init", "-q", "-b", "main"]);
-
-    service.roots_add(&root).expect("add");
-    tray.state.run_sync_full(false).expect("sync");
-    assert_eq!(service.list_repos().expect("list").len(), 1);
-    assert_eq!(tray.roots(), [root.as_path()]);
-
-    service.roots_remove(&root, false).expect("remove");
-    tray.state.run_sync_full(false).expect("sync");
-    assert_eq!(service.list_repos().expect("list").len(), 0);
+    other.roots_remove(&root, false).expect("remove");
+    scene.state.run_sync_full().expect("sync");
+    assert_eq!(other.list_repos().expect("list").len(), 0);
 }
 
 #[test]
@@ -423,7 +403,7 @@ fn file_that_is_being_written_is_not_read_yet() {
     assert!(!scene.told().contains(&Change::ConfigInvalid));
 }
 
-/// Two processes, such as the service and the tray app, do not undo what the other one does.
+/// Two processes do not undo what the other one does.
 #[test]
 fn changes_from_two_processes_are_all_kept() {
     const CHANGES: usize = 10;
@@ -457,7 +437,7 @@ fn running_sync_goes_on_with_the_configuration_it_has() {
     git_in(&repo, &["init", "-q", "-b", "main"]);
     let with_root = format!("watch_roots = [\"{}\"]\nfetch = \"\"\n", code.display());
     scene.edit(&with_root);
-    scene.state.run_sync_full(true).expect("sync");
+    scene.state.run_sync_full().expect("sync");
     let repos = || scene.state.list_repos().expect("list").len();
     assert_eq!(repos(), 1, "a sync of the user begins with the edit");
 
@@ -530,7 +510,7 @@ fn running_sync_knows_what_a_command_changes_after_an_edit() {
         "watch_roots = [\"{}\"]\nfetch = \"\"\n",
         code.display()
     ));
-    scene.state.run_sync_full(true).expect("sync");
+    scene.state.run_sync_full().expect("sync");
     let edits = scene.state.config_edits();
     let asked = AtomicU32::new(0);
     let change_once = || {

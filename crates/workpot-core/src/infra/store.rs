@@ -50,7 +50,7 @@ pub fn database_file_candidates(db_path: &Path) -> [PathBuf; 3] {
 /// Delete `db_path` and SQLite WAL/SHM sidecars if present.
 ///
 /// Idempotent: missing files are skipped. Unlink failures (e.g. locked by a
-/// running tray process) are returned as [`crate::WorkpotError::Io`].
+/// running service) are returned as [`crate::WorkpotError::Io`].
 pub fn reset_database(db_path: &Path) -> Result<DatabaseReset> {
     let mut deleted = Vec::new();
     for path in database_file_candidates(db_path) {

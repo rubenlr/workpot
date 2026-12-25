@@ -20,14 +20,14 @@ fn bootstrap_locations_has_last_opened_at() {
     let (_dir, conn) = temp_db();
     conn.execute(
         "INSERT INTO locations (path, name, registered_at, source, git_common_dir, excluded)
-         VALUES ('/tmp/tray-test-repo', 'tray-test-repo', 1, 'manual', '/tmp/tray-test-repo/.git', 0)",
+         VALUES ('/tmp/test-repo', 'test-repo', 1, 'manual', '/tmp/test-repo/.git', 0)",
         [],
     )
     .expect("insert repo");
 
     let last_opened: Option<i64> = conn
         .query_row(
-            "SELECT last_opened_at FROM locations WHERE path = '/tmp/tray-test-repo'",
+            "SELECT last_opened_at FROM locations WHERE path = '/tmp/test-repo'",
             [],
             |row| row.get(0),
         )
@@ -156,10 +156,10 @@ fn config_rejects_max_visible_rows_out_of_range() {
 #[test]
 fn touch_last_opened_at_updates_row() {
     let (_dir, conn) = temp_db();
-    let path = PathBuf::from("/tmp/tray-touch-repo");
+    let path = PathBuf::from("/tmp/touch-repo");
     conn.execute(
         "INSERT INTO locations (path, name, registered_at, source, git_common_dir, excluded)
-         VALUES (?1, 'tray-touch-repo', 1, 'manual', '/tmp/.git', 0)",
+         VALUES (?1, 'touch-repo', 1, 'manual', '/tmp/.git', 0)",
         rusqlite::params![path.display().to_string()],
     )
     .expect("insert");
@@ -178,7 +178,7 @@ fn touch_last_opened_at_updates_row() {
 #[test]
 fn catalog_launch_path_resolves_non_excluded_repo() {
     let (_dir, conn) = temp_db();
-    let path_key = "/tmp/tray-indexed-launch-ok";
+    let path_key = "/tmp/indexed-launch-ok";
     conn.execute(
         "INSERT INTO locations (path, name, registered_at, source, git_common_dir, excluded)
          VALUES (?1, 'ok', 1, 'manual', '/tmp/.git', 0)",
@@ -204,7 +204,7 @@ fn catalog_launch_path_rejects_unknown_repo() {
 #[test]
 fn catalog_launch_path_rejects_excluded_repo() {
     let (_dir, conn) = temp_db();
-    let path_key = "/tmp/tray-indexed-launch-excluded";
+    let path_key = "/tmp/indexed-launch-excluded";
     conn.execute(
         "INSERT INTO locations (path, name, registered_at, source, git_common_dir, excluded)
          VALUES (?1, 'excluded', 1, 'manual', '/tmp/.git', 1)",
@@ -217,4 +217,48 @@ fn catalog_launch_path_rejects_excluded_repo() {
         WorkpotError::NotFound(key) => assert_eq!(key.as_str(), path_key),
         other => panic!("expected NotFound, got: {other:?}"),
     }
+}
+
+#[test]
+fn config_validate_rejects_stale_dirty_days_zero() {
+    let config = Config {
+        stale_dirty_days: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        config.validate().unwrap_err(),
+        "stale_dirty_days 0 must be between 1 and 365"
+    );
+}
+
+#[test]
+fn config_validate_rejects_stale_dirty_days_over_365() {
+    let config = Config {
+        stale_dirty_days: 366,
+        ..Default::default()
+    };
+    assert_eq!(
+        config.validate().unwrap_err(),
+        "stale_dirty_days 366 must be between 1 and 365"
+    );
+}
+
+#[test]
+fn config_validate_accepts_stale_dirty_days_seven() {
+    let config = Config {
+        stale_dirty_days: 7,
+        ..Default::default()
+    };
+    config.validate().expect("7 is valid");
+}
+
+#[test]
+fn config_default_stale_dirty_days_is_seven() {
+    assert_eq!(Config::default().stale_dirty_days, 7);
+}
+
+#[test]
+fn config_deserializes_missing_stale_dirty_days_to_seven() {
+    let config: Config = toml::from_str("watch_roots = []\nexcludes = []\n").expect("parse");
+    assert_eq!(config.stale_dirty_days, 7);
 }

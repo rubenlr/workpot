@@ -18,7 +18,7 @@ use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInf
 use workpot_core::services::remote_prune;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
-use workpot_core::{AppContext, RepoTurn, SyncDirection, run_repo_sync};
+use workpot_core::{AppContext, RepoTurn, SyncDirection, sync_branch};
 
 const HANG: Duration = Duration::from_secs(20);
 
@@ -274,7 +274,6 @@ fn repos_keep_their_tags_when_they_are_converted_while_syncs_run() {
         scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
                 ctx.run_local_catalog_sync().expect("sync");
-                ctx.refresh_all_git_state().expect("refresh");
             }
         });
         let convert =
@@ -325,13 +324,7 @@ fn config_write_finishes_during_a_push() {
 
     let pusher = Arc::clone(&ctx);
     let push = thread::spawn(move || {
-        run_repo_sync(
-            &pusher,
-            &key.display().to_string(),
-            "main",
-            SyncDirection::Push,
-        )
-        .is_ok()
+        sync_branch(&pusher, &key, Some("main"), SyncDirection::Push).is_ok()
     });
     wait_for(&pushing);
     let (written, wait_for_write) = mpsc::channel();

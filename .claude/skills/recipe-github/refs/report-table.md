@@ -17,10 +17,10 @@ Emit one markdown table at Close. One row per Dependabot branch processed (inclu
 
 ## Semantics (non-negotiable)
 
-- **deprecated** is about **code usage of dependency APIs** (names / signatures), not “this npm/crate package is deprecated.”
+- **deprecated** is about **code usage of dependency APIs** (names / signatures), not “this crate is deprecated.”
 - **trigger sites** = number of **discrete trigger sites** updated because of the bump:
   - Each **call / usage** of a deprecated method/function/class that was migrated counts as **1**, whether the same symbol or different symbols.
-  - Each **build-break site** fixed (one diagnostic / one broken usage that had to change for the tree to compile/typecheck) counts as **1**.
+  - Each **build-break site** fixed (one diagnostic / one broken usage that had to change for the tree to compile) counts as **1**.
   - Example: one deprecated method used in two places → `deprecated` may be `1`, `trigger sites` is `2`. Class length before/after is irrelevant.
 - **Never** use lines-of-code, hunk size, or file count as `trigger_sites`.
 - Integers only; source of truth is agent-reported site counts aggregated by `measure-trigger-sites.sh`. If unknown, put `?` and escalate — do not guess from diffs.
@@ -28,7 +28,7 @@ Emit one markdown table at Close. One row per Dependabot branch processed (inclu
 ## Example
 
 ```markdown
-| Branch                            | Merge        | Conflicts | Deprecations      | Verify | Deleted | deprecated | trigger sites |
-| --------------------------------- | ------------ | --------- | ----------------- | ------ | ------- | ---------- | ------------- |
-| dependabot/npm_and_yarn/foo-1.2.3 | ok `abc1234` | —         | migrate `def5678` | pass   | yes     | 1          | 2             |
+| Branch                                 | Merge        | Conflicts | Deprecations      | Verify | Deleted | deprecated | trigger sites |
+| -------------------------------------- | ------------ | --------- | ----------------- | ------ | ------- | ---------- | ------------- |
+| dependabot/cargo/cargo-deps-0123456789 | ok `abc1234` | —         | migrate `def5678` | pass   | yes     | 1          | 2             |
 ```

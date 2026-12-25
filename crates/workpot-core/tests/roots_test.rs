@@ -518,7 +518,7 @@ fn roots_remove_keeps_a_worktree_that_another_root_still_accounts_for() {
     ctx.roots_add(&bare_root).expect("add bare root");
     ctx.roots_add(&worktree_root).expect("add worktree root");
     let worktree_key = worktree.display().to_string();
-    ctx.set_tags(&worktree_key, &["kept"]).expect("tag");
+    ctx.add_tag(&worktree_key, "kept").expect("tag");
 
     // Its bare repo stays under a root, and that brings it in.
     ctx.roots_remove(&worktree_root, false)

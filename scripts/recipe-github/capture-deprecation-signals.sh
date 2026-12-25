@@ -28,16 +28,6 @@ if command -v cargo >/dev/null 2>&1; then
   grep -iE 'deprecated|deprecation' "$TMP" 2>/dev/null | head -n 80 >>"$RAW" || true
 fi
 
-# JS/TS: tsc lines that mention deprecated APIs (non-fatal; skip package-manager noise)
-if [[ -f package.json ]] && command -v pnpm >/dev/null 2>&1; then
-  set +e
-  pnpm exec tsc --noEmit --pretty false 2>"$TMP" >/dev/null
-  set -e
-  grep -iE 'deprecated|deprecation' "$TMP" 2>/dev/null \
-    | grep -viE 'deprecated subdependenc|deprecated package' \
-    | head -n 40 >>"$RAW" || true
-fi
-
 signals=()
 while IFS= read -r line; do
   [[ -z "$line" ]] && continue
@@ -84,7 +74,7 @@ PY
 
 deprecated="$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$parse_out")"
 sig_json="$(recipe_github_json_string_array "${signals[@]+"${signals[@]}"}")"
-notes="merge_subject=$(recipe_github_json_escape "$merge_subject"); scan=API symbols (methods/functions/classes) from clippy/tsc; excludes package-deprecation notices"
+notes="merge_subject=$(recipe_github_json_escape "$merge_subject"); scan=API symbols (methods/functions/classes) from clippy; excludes package-deprecation notices"
 
 printf '{"action":"capture-deprecation-signals","signals":%s,"symbols":%s,"deprecated":%s,"notes":%s,"count":%s}\n' \
   "$sig_json" \

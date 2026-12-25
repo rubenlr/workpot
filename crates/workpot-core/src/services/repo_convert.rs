@@ -1,4 +1,4 @@
-use crate::domain::config::{MigrationConfig, ProjectNameSource, RepoLayout};
+use crate::domain::config::{MigrationConfig, ProjectNameSource};
 use crate::domain::{BRANCH_UNBORN, Config, RepoRecord};
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
@@ -92,28 +92,7 @@ pub fn resolve_project_name(config: &MigrationConfig, record: &RepoRecord) -> St
     }
 }
 
-pub fn convert_target_for_record(
-    migration: &MigrationConfig,
-    is_bare: bool,
-) -> Option<ConvertTarget> {
-    if is_bare {
-        if migration.allow_conversion_to_local_repo
-            || migration.default_repo_layout == RepoLayout::Local
-        {
-            Some(ConvertTarget::Local)
-        } else {
-            None
-        }
-    } else if migration.allow_conversion_to_bare_repo
-        || migration.default_repo_layout == RepoLayout::Bare
-    {
-        Some(ConvertTarget::Bare)
-    } else {
-        None
-    }
-}
-
-/// Volatile git state — always run live (never persist).
+/// Volatile git state, which can change at any time.
 pub fn run_volatile_preflight(path: &Path) -> Result<PreflightResult> {
     let canonical = path
         .canonicalize()
@@ -144,7 +123,7 @@ pub fn run_volatile_preflight(path: &Path) -> Result<PreflightResult> {
     Ok(PreflightResult::Ready)
 }
 
-/// Structural blockers only — safe to persist during index.
+/// Structural blockers only: what the layout and the paths tell, without a look at the git state.
 pub fn assess_structural_blockers(
     conn: &Connection,
     config: &Config,
@@ -218,61 +197,6 @@ pub fn assess_conversion_readiness(
         return Ok(structural);
     }
     run_volatile_preflight(path)
-}
-
-pub fn persist_structural_preflight_for_repo(
-    conn: &Connection,
-    config: &Config,
-    path: &Path,
-) -> Result<()> {
-    let canonical = path
-        .canonicalize()
-        .map_err(|e| WorkpotError::InvalidPath(format!("{}: {e}", path.display())))?;
-    let path_key = canonical.display().to_string();
-    let record = catalog::get_repo_by_path(conn, &path_key)?;
-    persist_structural_preflight_for_record(conn, config, &canonical, &path_key, &record)
-}
-
-fn persist_structural_preflight_for_record(
-    conn: &Connection,
-    config: &Config,
-    canonical: &Path,
-    path_key: &str,
-    record: &RepoRecord,
-) -> Result<()> {
-    let is_bare = is_bare_repo(canonical);
-    let reason = match convert_target_for_record(&config.migration, is_bare) {
-        Some(target) => {
-            let result = assess_structural_preflight(config, canonical, target, record)?;
-            if result == PreflightResult::Ready {
-                None
-            } else {
-                Some(preflight_message(&result))
-            }
-        }
-        None => None,
-    };
-    conn.execute(
-        "UPDATE locations SET convert_block_reason = ?1 WHERE path = ?2",
-        params![reason, path_key],
-    )?;
-    Ok(())
-}
-
-pub fn persist_all_structural_preflight(conn: &Connection, config: &Config) -> Result<()> {
-    let repos = catalog::list_repos(conn)?;
-    for record in repos {
-        if !record.path.exists() {
-            continue;
-        }
-        let canonical = record
-            .path
-            .canonicalize()
-            .map_err(|e| WorkpotError::InvalidPath(format!("{}: {e}", record.path.display())))?;
-        let path_key = canonical.display().to_string();
-        persist_structural_preflight_for_record(conn, config, &canonical, &path_key, &record)?;
-    }
-    Ok(())
 }
 
 fn blocked_from_preflight_error(err: WorkpotError) -> PreflightResult {
@@ -358,12 +282,12 @@ pub fn catalog_path_swap(
         "INSERT INTO locations (
             path, name, registered_at, source, excluded, git_common_dir,
             branch, is_dirty, ahead, behind, git_refreshed_at, git_state_error,
-            last_opened_at, pinned, pin_order, notes, alias, convert_block_reason
+            last_opened_at, pinned, pin_order, notes, alias
          )
          SELECT
             ?1, ?2, registered_at, source, excluded, ?3,
             NULL, NULL, NULL, NULL, NULL, NULL,
-            last_opened_at, pinned, pin_order, notes, alias, NULL
+            last_opened_at, pinned, pin_order, notes, alias
          FROM locations WHERE path = ?4",
         params![new_key, new_name, new_git_common_dir, old_key],
     )?;
@@ -814,7 +738,7 @@ fn record_conversion(
         let updated = conn.execute(
             "UPDATE locations SET name=?1, git_common_dir=?2,
              branch=NULL, head_commit=NULL, is_dirty=NULL, ahead=NULL, behind=NULL,
-             git_refreshed_at=NULL, git_state_error=NULL, convert_block_reason=NULL
+             git_refreshed_at=NULL, git_state_error=NULL
              WHERE path=?3",
             params![new_name, new_git_common_dir, prepared.path_key],
         )?;
