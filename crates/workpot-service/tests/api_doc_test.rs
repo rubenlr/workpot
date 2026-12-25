@@ -37,7 +37,7 @@ fn documented(header: &str) -> BTreeSet<String> {
 }
 
 fn check(header: &str, known: &[&str]) {
-    let known: BTreeSet<String> = known.iter().map(|name| name.to_string()).collect();
+    let known: BTreeSet<String> = known.iter().copied().map(String::from).collect();
     assert_eq!(
         documented(header),
         known,
