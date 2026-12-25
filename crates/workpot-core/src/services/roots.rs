@@ -1,8 +1,7 @@
 use crate::AppState;
-use crate::domain::SOURCE_SCAN;
 use crate::error::{Result, WorkpotError};
 use crate::services::local_catalog_sync::LocalCatalogSyncSummary;
-use crate::services::paths;
+use crate::services::{catalog, paths};
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
@@ -48,8 +47,13 @@ pub fn list_roots(state: &AppState) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Also removes a root whose folder is gone.
 pub fn remove_root(state: &AppState, path: &Path, skip_prune: bool) -> Result<()> {
-    let canonical = canonicalize_watch_root(path)?;
+    let is_configured = list_roots(state).iter().any(|root| root == path);
+    let canonical = match canonicalize_watch_root(path) {
+        Err(_) if is_configured => path.to_path_buf(),
+        result => result?,
+    };
     let (position, removed) = state.update_config(|config| {
         let position = config
             .watch_roots
@@ -80,26 +84,35 @@ pub fn reload_config(state: &AppState) -> Result<()> {
     Ok(())
 }
 
+/// Call it when `root` is no longer in the configuration.
 fn prune_scan_repos_under_root(state: &AppState, root: &Path) -> Result<u32> {
-    state.with_write_connection(|conn| prune_scan_repos_under_root_conn(conn, root))
+    let remaining_roots = state.config()?.watch_roots.clone();
+    state.with_write_connection(|conn| {
+        prune_scan_repos_under_root_conn(conn, root, &remaining_roots)
+    })
 }
 
-/// Delete scan-sourced repos whose canonical path is under `root` (D-21). Prefix match in Rust only.
-fn prune_scan_repos_under_root_conn(conn: &Connection, root: &Path) -> Result<u32> {
-    let root_canon = root
-        .canonicalize()
-        .map_err(|e| WorkpotError::InvalidPath(format!("{}: {e}", root.display())))?;
-
-    let mut stmt = conn.prepare("SELECT path FROM locations WHERE source = ?1")?;
-    let paths: Vec<String> = stmt
-        .query_map(params![SOURCE_SCAN], |row| row.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-
+/// Delete the scan-sourced repos that only `root` accounts for (D-21): those under it, and linked
+/// worktrees elsewhere whose bare repo is under it. Prefix match in Rust only.
+fn prune_scan_repos_under_root_conn(
+    conn: &Connection,
+    root: &Path,
+    remaining_roots: &[PathBuf],
+) -> Result<u32> {
     let mut removed = 0u32;
-    for path_key in paths {
-        let repo_path = Path::new(&path_key);
-        if paths::path_under_root(repo_path, &root_canon) {
-            conn.execute("DELETE FROM locations WHERE path = ?1", params![path_key])?;
+    for repo in catalog::list_scanned_repos(conn)? {
+        // The scan finds a repo by its own path or by that of its bare repo.
+        let is_found_under = |root: &Path| {
+            [Some(&repo.path_key), repo.bare_repo.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|path| paths::path_under_root(Path::new(path), root))
+        };
+        if is_found_under(root) && !remaining_roots.iter().any(|r| is_found_under(r)) {
+            conn.execute(
+                "DELETE FROM locations WHERE path = ?1",
+                params![repo.path_key],
+            )?;
             removed += 1;
         }
     }

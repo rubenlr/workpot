@@ -210,6 +210,13 @@ pub fn make_bare(dir: &Path, name: &str) -> PathBuf {
     bare
 }
 
+/// Add a linked worktree of `repo` at `path` on a new branch.
+#[allow(dead_code)]
+pub fn add_worktree(repo: &Path, path: &Path, branch: &str) {
+    let path = path.to_str().expect("utf-8 path");
+    git_in(repo, &["worktree", "add", "-q", "-b", branch, path, "main"]);
+}
+
 /// Listing with one `acme/platform/<name>` entry per bare repo (clone URLs = the bare path).
 #[allow(dead_code)]
 pub fn listing_for(names: &[&str], bares: &[PathBuf]) -> Vec<RemoteRepoInfo> {
