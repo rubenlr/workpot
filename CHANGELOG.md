@@ -30,7 +30,7 @@ brew services start workpot
 
 ### Added
 
-- **Service** — `workpot serve` owns the catalog and answers on a Unix socket that only you can open. The first command that needs it starts it, and it then runs until you stop it with `workpot serve --stop`. `brew services` can start it at login and after a crash.
+- **Service** — `workpot serve` owns the catalog and answers on a Unix socket that only you can open. The first command that needs it starts it, and it then runs until you stop it with `workpot serve --stop`. `brew services` can start it at login and after a crash; then stop it with `brew services stop workpot`.
 - **Background sync** — a commit or a branch switch in a repo that is pinned or was opened in the last 14 days shows up within seconds, an edited file within about a minute. Every 30 minutes the service runs a full sync, which fetches all repos and clones for sources with `clone_policy = "auto"`. The new `[service]` settings change this; `full_sync_minutes = 0` turns the full sync off.
 - **`workpot status`** — whether the service runs, the last syncs, how many repos are dirty, ahead or behind, and problems such as a failed sync.
 - **`--json`** for `list`, `search` and `status`. [docs/json-output.md](https://github.com/rubenlr/workpot/blob/v0.1.0/docs/json-output.md) describes every key.
