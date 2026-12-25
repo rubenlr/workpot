@@ -492,7 +492,7 @@ fn repo_that_somebody_works_on_is_looked_at_afterwards() {
     let repo = env.repo("api");
     env.start();
     env.pin(&repo);
-    wait_for("the watch", || env.system.watches(&repo.join(".git")));
+    wait_for("the first look", || env.record(&repo).head_commit.is_some());
     let before = env.record(&repo).head_commit;
 
     let turn = RepoTurn::wait(&repo);
@@ -680,6 +680,9 @@ fn edit_applies_to_the_active_projects_and_the_timer() {
 
     env.settle();
     env.pass(30 * MINUTE);
+    env.settle();
+    // Is overdue when the steps above took long, and then waits for a minute.
+    env.pass(MINUTE);
     wait_for("the sync", || env.syncs() == 1);
 }
 
