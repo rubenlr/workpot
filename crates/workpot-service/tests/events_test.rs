@@ -376,9 +376,19 @@ fn subscribers_have_places_of_their_own() {
     let hello = third.ask(r#"{"protocol":1,"id":2,"method":"service.hello"}"#);
     assert_eq!(hello["id"], 2, "still good for other requests");
 
-    // No heartbeat comes for a long time, and the place of a client that left is free all the same.
+    // No heartbeat comes before `HANG` is over, and the place of a client that left is free all the
+    // same. Not always at once: a process that another test starts holds a copy of the connection
+    // until it runs its program.
     drop(subscribers.pop());
-    let accepted = third.ask(SUBSCRIBE);
+    let deadline = Instant::now() + HANG;
+    let accepted = loop {
+        let answer = third.ask(SUBSCRIBE);
+        if answer["error"]["code"] != error_code::TOO_MANY_SUBSCRIBERS {
+            break answer;
+        }
+        assert!(Instant::now() < deadline, "the place was never free");
+        thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(accepted["result"]["seq"], 0, "{accepted}");
     service.client().hello().expect("place for a command");
 }

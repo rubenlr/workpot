@@ -8,11 +8,14 @@ updates:
   # Each ecosystem has three groups, and each group gets one PR: minor and patch
   # updates, major updates (these often need code changes), and security updates.
   # A group covers version updates only unless it sets `applies-to`.
+  # Without `rebase-strategy: disabled`, Dependabot runs again after each merge that
+  # conflicts with one of its PRs. Comment `@dependabot rebase` on a PR to update it.
   # Update JS deps (pnpm-lock.yaml via npm ecosystem) + Rust cargo
   - package-ecosystem: "npm"
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    rebase-strategy: "disabled"
     groups:
       npm-deps:
         patterns: ["*"]
@@ -27,6 +30,7 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    rebase-strategy: "disabled"
     groups:
       cargo-deps:
         patterns: ["*"]
@@ -45,6 +49,7 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    rebase-strategy: "disabled"
     groups:
       actions:
         patterns: ["*"]
