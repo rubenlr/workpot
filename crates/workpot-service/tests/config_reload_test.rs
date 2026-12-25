@@ -141,6 +141,12 @@ fn file_elsewhere_behind_a_link_is_watched_as_well() {
     scene.wait_for_max_pinned(7);
     replace(&other, &config_with(8));
     scene.wait_for_max_pinned(8);
+
+    // As `git stash` does for a moment. The regular look would come too late.
+    fs::remove_file(&other).expect("remove");
+    wait_for("the problem", || scene.config_problem().is_some());
+    fs::write(&other, config_with(9)).expect("write");
+    scene.wait_for_max_pinned(9);
 }
 
 #[test]
@@ -211,6 +217,45 @@ fn edit_followed_by_a_command_keeps_both() {
     assert!(on_disk.starts_with("# by hand\n"), "{on_disk}");
     let stored = scene.workspace.open_state().config_snapshot();
     assert_eq!(stored.expect("config"), scene.config());
+}
+
+/// Two requests for the same sync share one, but only when both know the same configuration.
+#[test]
+fn sync_right_after_an_edit_does_not_join_one_that_does_not_know_it() {
+    let scene = Scene::new("");
+    let old = scene.folder("old");
+    let new = scene.folder("new");
+    git_repo(&old.join("api"));
+    git_repo(&new.join("web"));
+    let started = scene.workspace.path("started");
+    let go = scene.workspace.path("go");
+    let script = scene.workspace.path("fetch.sh");
+    let wait = format!(
+        "touch {}\nwhile [ ! -e {} ]; do sleep 0.02; done\n",
+        started.display(),
+        go.display()
+    );
+    fs::write(&script, wait).expect("script");
+    let config = |roots: &[&Path]| {
+        let script = script.display();
+        format!("watch_roots = {roots:?}\nfetch = \"/bin/sh {script} {{path}}\"\n")
+    };
+    let roots = || scene.client().list_roots().expect("roots").len();
+    scene.edit(&config(&[&old]));
+    wait_for("the first edit", || roots() == 1);
+
+    thread::scope(|scope| {
+        let first = scope.spawn(|| scene.client().sync_local().expect("sync"));
+        wait_for("the first sync", || started.exists());
+        scene.edit(&config(&[&old, &new]));
+        let second = scope.spawn(|| scene.client().sync_local().expect("sync"));
+        // Only the second request can know the edit this soon, or it is known already.
+        wait_for("the second edit", || roots() == 2);
+        fs::write(&go, "").expect("go");
+        first.join().expect("first");
+        second.join().expect("second");
+    });
+    assert_eq!(scene.client().list_repos().expect("list").len(), 2);
 }
 
 #[test]

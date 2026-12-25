@@ -533,13 +533,12 @@ fn deliver(background: &Background, result: DebounceEventResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scheduler::SystemClock;
 
     const SECOND: Duration = Duration::from_secs(1);
 
     #[test]
     fn projects_that_take_long_are_looked_at_less_often() {
-        let background = Background::new(Box::new(SystemClock), start_watcher(), start_watcher());
+        let background = Background::of_this_system();
         let mut watch = Watch::new(&background);
         watch.projects.push(Watched::new(ActiveProject {
             git_common_dir: PathBuf::from("/code/api/.git"),

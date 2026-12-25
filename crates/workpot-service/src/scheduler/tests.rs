@@ -11,9 +11,10 @@ use notify::event::{CreateKind, Event, EventKind, Flag, ModifyKind};
 use notify::{ErrorKind, PathOp, UpdatePathsError};
 use notify_debouncer_full::DebouncedEvent;
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
+use std::time::SystemTime;
 use workpot_core::domain::config::{GitProtocol, RemoteSource};
 use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo, Wanted};
 use workpot_core::services::repo_convert::ConvertTarget;
@@ -106,9 +107,12 @@ impl FakeSystem {
     }
 }
 
-/// Edits of the configuration are found when the service wakes up, see [`Env::pass`].
-fn nothing_to_watch_with() -> StartWatcher {
-    Box::new(|_| Err(notify::Error::generic("no watcher for this")))
+/// Finds edits of the configuration only when the service wakes up, see [`Env::pass`].
+fn slow_look() -> ConfigLook {
+    ConfigLook {
+        start_watcher: Box::new(|_| Err(notify::Error::generic("no watcher for this"))),
+        interval: 2 * HANG,
+    }
 }
 
 /// A host that never answers. Whoever asks waits until the answer is not wanted any more.
@@ -149,10 +153,7 @@ struct Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        self.shutdown.trigger();
-        if let Some(server) = self.server.take() {
-            let _joined = server.join();
-        }
+        self.stop();
     }
 }
 
@@ -163,14 +164,18 @@ impl Env {
             .tempdir_in("/tmp")
             .expect("tempdir");
         let config = format!("[service]\n{service_config}\n");
-        fs::write(directory.path().join("config.toml"), config).expect("config");
+        let file = directory.path().join("config.toml");
+        fs::write(&file, config).expect("config");
+        // Long ago, or it would hold up the first sync.
+        let file = File::options().write(true).open(file).expect("open");
+        file.set_modified(SystemTime::UNIX_EPOCH).expect("time");
         let clock = Arc::new(TestClock(Mutex::new(1000 * MINUTE)));
         let system = Arc::new(FakeSystem::default());
         Self {
             background: Background::new(
                 Box::new(Arc::clone(&clock)),
                 system.starter(),
-                nothing_to_watch_with(),
+                slow_look(),
             ),
             shutdown: Arc::new(Shutdown::new().expect("shutdown")),
             directory,
@@ -211,6 +216,13 @@ impl Env {
         .expect("bind")
         .with_limits(Limits::default());
         self.server = Some(thread::spawn(move || server.run()));
+    }
+
+    fn stop(&mut self) {
+        self.shutdown.trigger();
+        if let Some(server) = self.server.take() {
+            let _joined = server.join();
+        }
     }
 
     fn client(&self) -> Client {
@@ -570,9 +582,82 @@ fn sync_of_the_user_counts_and_zero_means_never() {
     assert_eq!(env.syncs(), 0);
 }
 
-/// There is no watcher for the configuration here, so only the regular look can find it.
+/// Nothing tells of the edit, so only the regular look can find it.
 #[test]
-fn edit_is_found_without_a_watcher_and_its_values_apply() {
+fn edit_is_found_without_a_watcher() {
+    let mut env = Env::new(NO_SYNC);
+    let look = ConfigLook {
+        interval: Duration::from_millis(50),
+        ..slow_look()
+    };
+    env.background = Background::new(Box::new(Arc::clone(&env.clock)), env.system.starter(), look);
+    env.start();
+
+    env.edit("active_days = 0");
+    wait_for("the edit", || env.uses_active_days(0));
+}
+
+#[test]
+fn broken_config_watcher_is_not_replaced_all_the_time() {
+    let mut env = Env::new(NO_SYNC);
+    let starts = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&starts);
+    let system = Arc::new(FakeSystem::default());
+    let look = ConfigLook {
+        start_watcher: Box::new(move |mut on_events| {
+            count.fetch_add(1, Ordering::SeqCst);
+            on_events(Err(vec![notify::Error::generic("broken")]));
+            Ok(Box::new(FakeWatcher(Arc::clone(&system))))
+        }),
+        ..slow_look()
+    };
+    env.background = Background::new(Box::new(Arc::clone(&env.clock)), env.system.starter(), look);
+    env.start();
+
+    // Each of these makes the thread go round once more.
+    for active_days in 1..5 {
+        env.edit(&format!("active_days = {active_days}"));
+        env.background.wake();
+        wait_for("the edit", || env.uses_active_days(active_days));
+    }
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+/// The user may have removed a watch root by mistake while no service ran.
+#[test]
+fn sync_after_a_restart_leaves_time_after_an_edit() {
+    let mut env = Env::new("full_sync_minutes = 30");
+    env.start();
+    env.client().sync_full().expect("sync");
+    env.stop();
+    let state = env.open_state();
+    let long_ago = "UPDATE local_catalog_sync_runs SET started_at = 1, finished_at = 1";
+    let changed = state
+        .db()
+        .with_write(|conn| Ok(conn.execute(long_ago, [])?));
+    assert_eq!(changed.expect("backdate"), 1);
+    drop(state);
+
+    env.edit("full_sync_minutes = 30");
+    env.background = Background::new(
+        Box::new(Arc::clone(&env.clock)),
+        env.system.starter(),
+        slow_look(),
+    );
+    env.shutdown = Arc::new(Shutdown::new().expect("shutdown"));
+    env.start();
+    env.settle();
+    env.pass(20 * MINUTE);
+    env.settle();
+    env.pass(5 * MINUTE);
+    env.settle();
+    assert_eq!(env.syncs(), 1, "too early");
+    env.pass(5 * MINUTE);
+    wait_for("the sync", || env.syncs() == 2);
+}
+
+#[test]
+fn edit_applies_to_the_active_projects_and_the_timer() {
     let mut env = Env::new(NO_SYNC);
     let repo = env.repo("api");
     env.start();
@@ -643,7 +728,7 @@ fn failed_sync_waits_as_long_as_any_other() {
     env.background = Background::new(
         Box::new(Arc::clone(&env.clock)),
         system.starter(),
-        nothing_to_watch_with(),
+        slow_look(),
     );
     env.shutdown = Arc::new(Shutdown::new().expect("shutdown"));
     env.start();

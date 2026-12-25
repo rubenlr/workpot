@@ -249,8 +249,10 @@ impl Drop for Draft<'_> {
     }
 }
 
+/// Nobody else has a file of this name.
 fn draft_path(target: &Path) -> PathBuf {
-    target.with_extension("tmp")
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    target.with_file_name(format!(".{name}.workpot-draft"))
 }
 
 /// Also when nobody can tell its age: then it is gone, or the clock was set back.
@@ -273,7 +275,11 @@ fn remove_draft(draft: &Path) {
 /// Remove what a crash has left between writing and replacing.
 pub(crate) fn remove_left_draft(path: &Path) {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    remove_draft(&draft_path(&target));
+    let draft = draft_path(&target);
+    // Another process may be writing it right now.
+    if draft.exists() && is_stale(&draft) {
+        remove_draft(&draft);
+    }
 }
 
 /// Rewrite the file so that it says `config`, and keep everything else in it.
@@ -294,7 +300,7 @@ pub(crate) fn save(path: &Path, config: &Config) -> Result<()> {
 pub(crate) fn with_changes(raw: &str, before: &Config, after: &Config) -> Result<String> {
     let mut document = config_doc::parse_document(raw)?;
     config_doc::apply_changes(&mut document, before, after);
-    let text = document.to_string();
+    let text = like(raw, &document.to_string());
     if parse(&text)? == *after {
         Ok(text)
     } else {
@@ -302,6 +308,20 @@ pub(crate) fn with_changes(raw: &str, before: &Config, after: &Config) -> Result
             "cannot make this change in config.toml; please edit the file".into(),
         ))
     }
+}
+
+/// `text` with the line ends and the byte order mark of `raw`, which the document does not keep.
+pub(crate) fn like(raw: &str, text: &str) -> String {
+    const MARK: char = '\u{feff}';
+    let lines = raw.matches('\n').count();
+    let mut text = text.replace("\r\n", "\n");
+    if lines > 0 && raw.matches("\r\n").count() == lines {
+        text = text.replace('\n', "\r\n");
+    }
+    if raw.starts_with(MARK) && !text.starts_with(MARK) {
+        text.insert(0, MARK);
+    }
+    text
 }
 
 pub(crate) fn replace_or_fail(path: &Path, old: &Content, text: &str) -> Result<()> {

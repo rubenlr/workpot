@@ -64,20 +64,26 @@ fn default_config_seeds_code_and_dev_when_present() {
 }
 
 #[test]
-fn open_removes_stale_config_tmp() {
+fn open_removes_a_draft_that_a_crash_has_left() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let db_path = dir.path().join("workpot.db");
-    let tmp_path = dir.path().join("config.tmp");
+    let tmp_path = dir.path().join(".config.toml.workpot-draft");
 
     fs::write(&config_path, "watch_roots = []\nexcludes = []\n").expect("seed config");
     fs::write(&tmp_path, "partial write").expect("seed stale tmp");
+    let open = || AppContext::open_with_paths(config_path.clone(), db_path.clone()).expect("open");
+    open();
+    assert!(tmp_path.exists(), "another process may be writing it");
 
-    let _ctx = AppContext::open_with_paths(config_path, db_path).expect("open");
-    assert!(
-        !tmp_path.exists(),
-        "stale config.tmp should be removed on open"
-    );
+    let tmp = fs::File::options()
+        .write(true)
+        .open(&tmp_path)
+        .expect("open");
+    tmp.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .expect("time");
+    open();
+    assert!(!tmp_path.exists(), "stale draft should be removed on open");
 }
 
 #[test]

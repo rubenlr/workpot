@@ -145,7 +145,8 @@ impl AppState {
         result
     }
 
-    /// Why the file is not in use as it is now. Holds nothing from the file but names of keys.
+    /// Why the file is not in use as it is now. Does not quote lines or values of a wrong type, since
+    /// there can be a password in them. Invalid globs, names and numbers are in it.
     pub fn config_problem(&self) -> Option<String> {
         self.config.problem()
     }
@@ -225,10 +226,15 @@ impl AppState {
         self.run_sync_full(true).map(|s| s.local)
     }
 
-    /// Full sync with remote + local summaries. `force_remote = false` honours
-    /// `remote_sync_ttl_minutes` (used by tray panel open).
+    /// Full sync with remote + local summaries. `force_remote = false` is for when the user has not
+    /// asked for a sync (tray panel open): it honours `remote_sync_ttl_minutes`, and leaves an edit
+    /// of the file for later, because that can make a sync remove repos.
     pub fn run_sync_full(&self, force_remote: bool) -> Result<sync::FullSyncSummary> {
-        self.start_wanted_sync();
+        if force_remote {
+            self.start_wanted_sync();
+        } else {
+            self.config.start_sync();
+        }
         sync::run_full(
             &self.db,
             &|| self.config.for_sync(),
@@ -642,7 +648,7 @@ pub fn annotate_config_comments(path: &Path) -> Result<usize> {
     let mut doc = config_doc::parse_document(raw)?;
     let added = config_doc::add_missing_comments(&mut doc);
     if added > 0 {
-        config_file::replace_or_fail(path, &content, &doc.to_string())?;
+        config_file::replace_or_fail(path, &content, &config_file::like(raw, &doc.to_string()))?;
     }
     Ok(added)
 }

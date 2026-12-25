@@ -5,10 +5,11 @@ use crate::domain::config::{ProjectNameSource, RemoteSource, RepoLayout};
 use crate::error::Result;
 use crate::infra::config_file;
 use std::collections::HashMap;
-use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, RawString, Table, TableLike, Value};
+use toml_edit::{
+    Array, ArrayOfTables, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value,
+};
 
 const SETTINGS_TEMPLATE: &str = include_str!("settings.template.toml");
 
@@ -517,7 +518,7 @@ fn set_string_array(item: &mut Item, values: &[String]) {
         array.clear();
     }
     for value in &values[array.len()..] {
-        push_element(array, value);
+        push_element(array, value.into());
     }
 }
 
@@ -552,7 +553,7 @@ fn remove_element(array: &mut Array, index: usize) {
 }
 
 /// On a line of its own when the last element has one.
-fn push_element(array: &mut Array, text: &str) {
+fn push_element(array: &mut Array, element: Value) {
     let last = array.iter().last();
     let own_line = last.and_then(|last| {
         let prefix = last.decor().prefix()?.as_str()?;
@@ -575,7 +576,7 @@ fn push_element(array: &mut Array, text: &str) {
         (indent, format!("{line_before}{end}"))
     };
     array.set_trailing(end);
-    array.push_formatted(Value::from(text).decorated(prefix, ""));
+    array.push_formatted(element.decorated(prefix, ""));
 }
 
 fn set_path_array(item: &mut Item, values: &[PathBuf]) {
@@ -630,20 +631,20 @@ fn apply_remotes(root: &mut Table, before: &Config, sources: &[RemoteSource]) {
         return;
     }
     let item = root.entry(REMOTES_KEY).or_insert(Item::None);
-    // Also written as `remotes = [{ ... }]`, or not there yet.
-    let mut tables = mem::take(item)
-        .into_array_of_tables()
-        .unwrap_or_else(|_| ArrayOfTables::new());
-    tables.retain(|t| {
-        t.get(SOURCE_NAME_KEY)
-            .and_then(Item::as_str)
-            .is_some_and(|n| sources.iter().any(|s| s.name == n))
-    });
+    // Also written as `remotes = [{ ... }]`.
+    if let Some(array) = item.as_array_mut().filter(|array| !array.is_empty()) {
+        apply_inline_remotes(array, before, sources);
+        return;
+    }
+    if !item.is_array_of_tables() {
+        *item = Item::ArrayOfTables(ArrayOfTables::new());
+    }
+    let Some(tables) = item.as_array_of_tables_mut() else {
+        return;
+    };
+    tables.retain(|table| is_among(table, sources));
     for source in sources {
-        let existing = tables
-            .iter_mut()
-            .find(|t| t.get(SOURCE_NAME_KEY).and_then(Item::as_str) == Some(source.name.as_str()));
-        if let Some(table) = existing {
+        if let Some(table) = tables.iter_mut().find(|table| is_table_of(*table, source)) {
             write_remote_table(table, before.remote(&source.name), source);
         } else {
             let mut table = Table::new();
@@ -651,7 +652,36 @@ fn apply_remotes(root: &mut Table, before: &Config, sources: &[RemoteSource]) {
             tables.push(table);
         }
     }
-    *item = Item::ArrayOfTables(tables);
+}
+
+fn apply_inline_remotes(array: &mut Array, before: &Config, sources: &[RemoteSource]) {
+    for index in (0..array.len()).rev() {
+        let table = array.get(index).and_then(Value::as_inline_table);
+        if !table.is_some_and(|table| is_among(table, sources)) {
+            remove_element(array, index);
+        }
+    }
+    for source in sources {
+        if let Some(table) = array
+            .iter_mut()
+            .filter_map(Value::as_inline_table_mut)
+            .find(|table| is_table_of(*table, source))
+        {
+            write_remote_table(table, before.remote(&source.name), source);
+        } else {
+            let mut table = InlineTable::new();
+            write_remote_table(&mut table, None, source);
+            push_element(array, table.into());
+        }
+    }
+}
+
+fn is_table_of(table: &dyn TableLike, source: &RemoteSource) -> bool {
+    table.get(SOURCE_NAME_KEY).and_then(Item::as_str) == Some(source.name.as_str())
+}
+
+fn is_among(table: &dyn TableLike, sources: &[RemoteSource]) -> bool {
+    sources.iter().any(|source| is_table_of(table, source))
 }
 
 /// Keys and values of a source. `None` stands for a key that is not to be there.
@@ -673,7 +703,11 @@ fn remote_fields(source: &RemoteSource) -> [(&'static str, Option<Value>); 9] {
 }
 
 /// Write the fields that differ from `before`, or all of them without one.
-fn write_remote_table(table: &mut Table, before: Option<&RemoteSource>, source: &RemoteSource) {
+fn write_remote_table(
+    table: &mut dyn TableLike,
+    before: Option<&RemoteSource>,
+    source: &RemoteSource,
+) {
     let text = |value: &Option<Value>| value.as_ref().map(Value::to_string);
     let old = before.map(remote_fields);
     for (index, (key, value)) in remote_fields(source).into_iter().enumerate() {
@@ -683,7 +717,12 @@ fn write_remote_table(table: &mut Table, before: Option<&RemoteSource>, source: 
             continue;
         }
         match value {
-            Some(value) => assign(table.entry(key).or_insert(Item::None), value),
+            Some(value) => match table.get_mut(key) {
+                Some(item) => assign(item, value),
+                None => {
+                    table.insert(key, Item::Value(value));
+                }
+            },
             None => {
                 table.remove(key);
             }

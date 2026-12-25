@@ -178,7 +178,15 @@ key = "value"
 #[test]
 fn tables_can_be_written_inline() {
     let scene = Scene::new(
-        "limits = { max_repos = 10 }\nremotes = [{ name = \"one\", provider = \"github\", path = \"acme\", clone_root = \"/x\" }]\n",
+        r#"limits = { max_repos = 10 }
+remotes = [
+    # first
+    { name = "one", provider = "github", path = "acme", clone_root = "/x" }, # big
+    { name = "two", provider = "github", path = "other", clone_root = "/y" }, # small
+    # last
+    { name = "three", provider = "github", path = "more", clone_root = "/z" }, # new
+]
+"#,
     );
     let patch = RemotePatch {
         clone_policy: Some(ClonePolicy::Auto),
@@ -190,6 +198,26 @@ fn tables_can_be_written_inline() {
     let config = again.config_snapshot().expect("config");
     assert_eq!(config, scene.state.config_snapshot().expect("config"));
     assert_eq!(config.remotes[0].clone_policy, ClonePolicy::Auto);
+
+    let mut four = config.remotes[1].clone();
+    four.name = "four".into();
+    four.path = "another".into();
+    four.clone_root = "/w".into();
+    scene.state.remotes_add(four).expect("add");
+    scene.state.remotes_remove("two").expect("remove");
+    let text = scene.text();
+    for kept in [
+        "[\n    # first\n    { name = \"one\", ",
+        " }, # big\n    # last\n    { name = \"three\", ",
+        " }, # new\n    {",
+        "name = \"four\"",
+    ] {
+        assert!(text.contains(kept), "{kept:?} is not in\n{text}");
+    }
+    let again = open(scene.directory.path()).expect("state");
+    let names = again.config_snapshot().expect("config").remotes;
+    let names: Vec<_> = names.into_iter().map(|source| source.name).collect();
+    assert_eq!(names, ["one", "three", "four"]);
     assert_eq!(config.limits.max_repos, 10);
 }
 
@@ -214,6 +242,32 @@ fn permissions_and_a_link_survive_a_change() {
     let mode = fs::metadata(&target).expect("metadata").permissions();
     assert_eq!(mode.mode() & 0o777, 0o640);
     assert_eq!(fs::read_dir(&dotfiles).expect("list").count(), 1);
+}
+
+#[test]
+fn line_ends_and_the_byte_order_mark_survive_a_change() {
+    let scene = Scene::new("\u{feff}# note\r\nmax_pinned = 7\r\nwatch_roots = [\r\n]\r\n");
+    scene.state.roots_add(&scene.folder("code")).expect("add");
+    let text = scene.text();
+    assert!(text.starts_with("\u{feff}# note\r\n"), "{text:?}");
+    assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
+    assert_eq!(scene.roots().len(), 1);
+}
+
+/// The user has not asked for a sync by opening the panel of the tray app.
+#[test]
+fn sync_that_nobody_asked_for_leaves_an_edit_for_later() {
+    let scene = Scene::new("");
+    let repo = scene.folder("code/api");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    scene.state.roots_add(&scene.folder("code")).expect("add");
+
+    scene.edit("watch_roots = []\n");
+    scene.state.run_sync_full(false).expect("sync");
+    assert_eq!(scene.state.list_repos().expect("list").len(), 1);
+
+    scene.state.run_sync_full(true).expect("sync");
+    assert_eq!(scene.state.list_repos().expect("list").len(), 0);
 }
 
 #[test]
@@ -380,7 +434,7 @@ fn running_sync_goes_on_with_the_configuration_it_has() {
     git_in(&repo, &["init", "-q", "-b", "main"]);
     let with_root = format!("watch_roots = [\"{}\"]\nfetch = \"\"\n", code.display());
     scene.edit(&with_root);
-    scene.state.run_sync_full(false).expect("sync");
+    scene.state.run_sync_full(true).expect("sync");
     let repos = || scene.state.list_repos().expect("list").len();
     assert_eq!(repos(), 1, "a sync of the user begins with the edit");
 
@@ -453,7 +507,7 @@ fn running_sync_knows_what_a_command_changes_after_an_edit() {
         "watch_roots = [\"{}\"]\nfetch = \"\"\n",
         code.display()
     ));
-    scene.state.run_sync_full(false).expect("sync");
+    scene.state.run_sync_full(true).expect("sync");
     let edits = scene.state.config_edits();
     let asked = AtomicU32::new(0);
     let change_once = || {

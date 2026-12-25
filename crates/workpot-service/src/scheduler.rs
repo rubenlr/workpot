@@ -2,12 +2,13 @@
 //! see [`watch`], a full sync now and then, and taking up edits of the configuration, see
 //! [`config_watch`].
 
-use crate::config_watch::{self, ConfigMail};
+use crate::config_watch::{self, ConfigLook, ConfigMail};
 use crate::methods;
 use crate::protocol::{Problem, error_code, problem_code};
 use crate::server::{Shared, unix_now};
 use crate::watch::{self, Mail, StartWatcher, Unwatched};
 use rustix::time::{ClockId, clock_gettime};
+use std::fs;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,8 +85,7 @@ impl<T: Default> Mailbox<T> {
 pub(crate) struct Background {
     pub(crate) clock: Box<dyn Clock>,
     pub(crate) start_watcher: StartWatcher,
-    /// Not the same: the other one can be at its limit, or in pieces.
-    pub(crate) start_config_watcher: StartWatcher,
+    pub(crate) config_look: ConfigLook,
     pub(crate) mail: Mailbox<Mail>,
     pub(crate) config_mail: Mailbox<ConfigMail>,
     /// Set while the thread that watches reads a repo. It needs nothing of the service then.
@@ -110,19 +110,22 @@ impl Background {
         Self::new(
             Box::new(SystemClock),
             watch::start_watcher(),
-            watch::start_watcher(),
+            ConfigLook {
+                start_watcher: watch::start_watcher(),
+                interval: LONGEST_WAIT,
+            },
         )
     }
 
     pub(crate) fn new(
         clock: Box<dyn Clock>,
         start_watcher: StartWatcher,
-        start_config_watcher: StartWatcher,
+        config_look: ConfigLook,
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             clock,
             start_watcher,
-            start_config_watcher,
+            config_look,
             mail: Mailbox::default(),
             config_mail: Mailbox::default(),
             is_reading: AtomicBool::new(false),
@@ -250,7 +253,7 @@ fn spawn(
 fn sync_now_and_then(shared: &Weak<Shared>, background: &Background) {
     let Some(mut timer) = shared
         .upgrade()
-        .map(|shared| SyncTimer::new(background.clock.now(), age_of_last_sync(&shared)))
+        .map(|shared| SyncTimer::new(background.clock.now(), age_at_start(&shared)))
     else {
         return;
     };
@@ -319,6 +322,16 @@ fn sync_when_due(
         Err(e) => log::warn!("background sync failed: {}", e.message),
     }
     ControlFlow::Continue(())
+}
+
+/// Time since the last sync or, when that was later, since the configuration was changed. The user
+/// may have edited the file while no service ran.
+fn age_at_start(shared: &Shared) -> Option<Duration> {
+    let changed = fs::metadata(shared.state().config_path())
+        .and_then(|metadata| metadata.modified())
+        .inspect_err(|e| log::warn!("cannot tell when config.toml was changed: {e}"));
+    let age = changed.map_or(Duration::ZERO, |time| time.elapsed().unwrap_or_default());
+    Some(age_of_last_sync(shared)?.min(age))
 }
 
 /// `None` when there was none, or nobody knows.

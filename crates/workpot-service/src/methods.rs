@@ -345,6 +345,10 @@ fn repo_turn(shared: &Shared, repo: &Path, wanted: Wanted<'_>) -> Result<RepoTur
 }
 
 fn sync(shared: &Shared, scope: Scope) -> Outcome {
+    // First, or this could join a sync that does not know an edit of a moment ago.
+    if let Err(e) = shared.state().reload_config() {
+        log::warn!("syncing with the configuration from before: {e}");
+    }
     let config = shared.state().config_snapshot().or_fail()?;
     shared.turns.sync(SyncRequest { scope, config }, || {
         let state = shared.state();
