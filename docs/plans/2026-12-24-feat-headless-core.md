@@ -673,6 +673,8 @@ The repo contains only the Rust crates, their docs and scripts. `v0.0.9` stays a
 
 ### S14: Release 0.1.0, the headless service
 
+status: done
+
 #### Deliverable
 
 A release pull request for 0.1.0: the service, the CLI as its client, background updates, JSON output and the formula, without the tray app.
