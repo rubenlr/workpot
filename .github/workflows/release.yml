@@ -128,10 +128,10 @@ jobs:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: ./.github/actions/mise
         with:
-          toolchain: 1.96
-          targets: aarch64-apple-darwin
+          tools: rust
+          cache: "false"
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -140,7 +140,7 @@ jobs:
 
       - uses: ./.github/actions/pnpm-install
         with:
-          node-version: 24
+          cache: "false"
 
       - name: Build release CLI binary
         run: cargo build --release -p workpot-cli --target "${MACOS_TARGET}"

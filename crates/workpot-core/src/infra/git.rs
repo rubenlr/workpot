@@ -7,7 +7,7 @@ use std::process::Command;
 
 /// Clear hook-injected `GIT_*` so a subprocess uses its `-C`/cwd repo, not the parent checkout.
 ///
-/// hk pre-commit sets `GIT_DIR` / `GIT_WORK_TREE` on the test process; without scrubbing,
+/// A git hook sets `GIT_DIR` / `GIT_WORK_TREE` on the test process; without scrubbing,
 /// `git -C {path} fetch` can succeed against the wrong repo and leave remotes empty.
 pub fn scrub_git_env(cmd: &mut Command) {
     for key in [
@@ -31,7 +31,7 @@ fn program_is_git(program: &str) -> bool {
 
 /// Scrub hook `GIT_*` and, for `git`, allow bare repos under `safe.bareRepository=explicit`.
 ///
-/// Newer git / hk may set `safe.bareRepository=explicit`, which rejects even `git -C <bare> …`
+/// Newer git may set `safe.bareRepository=explicit`, which rejects even `git -C <bare> …`
 /// unless `--git-dir` is used. Workpot routinely targets bare repos; `-c safe.bareRepository=all`
 /// keeps fetch/convert/sync working. Git takes no lock that it can do without.
 pub fn prepare_git_command(cmd: &mut Command, program: &str) {

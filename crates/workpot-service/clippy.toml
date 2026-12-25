@@ -1,4 +1,4 @@
-msrv = "1.96"
+msrv = "1.100"
 
 disallowed-methods = [
   { path = "std::result::Result::unwrap", reason = "use ? or explicit error handling in core" },

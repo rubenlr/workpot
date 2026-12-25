@@ -1,0 +1,84 @@
+# Git hooks. Install them once per clone with `just setup`.
+# Skip them for one command with `LEFTHOOK=0 git commit …`.
+min_version: 2.3.0
+
+# Use the tools pinned in mise.toml, also when a GUI client starts the hook.
+lefthook: mise exec -- lefthook
+
+pre-commit:
+  # Fix first, one at a time (eslint and prettier write the same files), then check.
+  piped: true
+  jobs:
+    - name: eslint
+      glob: "*.{js,ts,svelte}"
+      run: pnpm exec eslint --fix {staged_files}
+      stage_fixed: true
+    - name: prettier
+      glob: "*.{js,ts,svelte,json,css,md}"
+      run: pnpm exec prettier --write {staged_files}
+      stage_fixed: true
+    - name: cargo-fmt
+      glob: "*.rs"
+      run: cargo fmt --all
+      stage_fixed: true
+    - name: checks
+      group:
+        parallel: true
+        jobs:
+          - name: rust
+            glob: "*.rs"
+            group:
+              # In sequence: both need the lock on the target directory.
+              piped: true
+              jobs:
+                - name: clippy
+                  run: cargo clippy --workspace --all-targets --quiet -- -D warnings
+                - name: cargo-test
+                  run: cargo test --workspace --all-targets --quiet
+          - name: svelte-check
+            glob: "*.{svelte,ts}"
+            run: pnpm run check
+          - name: vitest
+            glob: "*.{js,ts,svelte}"
+            run: pnpm exec vitest related --run --project=unit --passWithNoTests {staged_files}
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: prettier
+      run: pnpm run format:check
+    - name: rust
+      glob:
+        - "*.rs"
+        - "*Cargo.toml"
+        - "*clippy.toml"
+        - Cargo.lock
+        - rustfmt.toml
+        - rust-toolchain.toml
+        - "crates/**"
+        - "src-tauri/**"
+      group:
+        piped: true
+        jobs:
+          - name: cargo-fmt
+            run: cargo fmt --all -- --check
+          - name: clippy
+            run: cargo clippy --workspace --all-targets --quiet -- -D warnings
+          - name: cargo-test
+            run: cargo test --workspace --all-targets --quiet
+    - name: frontend
+      glob:
+        - "*.{js,mjs,cjs,ts,svelte,css,html}"
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - tsconfig.json
+      group:
+        parallel: true
+        jobs:
+          - name: eslint
+            run: pnpm exec eslint .
+          - name: svelte-check
+            run: pnpm run check
+          - name: vitest
+            run: pnpm run test

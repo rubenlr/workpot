@@ -5,16 +5,16 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 license = "Unlicense"
 
 [workspace.dependencies]
 directories = "6.0.0"
 
+[workspace.lints.clippy]
+all = "deny"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-
-[workspace.lints.clippy]
-all = "deny"

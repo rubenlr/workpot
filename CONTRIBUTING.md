@@ -2,14 +2,36 @@
 
 ## Dev setup
 
+[mise](https://mise.jdx.dev) installs every tool the project needs, at the versions CI uses. On macOS you also need the Xcode Command Line Tools (`xcode-select --install`).
+
 ```bash
+brew install mise
 git clone https://github.com/rubenlr/workpot
 cd workpot
-cargo build --workspace
-cargo test --workspace
+mise trust
+mise install
+mise exec -- just setup   # npm packages, Chromium for Storybook tests, git hooks
 ```
 
-Rust 1.96 is required (pinned in `rust-toolchain.toml`).
+[Activate mise in your shell](https://mise.jdx.dev/getting-started.html) so that `cargo`, `pnpm` and `just` resolve to the pinned versions. Without it, prefix commands with `mise exec --`. Check with `rustc --version`: it must report 1.100, not a Homebrew Rust.
+
+| Version of        | Pinned in                         |
+| ----------------- | --------------------------------- |
+| Rust              | `rust-toolchain.toml`             |
+| pnpm              | `package.json` (`packageManager`) |
+| Everything else   | `mise.toml`                       |
+| Exact resolutions | `mise.lock`                       |
+
+Run `mise lock` after you change a version, and commit `mise.lock`. Dependabot does not update `mise.toml`; use `mise upgrade --bump`.
+
+### Git hooks
+
+`just setup` installs the [lefthook](https://lefthook.dev) hooks from `lefthook.yml`:
+
+- **pre-commit** fixes and re-stages the staged files (eslint, Prettier, `cargo fmt`), then runs clippy, cargo tests, svelte-check and the related Vitest tests for the file types you changed.
+- **pre-push** checks formatting, then runs the full Rust or frontend checks and tests, each only when you push files of that kind.
+
+`LEFTHOOK=0 git commit` skips the hooks once.
 
 ## Platform
 
@@ -73,14 +95,7 @@ Install optional policy tools (for manual runs while gates are disabled):
 cargo install cargo-deny cargo-audit
 ```
 
-`just fix` / `just coverage` need LLVM coverage (same as CI `coverage` job):
-
-```bash
-just coverage-tools
-# installs llvm-tools-preview + cargo-llvm-cov (not the nonexistent `llvm-cov` crate)
-```
-
-Produces `lcov-core-cli.info` and `lcov-tray.info` (not a single `lcov.info`). CI measures core, service and CLI only, in `lcov-rust.info`.
+`just coverage` measures Rust coverage with `cargo-llvm-cov`, which mise installs. It produces `lcov-core-cli.info` and `lcov-tray.info` (not a single `lcov.info`). CI measures core, service and CLI only, in `lcov-rust.info`.
 
 ### Dependency audits (disabled until Tauri 3)
 

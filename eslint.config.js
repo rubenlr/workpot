@@ -69,6 +69,7 @@ export default ts.config(
       "target/**",
       "storybook-static/**",
       ".planning/**",
+      ".claude/worktrees/**",
     ],
   },
   storybook.configs["flat/recommended"],

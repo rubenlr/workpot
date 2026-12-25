@@ -1,6 +1,6 @@
 use std::process::Command;
 
-/// Git subprocess isolated from hook-injected `GIT_*` env (hk pre-commit sets `GIT_DIR`).
+/// Git subprocess isolated from hook-injected `GIT_*` env (a git hook sets `GIT_DIR`).
 pub fn git_cmd() -> Command {
     let mut cmd = Command::new("git");
     crate::infra::git::prepare_git_command(&mut cmd, "git");
@@ -15,7 +15,7 @@ mod tests {
     #[test]
     fn git_cmd_init_succeeds_when_git_dir_env_is_polluted() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // hk pre-commit and similar hooks inject GIT_DIR into the test process env.
+        // Git hooks inject GIT_DIR into the test process env.
         unsafe {
             env::set_var("GIT_DIR", "/definitely/not/a/git/repo");
         }

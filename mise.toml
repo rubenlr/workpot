@@ -1,0 +1,19 @@
+# Every tool the project needs, for local work and for CI.
+# Rust is pinned in rust-toolchain.toml and pnpm in package.json (`packageManager`).
+# Update the tools below with `mise upgrade --bump`; Dependabot does not read this file.
+
+[settings]
+idiomatic_version_file_enable_tools = ["rust", "pnpm"]
+lockfile = true
+lockfile_platforms = ["linux-x64", "macos-arm64"]
+
+[tools]
+node = "24"
+just = "1.60"
+lefthook = "2.3"
+gh = "2"
+python = "3.14" # scripts/recipe-github
+"aqua:taiki-e/cargo-llvm-cov" = "0.9"
+# Clippy results for GitHub code scanning (CI)
+"aqua:psastras/sarif-rs/clippy-sarif" = "0.8"
+"aqua:psastras/sarif-rs/sarif-fmt" = "0.8"

@@ -3,6 +3,12 @@ set quiet
 cargo := "cargo -q"
 pnpm := "pnpm --reporter=silent"
 
+# Once per clone: pinned tools (mise.toml), npm packages and git hooks (lefthook.yml).
+setup:
+    mise install
+    mise exec -- {{pnpm}} install --frozen-lockfile
+    mise exec -- lefthook install
+
 # Local dev (fast, may auto-fix)
 clean:
     {{cargo}} clean
@@ -72,11 +78,6 @@ alias try := test
 fix: fmt-fix
 
 alias fmt := fmt-fix
-
-# One-time: `just coverage-tools` (crate is cargo-llvm-cov; needs llvm-tools-preview)
-coverage-tools:
-    rustup component add llvm-tools-preview -q
-    {{cargo}} install cargo-llvm-cov --locked -q
 
 coverage:
     {{cargo}} llvm-cov test -q -p workpot-core -p workpot-service -p workpot-cli --all-targets --lcov --output-path lcov-core-cli.info

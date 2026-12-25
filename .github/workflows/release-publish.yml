@@ -26,10 +26,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - name: Install tools
+        uses: ./.github/actions/mise
         with:
-          toolchain: 1.96
+          tools: rust
+          cache: "false"
 
       - name: Decide whether to publish
         id: gate
