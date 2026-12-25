@@ -36,6 +36,8 @@ export default mergeConfig(
           test: {
             name: "unit",
             environment: "jsdom",
+            // Not the default "**": other checkouts can live in .claude/worktrees.
+            include: ["{src,src-tauri}/**/*.{test,spec}.ts"],
           },
         },
         {

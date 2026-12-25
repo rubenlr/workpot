@@ -596,7 +596,7 @@ The repo contains only the Rust crates, their docs and scripts. `v0.0.9` stays a
 - Delete `src-tauri`, `src`, `.storybook` and all Node files. Remove the crate from the workspace and `Cargo.lock`.
 - `scripts/sync-version.sh` works without Node and without the deleted manifests. It uses `node` today, also to read `cargo metadata`.
 - CI: remove the Storybook, frontend and Tauri parts. Run the tests of all crates on Linux; pull requests use no macOS runner (decided on 2026-12-24, because GitHub often had none free), so run the tests on a Mac by hand. Coverage and SonarCloud read only the Rust report.
-- `justfile`, `hk.pkl` and `.github/dependabot.yml`: remove the frontend parts, and keep recipes such as `just test`, `just pre` and `just version` working. `.claude/skills/recipe-github` and `scripts/recipe-github` lose their pnpm parts.
+- `justfile`, `lefthook.yml` and `.github/dependabot.yml`: remove the frontend parts, and keep recipes such as `just test`, `just pre` and `just version` working. `.claude/skills/recipe-github` and `scripts/recipe-github` lose their pnpm parts.
 - Remove core code that only the tray used, after checking with a search: for example `has_stale_dirty`, `flat_tray_ordered` if nothing uses it, and the persisted-pin-order API if no command needs it. Leave the display settings alone; S28 moves them.
 - Rewrite `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `docs/FEATURES.md`, `docs/sync.md` and `SETTINGS.md` for a headless service on macOS and Linux. Leave `.planning/` as history.
 
@@ -626,7 +626,7 @@ The repo contains only the Rust crates, their docs and scripts. `v0.0.9` stays a
 - `.claude/skills/recipe-github/`
 - `scripts/`
 - `justfile`
-- `hk.pkl`
+- `lefthook.yml`
 - `crates/workpot-core/src/`
 - `crates/workpot-core/tests/`
 - `crates/workpot-cli/tests/distribution_contract.rs`

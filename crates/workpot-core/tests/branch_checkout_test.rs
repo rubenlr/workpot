@@ -31,7 +31,7 @@ fn init_repo_with_feature_branch(repo_path: &Path) {
 
 fn bare_repo_with_worktree(parent: &Path) -> (PathBuf, PathBuf) {
     let bare_path = parent.join("myproject.git");
-    // Path-arg init (not cwd): survives hk-injected GIT_DIR via common::git_cmd scrub.
+    // Path-arg init (not cwd): survives hook-injected GIT_DIR via common::git_cmd scrub.
     let status = common::git_cmd()
         .args(["init", "--bare", "-q", "-b", "main"])
         .arg(&bare_path)

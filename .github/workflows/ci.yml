@@ -10,7 +10,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  NODE_VERSION: "24"
 
 permissions:
   contents: read
@@ -29,20 +28,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - name: Install tools
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          toolchain: 1.96
-          components: rustfmt, clippy
+          install_args: rust aqua:psastras/sarif-rs/clippy-sarif aqua:psastras/sarif-rs/sarif-fmt
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
           shared-key: ci
           key: ${{ runner.os }}
-      - name: Install clippy-sarif tooling
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: clippy-sarif,sarif-fmt
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: Clippy SARIF
@@ -96,10 +90,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - name: Install tools
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          toolchain: 1.96
+          install_args: rust
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
@@ -121,8 +115,6 @@ jobs:
           persist-credentials: false
       - name: Install pnpm dependencies
         uses: ./.github/actions/pnpm-install
-        with:
-          node-version: ${{ env.NODE_VERSION }}
       - name: Frontend check and test coverage
         run: |
           pnpm run format:check
@@ -158,8 +150,6 @@ jobs:
           persist-credentials: false
       - name: Install pnpm dependencies
         uses: ./.github/actions/pnpm-install
-        with:
-          node-version: ${{ env.NODE_VERSION }}
       - name: Install Chromium system dependencies
         run: pnpm exec playwright install --with-deps chromium
       - name: Storybook interaction + a11y tests
@@ -170,10 +160,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - name: Install tools
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          toolchain: 1.96
+          install_args: rust aqua:taiki-e/cargo-llvm-cov
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
@@ -181,11 +171,6 @@ jobs:
           key: ${{ runner.os }}
       - name: Fetch dependencies
         run: cargo fetch
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-llvm-cov
-          fallback: none
       - name: Rust test coverage
         run: cargo llvm-cov test -p workpot-core -p workpot-service -p workpot-cli --lcov --output-path lcov-rust.info
       - name: Upload Rust coverage
@@ -216,8 +201,6 @@ jobs:
 
       - name: Install pnpm dependencies
         uses: ./.github/actions/pnpm-install
-        with:
-          node-version: ${{ env.NODE_VERSION }}
 
       - run: pnpm exec svelte-kit sync
 
@@ -241,8 +224,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - name: Install tools
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          toolchain: 1.96
+          install_args: rust
       - run: bash scripts/check-release-pr.sh
