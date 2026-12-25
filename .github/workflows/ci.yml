@@ -29,9 +29,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install tools
-        uses: ./.github/actions/mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          tools: rust aqua:psastras/sarif-rs/clippy-sarif aqua:psastras/sarif-rs/sarif-fmt
+          install_args: rust aqua:psastras/sarif-rs/clippy-sarif aqua:psastras/sarif-rs/sarif-fmt
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
@@ -91,9 +91,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install tools
-        uses: ./.github/actions/mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          tools: rust
+          install_args: rust
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
@@ -161,9 +161,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install tools
-        uses: ./.github/actions/mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          tools: rust aqua:taiki-e/cargo-llvm-cov
+          install_args: rust aqua:taiki-e/cargo-llvm-cov
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
@@ -225,7 +225,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install tools
-        uses: ./.github/actions/mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          tools: rust
+          install_args: rust
       - run: bash scripts/check-release-pr.sh
