@@ -67,49 +67,49 @@ workpot list --json | jq -r '.repos[] | select(.is_dirty) | .path'
 
 ## `workpot status --json`
 
-`status` starts no service and looks at no repo: it reports what the last sync has stored. It also answers while a sync runs, and gives up on a service that does not answer after 3 seconds.
+`status` starts no service and looks at no repo: it reports what the service has stored last. It also answers while a sync runs, and gives up on a service that does not answer after 3 seconds.
 
 ```bash
 workpot status --json | jq -r '.problems[].message'
 ```
 
-| Key                              | Type             | Meaning                                                                                                                                |
-| -------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema`                         | integer          | `1`                                                                                                                                    |
-| `service`                        | object           | The service, seen from this command                                                                                                    |
-| `service.state`                  | string           | See [service states](#service-states)                                                                                                  |
-| `service.socket`                 | string           | Path of the socket that the command has tried                                                                                          |
-| `service.version`                | string or null   | Version of the running service                                                                                                         |
-| `service.protocol`               | integer or null  | Version of the protocol that it speaks                                                                                                 |
-| `service.pid`                    | integer or null  | Its process id                                                                                                                         |
-| `service.started_at`             | integer or null  | When it started                                                                                                                        |
-| `service.uptime_seconds`         | integer or null  | For how long it has been running                                                                                                       |
-| `sync`                           | object or null   | Syncs. `null` when no service has told its status                                                                                      |
-| `sync.running`                   | object or null   | The sync that runs now                                                                                                                 |
-| `sync.running.scope`             | string           | `full`, `local` or `remote`                                                                                                            |
-| `sync.running.started_at`        | integer          | When it started                                                                                                                        |
-| `sync.last_local`                | object or null   | The last local sync that has ended, also as a part of a full one. `null` before the first                                              |
-| `sync.last_local.status`         | string           | `ok` or `error`                                                                                                                        |
-| `sync.last_local.started_at`     | integer          | When it started                                                                                                                        |
-| `sync.last_local.finished_at`    | integer          | When it ended                                                                                                                          |
-| `sync.last_local.error`          | string or null   | Why it failed                                                                                                                          |
-| `sync.last_remote`               | array of objects | The last sync of each configured remote source, in the order of `config.toml`                                                          |
-| `sync.last_remote[].remote`      | string           | Name of the remote source                                                                                                              |
-| `sync.last_remote[].status`      | string or null   | `ok` when the host has listed its repos, else `error`. A clone that failed after that does not show here. `null` before the first sync |
-| `sync.last_remote[].finished_at` | integer or null  | When the listing ended. `null` before the first sync                                                                                   |
-| `sync.last_remote[].error`       | string or null   | Why the listing failed                                                                                                                 |
-| `catalog`                        | object or null   | Repos on this machine, as the last refresh has found them. `null` when no service has told its status                                  |
-| `catalog.repos`                  | integer          | How many there are                                                                                                                     |
-| `catalog.dirty`                  | integer          | Repos whose `is_dirty` is `true`, pinned ones included                                                                                 |
-| `catalog.ahead`                  | integer          | Repos with commits that the upstream does not have                                                                                     |
-| `catalog.behind`                 | integer          | Repos that lack commits of the upstream                                                                                                |
-| `catalog.git_errors`             | array of objects | Repos whose git state could not be read                                                                                                |
-| `catalog.git_errors[].path`      | string           | Path of the repo                                                                                                                       |
-| `catalog.git_errors[].name`      | string           | Folder name                                                                                                                            |
-| `catalog.git_errors[].message`   | string           | What went wrong                                                                                                                        |
-| `problems`                       | array of objects | What you should know about. Empty when the service knows of nothing                                                                    |
-| `problems[].code`                | string           | Stable name of the kind of problem; see [problem codes](#problem-codes)                                                                |
-| `problems[].message`             | string           | The problem and, where there is one, the way out, for people. The wording can change                                                   |
+| Key                              | Type             | Meaning                                                                                                                              |
+| -------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `schema`                         | integer          | `1`                                                                                                                                  |
+| `service`                        | object           | The service, seen from this command                                                                                                  |
+| `service.state`                  | string           | See [service states](#service-states)                                                                                                |
+| `service.socket`                 | string           | Path of the socket that the command has tried                                                                                        |
+| `service.version`                | string or null   | Version of the running service                                                                                                       |
+| `service.protocol`               | integer or null  | Version of the protocol that it speaks                                                                                               |
+| `service.pid`                    | integer or null  | Its process id                                                                                                                       |
+| `service.started_at`             | integer or null  | When it started                                                                                                                      |
+| `service.uptime_seconds`         | integer or null  | For how long it has been running                                                                                                     |
+| `sync`                           | object or null   | Syncs. `null` when no service has told its status                                                                                    |
+| `sync.running`                   | object or null   | The sync that runs now                                                                                                               |
+| `sync.running.scope`             | string           | `full`, `local` or `remote`                                                                                                          |
+| `sync.running.started_at`        | integer          | When it started                                                                                                                      |
+| `sync.last_local`                | object or null   | The last local sync that has ended, also as a part of a full one. `null` before the first                                            |
+| `sync.last_local.status`         | string           | `ok` or `error`                                                                                                                      |
+| `sync.last_local.started_at`     | integer          | When it started                                                                                                                      |
+| `sync.last_local.finished_at`    | integer          | When it ended                                                                                                                        |
+| `sync.last_local.error`          | string or null   | Why it failed                                                                                                                        |
+| `sync.last_remote`               | array of objects | The last sync of each configured remote source, in the order of `config.toml`                                                        |
+| `sync.last_remote[].remote`      | string           | Name of the remote source                                                                                                            |
+| `sync.last_remote[].status`      | string or null   | `ok` when the host has listed its repos, else `error`. A clone that failed after that is in `problems`. `null` before the first sync |
+| `sync.last_remote[].finished_at` | integer or null  | When the listing ended. `null` before the first sync                                                                                 |
+| `sync.last_remote[].error`       | string or null   | Why the listing failed                                                                                                               |
+| `catalog`                        | object or null   | Repos on this machine, as the last refresh has found them. `null` when no service has told its status                                |
+| `catalog.repos`                  | integer          | How many there are                                                                                                                   |
+| `catalog.dirty`                  | integer          | Repos whose `is_dirty` is `true`, pinned ones included                                                                               |
+| `catalog.ahead`                  | integer          | Repos with commits that the upstream does not have                                                                                   |
+| `catalog.behind`                 | integer          | Repos that lack commits of the upstream                                                                                              |
+| `catalog.git_errors`             | array of objects | Repos whose git state could not be read                                                                                              |
+| `catalog.git_errors[].path`      | string           | Path of the repo                                                                                                                     |
+| `catalog.git_errors[].name`      | string           | Folder name                                                                                                                          |
+| `catalog.git_errors[].message`   | string           | What went wrong                                                                                                                      |
+| `problems`                       | array of objects | What you should know about. Empty when the service knows of nothing                                                                  |
+| `problems[].code`                | string           | Stable name of the kind of problem; see [problem codes](#problem-codes)                                                              |
+| `problems[].message`             | string           | The problem and, where there is one, the way out, for people. The wording can change                                                 |
 
 ### Service states
 
@@ -127,6 +127,8 @@ workpot status --json | jq -r '.problems[].message'
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `local_sync_failed`       | The last local sync failed                                                                                                                                  |
 | `remote_sync_failed`      | The last sync of a remote source failed. One problem for each source                                                                                        |
+| `clone_failed`            | The last sync could not clone a repo that `clone_policy = "auto"` asks for. One problem for each source, with the reason of the first repo                  |
+| `projects_not_watched`    | The system does not let the service watch all active projects, or fails to. Their changes show up later, as they are only looked at regularly               |
 | `service_version_differs` | The service runs another version than the command, mostly after an upgrade. When the versions do not understand each other, `sync` and `catalog` are `null` |
 | `service_outdated`        | The service is too old to tell its status                                                                                                                   |
 | `service_incompatible`    | The service speaks another protocol than the command                                                                                                        |

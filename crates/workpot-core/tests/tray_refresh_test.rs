@@ -130,6 +130,7 @@ fn persist_git_refresh_results_counts_refreshed_errors_and_dirty() {
             path: path_ok_key,
             state: GitState {
                 branch: Some("main".to_string()),
+                head_commit: None,
                 is_dirty: Some(false),
                 ahead: None,
                 behind: None,
@@ -141,6 +142,7 @@ fn persist_git_refresh_results_counts_refreshed_errors_and_dirty() {
             path: path_dirty_key,
             state: GitState {
                 branch: Some("main".to_string()),
+                head_commit: None,
                 is_dirty: Some(true),
                 ahead: None,
                 behind: None,
@@ -152,6 +154,7 @@ fn persist_git_refresh_results_counts_refreshed_errors_and_dirty() {
             path: "/tmp/missing-repo".to_string(),
             state: GitState {
                 branch: None,
+                head_commit: None,
                 is_dirty: None,
                 ahead: None,
                 behind: None,

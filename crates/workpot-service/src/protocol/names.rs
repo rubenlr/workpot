@@ -217,6 +217,12 @@ pub mod problem_code {
         LOCAL_SYNC_FAILED = "local_sync_failed";
         /// The last sync of a remote source failed. One problem for each source.
         REMOTE_SYNC_FAILED = "remote_sync_failed";
+        /// The last sync could not clone repos of a remote source with `clone_policy = "auto"`.
+        /// One problem for each source.
+        CLONE_FAILED = "clone_failed";
+        /// The changes of some active projects are not noticed at once, for example because the
+        /// system watches no more folders. The service looks at them regularly instead.
+        PROJECTS_NOT_WATCHED = "projects_not_watched";
         /// The service has another version than the command.
         SERVICE_VERSION_DIFFERS = "service_version_differs";
         /// The service is too old to tell its status.

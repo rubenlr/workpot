@@ -134,7 +134,7 @@ fn sync_one_source(
     summary: &mut RemoteSyncSummary,
 ) {
     let started_at = unix_now_secs();
-    match sync_source(pool, config, api, source, started_at) {
+    match sync_source(pool, config, current_config, api, source, started_at) {
         Ok(outcome) => {
             summary.indexed += outcome.indexed;
             summary.added += outcome.added;
@@ -149,6 +149,9 @@ fn sync_one_source(
                     source.name
                 );
             }
+        }
+        Err(_) if matches!(current_config(), Err(WorkpotError::Cancelled)) => {
+            log::debug!("remote sync {}: stopped", source.name);
         }
         Err(e) => {
             log::warn!("remote sync {}: {e}", source.name);
@@ -243,12 +246,13 @@ fn indexable_repos(source: &RemoteSource, listing: Vec<RemoteRepoInfo>) -> Vec<I
 fn sync_source(
     pool: &DbPool,
     config: &Config,
+    current_config: CurrentConfig<'_>,
     api: &dyn RemoteApi,
     source: &RemoteSource,
     started_at: i64,
 ) -> Result<SourceOutcome> {
     // Network: no DB lock held.
-    let listing = api.list_repos(source)?;
+    let listing = api.list_repos(source, &|| current_config().is_ok())?;
     let repos = indexable_repos(source, listing);
 
     let max = config.limits.max_remote_repos;

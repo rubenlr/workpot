@@ -4,6 +4,7 @@ use crate::error::{ServiceError, io_error};
 use crate::events::Events;
 use crate::lock::ServiceLock;
 use crate::protocol::ErrorBody;
+use crate::scheduler::{Background, Threads};
 use crate::shutdown::Shutdown;
 use crate::socket::ServiceSocket;
 use crate::turns::Turns;
@@ -82,6 +83,7 @@ pub(crate) struct Shared {
     pub(crate) connections: Connections,
     pub(crate) events: Arc<Events>,
     pub(crate) turns: Turns,
+    pub(crate) background: Arc<Background>,
     stopping: AtomicBool,
     state: RwLock<AppState>,
     /// Whoever takes it holds back new users of `state`.
@@ -162,10 +164,29 @@ impl Server {
         lock: ServiceLock,
         shutdown: Arc<Shutdown>,
     ) -> Result<Self, ServiceError> {
+        Self::bind_with(
+            socket_path,
+            state,
+            lock,
+            shutdown,
+            Background::of_this_system(),
+        )
+    }
+
+    pub(crate) fn bind_with(
+        socket_path: &Path,
+        state: AppState,
+        lock: ServiceLock,
+        shutdown: Arc<Shutdown>,
+        background: Arc<Background>,
+    ) -> Result<Self, ServiceError> {
         let events = Arc::new(Events::default());
-        let listener = Arc::clone(&events);
-        let state =
-            state.with_change_listener(Arc::new(move |change| listener.publish_change(change)));
+        let listeners = (Arc::clone(&events), Arc::clone(&background));
+        let state = state.with_change_listener(Arc::new(move |change| {
+            let (events, background) = &listeners;
+            background.note_change(&change);
+            events.publish_change(change);
+        }));
         Ok(Self {
             socket: ServiceSocket::bind(socket_path)?,
             shared: Shared {
@@ -174,6 +195,7 @@ impl Server {
                 shutdown,
                 connections: Connections::default(),
                 turns: Turns::new(Arc::clone(&events)),
+                background,
                 events,
                 stopping: AtomicBool::new(false),
                 state: RwLock::new(state),
@@ -195,13 +217,14 @@ impl Server {
         let Self { socket, shared } = self;
         let shared = Arc::new(shared);
         let mut workers = Vec::new();
+        let threads = Background::start(&shared);
 
         let result = accept_until_shutdown(&shared, &socket, &mut workers);
 
         log::info!("stopping");
         // First, so that new clients see that no service runs instead of waiting for this one.
         drop(socket);
-        drain(&shared, workers);
+        drain(&shared, workers, threads);
         result
     }
 }
@@ -263,10 +286,13 @@ fn start_worker(shared: &Arc<Shared>, stream: UnixStream) -> Option<JoinHandle<(
 }
 
 /// Let running requests finish, disconnect idle clients and subscribers, and wait for the threads.
-fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>) {
+fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>, threads: Threads) {
+    let deadline = Instant::now() + shared.limits.shutdown_grace;
     shared.stopping.store(true, Ordering::SeqCst);
     let connections = &shared.connections;
 
+    // Before the turns, or a sync would try to get another one.
+    shared.background.stop();
     shared.turns.close();
     shared.events.close();
     connections.shut_down_all(Direction::Read);
@@ -278,6 +304,10 @@ fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>) {
             log::warn!("abandoning requests that are still running");
             return;
         }
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    if !shared.background.join(threads, left.max(CUT_OFF_WAIT)) {
+        log::warn!("abandoning a sync or a look at a repo that is still running");
     }
     for worker in workers {
         if worker.join().is_err() {

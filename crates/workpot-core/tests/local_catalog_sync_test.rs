@@ -480,6 +480,7 @@ fn persist_local_catalog_git_phase_updates_repo_git_columns() {
         path: path_key.clone(),
         state: GitState {
             branch: Some("main".to_string()),
+            head_commit: None,
             is_dirty: Some(false),
             ahead: Some(1),
             behind: Some(2),

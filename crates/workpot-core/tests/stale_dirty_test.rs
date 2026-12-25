@@ -17,6 +17,7 @@ fn make_repo(is_dirty: Option<bool>, last_opened_at: Option<i64>) -> RepoRecord 
         source: "manual".to_string(),
         git_common_dir: ".git".to_string(),
         branch: Some("main".to_string()),
+        head_commit: None,
         is_dirty,
         ahead: None,
         behind: None,

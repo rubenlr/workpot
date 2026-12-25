@@ -812,7 +812,7 @@ fn record_conversion(
     if new_key == prepared.path_key {
         let updated = conn.execute(
             "UPDATE locations SET name=?1, git_common_dir=?2,
-             branch=NULL, is_dirty=NULL, ahead=NULL, behind=NULL,
+             branch=NULL, head_commit=NULL, is_dirty=NULL, ahead=NULL, behind=NULL,
              git_refreshed_at=NULL, git_state_error=NULL, convert_block_reason=NULL
              WHERE path=?3",
             params![new_name, new_git_common_dir, prepared.path_key],

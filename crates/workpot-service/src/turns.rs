@@ -48,7 +48,10 @@ struct Run {
 #[derive(Default)]
 struct Queue {
     current: Option<Arc<Run>>,
+    /// How many wait for a turn of their own.
+    waiting: usize,
     closed: bool,
+    full_syncs: u64,
 }
 
 /// Hands out turns, one at a time.
@@ -88,6 +91,13 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let mut queue = self.turns.queue();
         queue.current = None;
+        let made_way = matches!(
+            self.run.outcome.get(),
+            Some(Err(e)) if e.code == error_code::CANCELLED
+        );
+        if self.run.scope == Some(Scope::Full) && !made_way {
+            queue.full_syncs += 1;
+        }
         if self.is_announced {
             let succeeded = matches!(self.run.outcome.get(), Some(Ok(_)));
             // Under the lock of the queue, so that the next sync cannot be announced before.
@@ -145,6 +155,35 @@ impl Turns {
         }
     }
 
+    /// Run `work`, a full sync that nobody has asked for, once nobody else waits for a turn. It
+    /// gets a function that tells whether it may go on, and should end soon when it may not.
+    ///
+    /// Nobody joins it: a sync that a user asks for does more.
+    pub(crate) fn sync_in_background(
+        &self,
+        work: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Outcome,
+    ) -> Outcome {
+        let mut queue = self.queue();
+        while !queue.closed && (queue.current.is_some() || queue.waiting > 0) {
+            queue = self.wait(queue);
+        }
+        if queue.closed {
+            return Err(ErrorBody::stopping());
+        }
+        let turn = self.start(queue, None, Some(Scope::Full));
+        turn.work(|| {
+            work(&|| {
+                let queue = self.queue();
+                !queue.closed && queue.waiting == 0
+            })
+        })
+    }
+
+    /// How many full syncs have ended, well or not, but not because they made way.
+    pub(crate) fn full_syncs(&self) -> u64 {
+        self.queue().full_syncs
+    }
+
     /// The sync that has the turn. Does not wait for it.
     pub(crate) fn running_sync(&self) -> Option<RunningSync> {
         let queue = self.queue();
@@ -188,9 +227,23 @@ impl Turns {
                     self.wait_for_end(queue, &run);
                     return Ok(Place::Joined(run));
                 }
-                Some(_) => queue = self.wait(queue),
+                Some(_) => {
+                    queue.waiting += 1;
+                    queue = self.wait(queue);
+                    queue.waiting -= 1;
+                }
             }
         }
+        Ok(Place::Started(self.start(queue, sync, scope)))
+    }
+
+    /// The `queue` must have no turn.
+    fn start(
+        &self,
+        mut queue: MutexGuard<'_, Queue>,
+        sync: Option<SyncRequest>,
+        scope: Option<Scope>,
+    ) -> Turn<'_> {
         let run = Arc::new(Run {
             sync,
             scope,
@@ -198,11 +251,11 @@ impl Turns {
             outcome: OnceLock::new(),
         });
         queue.current = Some(Arc::clone(&run));
-        Ok(Place::Started(Turn {
+        Turn {
             turns: self,
             run,
             is_announced: false,
-        }))
+        }
     }
 
     fn wait_for_end(&self, mut queue: MutexGuard<'_, Queue>, run: &Arc<Run>) {
@@ -387,6 +440,68 @@ mod tests {
             end.send(()).expect("still running");
             assert_eq!(running.join().expect("running"), Ok(Value::Null));
         });
+    }
+
+    #[test]
+    fn background_sync_goes_on_until_somebody_else_wants_a_turn() {
+        let turns = &Turns::default();
+        let (started, wait_for_start) = mpsc::channel();
+        thread::scope(|scope| {
+            let background = scope.spawn(move || {
+                turns.sync_in_background(|may_go_on| {
+                    assert!(may_go_on());
+                    assert_eq!(turns.running_sync().expect("running").scope, "full");
+                    started.send(()).expect("started");
+                    let deadline = Instant::now() + HANG;
+                    while may_go_on() {
+                        assert!(Instant::now() < deadline, "nobody waits");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(ErrorBody::cancelled())
+                })
+            });
+            wait_for_start.recv().expect("start");
+
+            // One that a user asks for does not join it.
+            let of_user = turns.sync(request(Scope::Full), || Ok(json!("of the user")));
+
+            assert_eq!(of_user, Ok(json!("of the user")));
+            let made_way = background.join().expect("background");
+            assert_eq!(made_way.expect_err("no result").code, error_code::CANCELLED);
+        });
+        assert_eq!(turns.full_syncs(), 1, "the one of the user");
+        let undisturbed = turns.sync_in_background(|may_go_on| Ok(json!(may_go_on())));
+        assert_eq!(undisturbed, Ok(json!(true)));
+        assert_eq!(turns.full_syncs(), 2);
+    }
+
+    #[test]
+    fn background_sync_ends_and_starts_no_more_once_closed() {
+        let turns = Turns::default();
+        let outcome = turns.sync_in_background(|may_go_on| {
+            turns.close();
+            Ok(json!(may_go_on()))
+        });
+        assert_eq!(outcome, Ok(json!(false)));
+
+        let refused = turns.sync_in_background(|_| panic!("must not start"));
+
+        assert_eq!(refused.expect_err("closed").code, error_code::STOPPING);
+    }
+
+    #[test]
+    fn failed_full_syncs_count_and_others_do_not() {
+        let turns = Turns::default();
+        let fail = || Err(ErrorBody::new(error_code::INTERNAL, "disk full"));
+
+        turns
+            .sync(request(Scope::Full), fail)
+            .expect_err("the failure");
+        turns
+            .sync(request(Scope::Local), || Ok(Value::Null))
+            .expect("local");
+
+        assert_eq!(turns.full_syncs(), 1);
     }
 
     /// Other threads start the next sync as soon as they can.

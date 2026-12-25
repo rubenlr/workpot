@@ -14,6 +14,10 @@ pub struct RepoRecord {
     pub source: String,
     pub git_common_dir: String,
     pub branch: Option<String>,
+    /// Full id of the commit that is checked out. `None` before the first commit, and from a
+    /// service that does not send it yet.
+    #[serde(default)]
+    pub head_commit: Option<String>,
     pub is_dirty: Option<bool>, // None = bare repo (D-13); false = clean; true = dirty
     pub ahead: Option<i64>,     // None = no upstream (D-04)
     pub behind: Option<i64>,    // None = no upstream (D-04)

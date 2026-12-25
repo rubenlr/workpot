@@ -8,7 +8,7 @@ use crate::domain::config::RemoteSource;
 use crate::error::{Result, WorkpotError};
 use crate::infra::remote_provider::RemoteRepoInfo;
 use crate::services::git_state::unix_now_secs;
-use crate::services::remote_catalog::CLONED_EXISTS;
+use crate::services::remote_catalog::{CLONED_EXISTS, RemoteRepoRecord};
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -192,6 +192,36 @@ pub(crate) fn record_post_index(
         "UPDATE remote_sync_runs SET cloned_count = ?3, pruned_count = ?4
          WHERE id = (SELECT MAX(id) FROM remote_sync_runs WHERE source_id = ?1 AND started_at = ?2)",
         params![source_id, started_at, cloned, pruned],
+    )?;
+    Ok(())
+}
+
+/// Remember why repos of `source` could not be cloned, and forget the reasons of the last time.
+pub(crate) fn replace_clone_errors(
+    conn: &Connection,
+    source: &RemoteSource,
+    failures: &[(&RemoteRepoRecord, String)],
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE remote_repos SET clone_error = NULL
+         WHERE source_id = ?1 AND clone_error IS NOT NULL",
+        params![source.name],
+    )?;
+    for (record, reason) in failures {
+        tx.execute(
+            "UPDATE remote_repos SET clone_error = ?3 WHERE source_id = ?1 AND full_path = ?2",
+            params![source.name, record.full_path, reason],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn clear_clone_error(conn: &Connection, record: &RemoteRepoRecord) -> Result<()> {
+    conn.execute(
+        "UPDATE remote_repos SET clone_error = NULL WHERE source_id = ?1 AND full_path = ?2",
+        params![record.source_id, record.full_path],
     )?;
     Ok(())
 }

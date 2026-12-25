@@ -5,8 +5,9 @@ use crate::domain::config::{ClonePolicy, GitProtocol, RemoteSource};
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::remote_provider::RemoteApi;
-use crate::infra::unattended;
+use crate::infra::unattended::{self, Patience};
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
+use crate::services::remote_catalog_store::{clear_clone_error, replace_clone_errors};
 use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, git_state, local_catalog_sync};
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -15,12 +16,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// Synthetic path segment appended to a candidate path when testing exclude globs.
 const EXCLUDE_PROBE_SEGMENT: &str = "_";
 
 /// Parallel clones during an `auto` sync.
 const AUTO_CLONE_THREADS: usize = 4;
+
+/// Longer than any clone that gets somewhere. Ends one whose connection is dead.
+const TIME_LIMIT: Duration = Duration::from_secs(60 * 60);
+
+/// Who wants a clone.
+#[derive(Clone, Copy)]
+enum Occasion<'a> {
+    /// A user, who waits for it.
+    Request,
+    /// A sync, for as long as it can read the configuration.
+    Sync(CurrentConfig<'a>),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneOutcome {
@@ -92,6 +106,7 @@ fn clone_remote_repo(
     config: &Config,
     api: &dyn RemoteApi,
     record: &RemoteRepoRecord,
+    occasion: Occasion<'_>,
 ) -> Result<CloneOutcome> {
     let source = config
         .remote(&record.source_id)
@@ -114,7 +129,7 @@ fn clone_remote_repo(
     let target = record.clone_path.as_path();
     let target_existed = prepare_clone_target(target).map_err(|e| log_clone_failure(record, e))?;
     // `clone_into` logs its own failure.
-    clone_into(&url, target, target_existed, &record.full_path)?;
+    clone_into(&url, target, target_existed, &record.full_path, occasion)?;
 
     let local_path = match register_clone(pool, config, target) {
         Ok(path) => path,
@@ -129,6 +144,12 @@ fn clone_remote_repo(
             return Err(e);
         }
     };
+    if let Err(e) = pool.with_write(|conn| clear_clone_error(conn, record)) {
+        log::warn!(
+            "cannot forget the failed clone of {}: {e}",
+            record.full_path
+        );
+    }
     Ok(CloneOutcome {
         local_path,
         already_cloned: false,
@@ -173,9 +194,15 @@ fn prepare_clone_target(target: &Path) -> Result<bool> {
 }
 
 /// Run `git clone`, removing a partial checkout we created when it fails.
-fn clone_into(url: &str, target: &Path, target_existed: bool, full_path: &str) -> Result<()> {
+fn clone_into(
+    url: &str,
+    target: &Path,
+    target_existed: bool,
+    full_path: &str,
+    occasion: Occasion<'_>,
+) -> Result<()> {
     log::info!("cloning {full_path} into {}", target.display());
-    if let Err(e) = run_git_clone(url, target) {
+    if let Err(e) = run_git_clone(url, target, occasion) {
         if !target_existed
             && target.exists()
             && let Err(rm) = std::fs::remove_dir_all(target)
@@ -264,14 +291,23 @@ fn is_empty_dir(path: &Path) -> bool {
     }
 }
 
-fn run_git_clone(url: &str, target: &Path) -> Result<()> {
+fn run_git_clone(url: &str, target: &Path, occasion: Occasion<'_>) -> Result<()> {
     let mut cmd = unattended::git();
     cmd.env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file");
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
     cmd.args(["clone", "--quiet", "--"]).arg(url).arg(target);
-    let finished = unattended::run(cmd)
+    unattended::use_ssh_batch_mode(&mut cmd, None);
+    let wanted: &dyn Fn() -> bool = match occasion {
+        Occasion::Request => &|| true,
+        Occasion::Sync(current_config) => {
+            unattended::expect_nobody(&mut cmd);
+            &move || current_config().is_ok()
+        }
+    };
+    let patience = Patience {
+        limit: TIME_LIMIT,
+        wanted,
+    };
+    let finished = unattended::run_within(cmd, patience)
         .map_err(|e| WorkpotError::CloneFailed(format!("failed to run git: {e}")))?;
     if finished.status.success() {
         return Ok(());
@@ -293,7 +329,7 @@ pub(crate) fn clone_by_identifier(
     let record = pool
         .with_read(|conn| remote_catalog::resolve_remote_identifier(conn, identifier))?
         .ok_or_else(|| WorkpotError::NotFound(identifier.to_string()))?;
-    clone_remote_repo(pool, config, api, &record)
+    clone_remote_repo(pool, config, api, &record, Occasion::Request)
 }
 
 /// Glob set of the user-chosen excludes only (not the built-in scan defaults). An invalid glob
@@ -384,11 +420,12 @@ fn auto_clone(
         );
         return Ok(false);
     }
-    clone_remote_repo(pool, &config, api, record).map(|_| true)
+    let occasion = Occasion::Sync(current_config);
+    clone_remote_repo(pool, &config, api, record, occasion).map(|_| true)
 }
 
 /// Clone `records` on a bounded thread pool (the global pool if one cannot be built); each
-/// result is as in [`auto_clone`], or `Err("full_path: message")` on failure.
+/// result is as in [`auto_clone`], or what went wrong, safe to show.
 fn clone_in_parallel(
     pool: &DbPool,
     current_config: CurrentConfig<'_>,
@@ -396,12 +433,15 @@ fn clone_in_parallel(
     source: &RemoteSource,
     records: &[RemoteRepoRecord],
 ) -> Vec<std::result::Result<bool, String>> {
+    if records.is_empty() {
+        return Vec::new();
+    }
     let run = |records: &[RemoteRepoRecord]| -> Vec<std::result::Result<bool, String>> {
         records
             .par_iter()
             .map(|rec| {
                 auto_clone(pool, current_config, api, source, rec)
-                    .map_err(|e| format!("{}: {e}", rec.full_path))
+                    .map_err(|e| unattended::printable(&e.to_string()))
             })
             .collect()
     };
@@ -418,7 +458,8 @@ fn clone_in_parallel(
 }
 
 /// `auto` policy: clone every indexed, not-yet-cloned repo of `source`. Returns
-/// `(cloned, errors)` where errors are `"full_path: message"`.
+/// `(cloned, errors)` where errors are `"full_path: message"`. The catalog keeps the errors until
+/// the next time, because a sync can run without anybody who would see them.
 pub(crate) fn auto_clone_source(
     pool: &DbPool,
     current_config: CurrentConfig<'_>,
@@ -431,24 +472,32 @@ pub(crate) fn auto_clone_source(
     let pending = current_config().and_then(|config| pending_auto_clones(pool, &config, source));
     let todo = match pending {
         Ok(todo) => todo,
+        Err(WorkpotError::Cancelled) => return (0, Vec::new()),
         Err(e) => {
             log::warn!("auto-clone {}: {e}", source.name);
             return (0, vec![format!("{}: {e}", source.name)]);
         }
     };
-    if todo.is_empty() {
-        return (0, Vec::new());
-    }
-
     let results = clone_in_parallel(pool, current_config, api, source, &todo);
     let mut cloned = 0u32;
-    let mut errors = Vec::new();
-    for result in results {
+    let mut failures = Vec::new();
+    for (record, result) in todo.iter().zip(results) {
         match result {
             Ok(is_cloned) => cloned += u32::from(is_cloned),
-            Err(e) => errors.push(e),
+            Err(e) => failures.push((record, e)),
         }
     }
+    if matches!(current_config(), Err(WorkpotError::Cancelled)) {
+        // Clones that were stopped have not failed.
+        return (cloned, Vec::new());
+    }
+    if let Err(e) = pool.with_write(|conn| replace_clone_errors(conn, source, &failures)) {
+        log::warn!("auto-clone {}: cannot save the errors: {e}", source.name);
+    }
+    let errors = failures
+        .into_iter()
+        .map(|(record, e)| format!("{}: {e}", record.full_path))
+        .collect();
     (cloned, errors)
 }
 
@@ -525,10 +574,13 @@ mod tests {
 
     struct NoApi;
 
+    use crate::infra::remote_provider::Wanted;
+
     impl RemoteApi for NoApi {
         fn list_repos(
             &self,
             _: &RemoteSource,
+            _: Wanted<'_>,
         ) -> std::result::Result<
             Vec<crate::infra::remote_provider::RemoteRepoInfo>,
             crate::infra::remote_provider::RemoteError,
@@ -539,6 +591,7 @@ mod tests {
             &self,
             _: &RemoteSource,
             _: &str,
+            _: Wanted<'_>,
         ) -> std::result::Result<bool, crate::infra::remote_provider::RemoteError> {
             unreachable!("clone never probes existence")
         }
@@ -588,7 +641,8 @@ mod tests {
         });
 
         let _held = CloneLease::acquire(&rec).expect("another clone is running");
-        let err = clone_remote_repo(&pool, &config, &NoApi, &rec).expect_err("lease conflict");
+        let err = clone_remote_repo(&pool, &config, &NoApi, &rec, Occasion::Request)
+            .expect_err("lease conflict");
 
         assert!(
             matches!(&err, WorkpotError::InvalidInput(m) if m.contains("already in progress")),

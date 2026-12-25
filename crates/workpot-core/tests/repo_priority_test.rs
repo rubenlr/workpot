@@ -28,6 +28,7 @@ fn repo(name: &str) -> RepoRecord {
         source: "manual".to_string(),
         git_common_dir: ".git".to_string(),
         branch: None,
+        head_commit: None,
         is_dirty: None,
         ahead: None,
         behind: None,
@@ -53,6 +54,7 @@ fn pinned(name: &str, pin_order: i64) -> RepoRecord {
 
 fn dirty(name: &str, last_opened_at: Option<i64>) -> RepoRecord {
     RepoRecord {
+        head_commit: None,
         is_dirty: Some(true),
         last_opened_at,
         ..repo(name)
@@ -61,6 +63,7 @@ fn dirty(name: &str, last_opened_at: Option<i64>) -> RepoRecord {
 
 fn clean(name: &str, last_opened_at: Option<i64>) -> RepoRecord {
     RepoRecord {
+        head_commit: None,
         is_dirty: Some(false),
         last_opened_at,
         ..repo(name)

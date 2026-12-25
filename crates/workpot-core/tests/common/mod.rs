@@ -61,7 +61,7 @@ pub fn seed_bare_repo(bare: &Path) {
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use workpot_core::domain::config::{GitProtocol, RemoteSource};
-use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo};
+use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo, Wanted};
 
 /// Scripted [`RemoteApi`]: `list_repos` pops queued responses (last one repeats).
 #[allow(dead_code)]
@@ -113,7 +113,11 @@ impl FakeRemoteApi {
 }
 
 impl RemoteApi for FakeRemoteApi {
-    fn list_repos(&self, source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
+    fn list_repos(
+        &self,
+        source: &RemoteSource,
+        _: Wanted<'_>,
+    ) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
         *self.list_calls.lock().expect("calls") += 1;
         if let Some(listing) = self.by_source.lock().expect("by_source").get(&source.name) {
             return listing.clone();
@@ -126,7 +130,12 @@ impl RemoteApi for FakeRemoteApi {
         }
     }
 
-    fn repo_exists(&self, _source: &RemoteSource, full_path: &str) -> Result<bool, RemoteError> {
+    fn repo_exists(
+        &self,
+        _source: &RemoteSource,
+        full_path: &str,
+        _: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
         if self
             .exists_error
             .lock()

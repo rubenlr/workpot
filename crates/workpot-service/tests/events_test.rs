@@ -272,8 +272,11 @@ fn stalled_subscriber_loses_events_is_told_and_blocks_nobody() {
     });
     let mut client = service.client();
     client.add_repo(&repo).expect("add");
+    // So that the service finds nothing new when it looks at the pinned repo.
+    client.sync_local().expect("sync");
     let mut stalled = service.raw();
-    assert_eq!(stalled.ask(SUBSCRIBE)["result"]["seq"], 1);
+    let accepted = stalled.ask(SUBSCRIBE);
+    let first_seq = accepted["result"]["seq"].as_u64().expect("seq");
     let mut attentive = subscribe(&service);
 
     let begun = Instant::now();
@@ -282,13 +285,14 @@ fn stalled_subscriber_loses_events_is_told_and_blocks_nobody() {
         client
             .set_pinned(text(&repo), change % 2 == 0)
             .expect("pin");
-        assert_eq!(next(&mut attentive).seq, 2 + change, "gets every event");
+        let seq = next(&mut attentive).seq;
+        assert_eq!(seq, first_seq + 1 + change, "gets every event");
     }
     assert!(begun.elapsed() < 10 * HANG, "waited for the stalled one");
 
-    let mut seq = 1;
+    let mut seq = first_seq;
     let mut losses = 0;
-    while seq < 1 + CHANGES {
+    while seq < first_seq + CHANGES {
         let event = stalled.receive();
         let next_seq = event["seq"].as_u64().expect("seq");
         if event["event"] == event::LOST {
@@ -306,7 +310,7 @@ fn stalled_subscriber_loses_events_is_told_and_blocks_nobody() {
     client.set_pinned(text(&repo), true).expect("pin");
     let event = stalled.receive();
     assert_eq!(event["event"], event::REPO_CHANGED, "goes on as before");
-    assert_eq!(event["seq"], 2 + CHANGES);
+    assert_eq!(event["seq"], first_seq + 1 + CHANGES);
 }
 
 #[test]

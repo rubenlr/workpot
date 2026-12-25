@@ -4,7 +4,7 @@ use crate::domain::{
 };
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
-use crate::infra::git::{self, BranchRef, resolve_git_common_dir};
+use crate::infra::git::{self, BranchRef, WorktreeHead, resolve_git_common_dir};
 use crate::services::sync::CurrentConfig;
 use crate::services::{catalog, discovery, git_state, paths};
 use globset::GlobSet;
@@ -337,23 +337,8 @@ fn update_git_columns(
     git_results: &[git_state::GitRefreshResult],
     summary: &mut LocalCatalogSyncSummary,
 ) -> Result<()> {
-    let refresh_time = git_state::unix_now_secs();
     for r in git_results {
-        let updated = tx.execute(
-            "UPDATE locations SET branch=?1, is_dirty=?2, ahead=?3, behind=?4,
-                              git_refreshed_at=?5, git_state_error=?6
-             WHERE path=?7",
-            params![
-                r.state.branch,
-                r.state.is_dirty.map(|b| b as i64),
-                r.state.ahead,
-                r.state.behind,
-                refresh_time,
-                r.state.error,
-                r.path,
-            ],
-        )?;
-        if updated == 0 {
+        if !git_state::persist_git_state(tx, &r.path, &r.state)? {
             log::warn!("git refresh: no repo row matched path {}", r.path);
             if r.state.error.is_none() {
                 summary.git_refreshed = summary.git_refreshed.saturating_sub(1);
@@ -376,6 +361,12 @@ pub(crate) fn run_phased(
             run_local_catalog_sync_pipeline(
                 || scan_and_merge(pool, current_config),
                 || pool.with_read(local_catalog_git_paths),
+                |paths, fetch_cmd| {
+                    let wanted = || current_config().is_ok();
+                    let results = refresh_git_states(paths, fetch_cmd, &wanted);
+                    // Says why, when the fetches were cut short.
+                    current_config().map(|_| results)
+                },
                 |config, run, git_results| {
                     pool.with_write(|conn| finish_run(conn, config, run, git_results))
                 },
@@ -432,6 +423,7 @@ pub fn run_full_connection(conn: &Connection, config: &Config) -> Result<LocalCa
                     Ok((config.clone(), merge_catalog_phase(conn, config, plan)?))
                 },
                 || local_catalog_git_paths(conn),
+                |paths, fetch_cmd| Ok(refresh_git_states(paths, fetch_cmd, &|| true)),
                 |config, run, git_results| finish_run(conn, config, run, git_results),
             )
         },
@@ -457,7 +449,10 @@ fn run_local_catalog_sync_with_audit(
             );
             Ok(summary)
         }
-        Err(e @ WorkpotError::LocalCatalogSyncCapExceeded { .. }) => Err(e),
+        // The first one has a record already, and the second one is no failure.
+        Err(e @ (WorkpotError::LocalCatalogSyncCapExceeded { .. } | WorkpotError::Cancelled)) => {
+            Err(e)
+        }
         Err(e) => {
             if let Err(audit_err) = record_error(&e) {
                 log::warn!("failed to record error audit row: {audit_err}");
@@ -470,12 +465,13 @@ fn run_local_catalog_sync_with_audit(
 fn run_local_catalog_sync_pipeline(
     scan_and_merge: impl FnOnce() -> Result<(Config, MergedRun)>,
     git_paths: impl FnOnce() -> Result<Vec<PathBuf>>,
+    refresh: impl FnOnce(Vec<PathBuf>, &str) -> Result<Vec<git_state::GitRefreshResult>>,
     finish: impl FnOnce(&Config, &mut MergedRun, Vec<git_state::GitRefreshResult>) -> Result<()>,
 ) -> Result<LocalCatalogSyncSummary> {
     test_local_catalog_sync_delay();
     let (config, mut run) = scan_and_merge()?;
     let all_paths = git_paths()?;
-    let git_results = refresh_git_states(all_paths, &config.fetch);
+    let git_results = refresh(all_paths, &config.fetch)?;
     test_local_catalog_sync_delay();
     finish(&config, &mut run, git_results)?;
     Ok(run.summary)
@@ -494,13 +490,14 @@ fn finish_run(
 fn refresh_git_states(
     all_paths: Vec<PathBuf>,
     fetch_cmd: &str,
+    wanted: &(dyn Fn() -> bool + Sync),
 ) -> Vec<git_state::GitRefreshResult> {
     log::debug!(
         "local catalog sync git second pass: start repos={}",
         all_paths.len()
     );
     let git_pass_started = std::time::Instant::now();
-    let git_results = git_state::refresh_all(all_paths, fetch_cmd);
+    let git_results = git_state::refresh_all_while(all_paths, fetch_cmd, wanted);
     log::debug!(
         "local catalog sync git second pass: refresh_all elapsed_ms={}",
         git_pass_started.elapsed().as_millis()
@@ -1240,10 +1237,7 @@ type WorktreeRow = (String, Option<String>);
 /// Empty when the repo cannot be read.
 fn worktrees_on_disk(location_path: &str) -> Vec<WorktreeRow> {
     match git::list_worktree_rows(Path::new(location_path)) {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|(path, head_branch)| (path.display().to_string(), head_branch))
-            .collect(),
+        Ok(rows) => to_worktree_rows(rows),
         Err(e) => {
             log::warn!("list_worktree_rows {location_path}: {e}");
             Vec::new()
@@ -1251,10 +1245,40 @@ fn worktrees_on_disk(location_path: &str) -> Vec<WorktreeRow> {
     }
 }
 
+fn to_worktree_rows(heads: Vec<WorktreeHead>) -> Vec<WorktreeRow> {
+    heads
+        .into_iter()
+        .map(|(path, head_branch)| (path.display().to_string(), head_branch))
+        .collect()
+}
+
 fn replace_worktrees(tx: &Transaction<'_>, location_path: &str) -> Result<()> {
-    let worktrees = worktrees_on_disk(location_path);
-    delete_stale_worktrees(tx, location_path, &worktrees)?;
-    upsert_worktrees(tx, location_path, &worktrees)
+    save_worktrees(tx, location_path, &worktrees_on_disk(location_path))
+}
+
+fn save_worktrees(
+    tx: &Transaction<'_>,
+    location_path: &str,
+    worktrees: &[WorktreeRow],
+) -> Result<()> {
+    delete_stale_worktrees(tx, location_path, worktrees)?;
+    upsert_worktrees(tx, location_path, worktrees)
+}
+
+/// Save worktrees and branches that were read before. `None` keeps the ones that are stored.
+pub(crate) fn save_location_git_graph(
+    tx: &Transaction<'_>,
+    location_path: &str,
+    worktrees: Option<Vec<WorktreeHead>>,
+    branches: Option<&[BranchRef]>,
+) -> Result<()> {
+    if let Some(worktrees) = worktrees {
+        save_worktrees(tx, location_path, &to_worktree_rows(worktrees))?;
+    }
+    match branches {
+        Some(branches) => save_branches(tx, location_path, branches),
+        None => Ok(()),
+    }
 }
 
 fn delete_stale_worktrees(
@@ -1292,12 +1316,16 @@ fn upsert_worktrees(
     Ok(())
 }
 
-/// Writes only what differs, so that a refresh without news changes nothing.
 fn replace_branches(tx: &Transaction<'_>, location_path: &str) -> Result<()> {
     let refs = git::list_branch_refs(Path::new(location_path)).unwrap_or_else(|e| {
         log::warn!("list_branch_refs {location_path}: {e}");
         Vec::new()
     });
+    save_branches(tx, location_path, &refs)
+}
+
+/// Writes only what differs, so that a refresh without news changes nothing.
+fn save_branches(tx: &Transaction<'_>, location_path: &str, refs: &[BranchRef]) -> Result<()> {
     let stored: HashSet<BranchRef> = catalog::list_location_branches(tx, location_path)?
         .into_iter()
         .collect();

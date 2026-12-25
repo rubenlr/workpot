@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::domain::config::{ClonePolicy, GitProtocol, RemoteSource};
-use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo};
+use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo, Wanted};
 use workpot_core::services::remote_prune;
 use workpot_core::services::remotes::RemotePatch;
 use workpot_core::services::repo_convert::{ConvertResult, ConvertTarget};
@@ -39,14 +39,23 @@ impl UserActs {
 }
 
 impl RemoteApi for UserActs {
-    fn list_repos(&self, source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
+    fn list_repos(
+        &self,
+        source: &RemoteSource,
+        wanted: Wanted<'_>,
+    ) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
         self.react(self.on_list.as_ref());
-        self.api.list_repos(source)
+        self.api.list_repos(source, wanted)
     }
 
-    fn repo_exists(&self, source: &RemoteSource, full_path: &str) -> Result<bool, RemoteError> {
+    fn repo_exists(
+        &self,
+        source: &RemoteSource,
+        full_path: &str,
+        wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
         self.react(self.on_exists.as_ref());
-        self.api.repo_exists(source, full_path)
+        self.api.repo_exists(source, full_path, wanted)
     }
 
     fn cli_git_protocol(&self, source: &RemoteSource) -> Option<GitProtocol> {

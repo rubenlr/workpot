@@ -18,6 +18,7 @@ use crate::infra::db::{self, DbPool};
 use crate::infra::paths;
 use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
 use crate::infra::store;
+use crate::services::active_projects::{self, ActiveProject, ProjectSnapshot};
 use crate::services::{
     branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, org,
     remote_catalog, remotes, repo_convert, roots, sync,
@@ -212,6 +213,36 @@ impl AppState {
         )
     }
 
+    /// Full sync that nobody has asked for. Honours `remote_sync_ttl_minutes`, and ends early with
+    /// [`WorkpotError::Cancelled`] when it is not `wanted` any more.
+    pub fn run_background_sync(
+        &self,
+        wanted: &(dyn Fn() -> bool + Sync),
+    ) -> Result<sync::FullSyncSummary> {
+        let current_config = || {
+            if wanted() {
+                self.config_snapshot()
+            } else {
+                Err(WorkpotError::Cancelled)
+            }
+        };
+        sync::run_full(&self.db, &current_config, self.remote_api.as_ref(), false)
+    }
+
+    /// The projects that the user works with, as `service.active_days` tells. Does not wait for
+    /// whoever uses the connections of the pool.
+    pub fn active_projects(&self) -> Result<Vec<ActiveProject>> {
+        let active_days = self.config()?.service.active_days;
+        let connection = db::open_read_only(&self.db_path)?;
+        active_projects::list(&connection, active_days)
+    }
+
+    /// Save what [`ActiveProject::look`] has found.
+    pub fn save_snapshot(&self, snapshot: ProjectSnapshot) -> Result<()> {
+        self.db
+            .with_write(|conn| active_projects::save(conn, snapshot))
+    }
+
     /// Remote catalog pass only (`workpot sync remote`).
     pub fn run_remote_catalog_sync(
         &self,
@@ -376,7 +407,7 @@ impl AppState {
                     (true, false) => {}
                 }
                 if path_exists {
-                    persist_refresh_result(&tx, r)?;
+                    git_state::persist_readable_state(&tx, &r.path, &r.state)?;
                 }
             }
             catalog::prune_missing_repos(&tx)?;
@@ -533,18 +564,6 @@ impl AppState {
         let config = self.config_snapshot()?;
         repo_convert::convert_repo(&self.db, &config, path, target, dry_run)
     }
-}
-
-/// Persist one batch-refresh result: a hard failure only records the error, anything else
-/// stores the full git state.
-fn persist_refresh_result(conn: &Connection, r: &git_state::GitRefreshResult) -> Result<()> {
-    if git_state::is_hard_refresh_failure(&r.state) {
-        let err = r.state.error.as_deref().unwrap_or("unknown");
-        git_state::persist_git_state_error_only(conn, &r.path, err)?;
-    } else {
-        git_state::persist_git_state(conn, &r.path, &r.state)?;
-    }
-    Ok(())
 }
 
 /// Sibling temp file `write_atomic` stages `path` in (also what crash cleanup removes).

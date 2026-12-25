@@ -1,14 +1,32 @@
 //! Runs commands, mostly git, where nobody can answer a question. They fail instead of waiting.
 
 use crate::infra::git::prepare_git_command;
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// A hook can print the log of a whole test run; its end says what went wrong.
 const MAX_PRINTED_BYTES: u64 = 16 * 1024;
+
+/// Pauses between two looks at a running command. They grow, so that waiting costs nothing.
+const FIRST_PAUSE: Duration = Duration::from_millis(2);
+const LONGEST_PAUSE: Duration = Duration::from_millis(100);
+
+/// For a command that is told to stop. Git needs it to remove its locks and a half-made clone.
+const TIME_TO_CLEAN_UP: Duration = Duration::from_secs(2);
+
+/// How long to wait for a command that could hang, such as one that uses the network.
+#[derive(Clone, Copy)]
+pub(crate) struct Patience<'a> {
+    pub limit: Duration,
+    /// Asked again and again while the command runs.
+    pub wanted: &'a dyn Fn() -> bool,
+}
 
 pub(crate) struct Finished {
     pub status: ExitStatus,
@@ -53,11 +71,62 @@ pub(crate) fn forbid_questions(command: &mut Command) {
     }
 }
 
-/// Run a command that [`forbid_questions`] has prepared.
+/// For git commands that no user waits for: a credential manager must not open a window.
+pub(crate) fn expect_nobody(command: &mut Command) {
+    command.env("GCM_INTERACTIVE", "never");
+}
+
+/// `ssh` must not try empty passwords, which a host can take for an attack.
 ///
+/// Leaves it alone when the user has a command of their own for it: that one would be replaced.
+/// It has no terminal to ask on either. `repo` is `None` for one that is still to be cloned.
+pub(crate) fn use_ssh_batch_mode(command: &mut Command, repo: Option<&Path>) {
+    if !has_own_ssh_command(repo) {
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+}
+
+fn has_own_ssh_command(repo: Option<&Path>) -> bool {
+    let is_set = |name: &str| std::env::var_os(name).is_some();
+    if is_set("GIT_SSH_COMMAND") || is_set("GIT_SSH") {
+        return true;
+    }
+    let mut git = match repo {
+        Some(folder) => git_in(folder),
+        None => git_in(Path::new("/")),
+    };
+    git.args(["config", "--get-regexp"]).arg(match repo {
+        Some(_) => r"^core\.sshcommand$",
+        // An included file can hold for the folder of the clone only.
+        None => r"^(core\.sshcommand|includeif\..*)$",
+    });
+    git.stdout(Stdio::null()).stderr(Stdio::null());
+    match git.status() {
+        // Finds nothing.
+        Ok(status) => status.code() != Some(1),
+        Err(e) => {
+            log::warn!("cannot read the configuration of git: {e}");
+            true
+        }
+    }
+}
+
+/// Run a command that [`forbid_questions`] has prepared, for as long as it takes.
+pub(crate) fn run(command: Command) -> io::Result<Finished> {
+    run_and_wait(command, |child| child.wait())
+}
+
+/// As [`run`], but ends the command when the patience does. That is an error.
+pub(crate) fn run_within(command: Command, patience: Patience<'_>) -> io::Result<Finished> {
+    run_and_wait(command, |child| wait_within(child, patience))
+}
+
 /// Its output goes to a file: a pipe would stay open for as long as a program that a hook has
 /// left in the background.
-pub(crate) fn run(mut command: Command) -> io::Result<Finished> {
+fn run_and_wait(
+    mut command: Command,
+    wait: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
+) -> io::Result<Finished> {
     // Goes on without: a service can outlive the temporary folder of whoever started it.
     let output = tempfile::tempfile()
         .inspect_err(|e| log::warn!("cannot keep what a command prints: {e}"))
@@ -66,12 +135,85 @@ pub(crate) fn run(mut command: Command) -> io::Result<Finished> {
         Some(file) => command.stdout(file.try_clone()?).stderr(file.try_clone()?),
         None => command.stdout(Stdio::null()).stderr(Stdio::null()),
     };
-    let status = command.status()?;
+    let status = wait(&mut command.spawn()?)?;
     let printed = match output {
         Some(mut file) => printable(&read_end(&mut file, MAX_PRINTED_BYTES)?),
         None => String::new(),
     };
     Ok(Finished { status, printed })
+}
+
+/// Run a command that [`forbid_questions`] has prepared, and return all of its output.
+pub(crate) fn output_within(mut command: Command, patience: Patience<'_>) -> io::Result<Output> {
+    // Files, because nobody would read from pipes while this waits.
+    let (mut stdout, mut stderr) = (tempfile::tempfile()?, tempfile::tempfile()?);
+    command
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
+    let status = wait_within(&mut command.spawn()?, patience)?;
+    Ok(Output {
+        status,
+        stdout: read_all(&mut stdout)?,
+        stderr: read_all(&mut stderr)?,
+    })
+}
+
+fn read_all(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn wait_within(child: &mut Child, patience: Patience<'_>) -> io::Result<ExitStatus> {
+    let started = Instant::now();
+    let mut pause = FIRST_PAUSE;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let reason = if started.elapsed() >= patience.limit {
+            let limit = patience.limit.as_secs();
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("gave up after {limit} seconds"),
+            )
+        } else if !(patience.wanted)() {
+            io::Error::other("stopped, because something else had to run")
+        } else {
+            thread::sleep(pause);
+            pause = (pause * 2).min(LONGEST_PAUSE);
+            continue;
+        };
+        stop(child);
+        return Err(reason);
+    }
+}
+
+/// End a command and all that it has started. It leads a session, see [`forbid_questions`].
+fn stop(child: &mut Child) {
+    signal_group(child, Signal::TERM);
+    let deadline = Instant::now() + TIME_TO_CLEAN_UP;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => thread::sleep(FIRST_PAUSE),
+            Ok(Some(_)) => return,
+            Err(e) => {
+                log::warn!("cannot wait for a command that was stopped: {e}");
+                return;
+            }
+        }
+    }
+    signal_group(child, Signal::KILL);
+    if let Err(e) = child.wait() {
+        log::warn!("cannot wait for a command that was killed: {e}");
+    }
+}
+
+fn signal_group(child: &Child, signal: Signal) {
+    if let Err(e) = kill_process_group(Pid::from_child(child), signal) {
+        log::warn!("cannot stop a command: {e}");
+    }
 }
 
 /// At most `max` bytes. Begins with a whole line, because half a URL could not be recognized as
@@ -195,6 +337,83 @@ mod tests {
         forbid_questions(&mut command);
         command.args(["-c", script]);
         run(command).expect("run")
+    }
+
+    fn sh_within(script: &str, patience: Patience<'_>) -> io::Result<Finished> {
+        let mut command = Command::new("/bin/sh");
+        forbid_questions(&mut command);
+        command.args(["-c", script]);
+        run_within(command, patience)
+    }
+
+    /// Whether a process with this number still runs.
+    fn is_running(pid: &str) -> bool {
+        let kill = Command::new("kill").args(["-0", pid]).output();
+        kill.expect("kill").status.success()
+    }
+
+    #[test]
+    fn command_that_hangs_is_ended_with_all_that_it_has_started() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("pid");
+        // The shell cleans up, as git does with its locks.
+        let script = format!(
+            "trap 'touch {0}/clean; exit 1' TERM; sleep 60 & echo $! > {0}/new; mv {0}/new {0}/pid; wait",
+            dir.path().display()
+        );
+        let started = Instant::now();
+
+        let stopped = sh_within(
+            &script,
+            Patience {
+                limit: Duration::from_secs(60),
+                wanted: &|| !pid_file.exists(),
+            },
+        );
+
+        let error = stopped.err().expect("an error").to_string();
+        assert!(error.contains("something else had to run"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(dir.path().join("clean").exists());
+        let pid = std::fs::read_to_string(&pid_file).expect("pid");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while is_running(pid.trim()) {
+            assert!(Instant::now() < deadline, "still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn command_that_does_not_listen_is_killed_after_the_limit() {
+        let limited = sh_within(
+            "trap '' TERM; while :; do sleep 0.1; done",
+            Patience {
+                limit: Duration::from_millis(50),
+                wanted: &|| true,
+            },
+        );
+
+        let error = limited.err().expect("an error");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn both_outputs_come_apart_and_whole() {
+        let mut command = Command::new("/bin/sh");
+        forbid_questions(&mut command);
+        // More than fits into a pipe.
+        command.args(["-c", "yes | head -c 300000; echo oops >&2; exit 4"]);
+        let output = output_within(
+            command,
+            Patience {
+                limit: Duration::from_secs(60),
+                wanted: &|| true,
+            },
+        )
+        .expect("output");
+        assert_eq!(output.stdout.len(), 300_000);
+        assert_eq!(output.stderr, b"oops\n");
+        assert_eq!(output.status.code(), Some(4));
     }
 
     #[test]

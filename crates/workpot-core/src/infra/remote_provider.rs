@@ -1,10 +1,15 @@
 //! Remote catalog listing through the `gh` / `glab` CLIs (no tokens handled by Workpot).
 
 use crate::domain::config::{GitProtocol, RemoteProvider, RemoteSource};
+use crate::infra::unattended::{self, Patience};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 use thiserror::Error;
+
+/// Longer than listing thousands of repos takes. Ends a call whose connection is dead.
+const TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 const PER_PAGE: &str = "per_page=100";
 
@@ -40,25 +45,44 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+/// Asked again and again while a call runs. The call ends early, with an error, once it says no.
+pub type Wanted<'a> = &'a dyn Fn() -> bool;
+
 /// Process boundary so tests never spawn `gh` / `glab`.
 pub trait CommandRunner: Send + Sync {
-    fn run(&self, program: &str, args: &[String]) -> std::io::Result<CommandOutput>;
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        wanted: Wanted<'_>,
+    ) -> std::io::Result<CommandOutput>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
-    fn run(&self, program: &str, args: &[String]) -> std::io::Result<CommandOutput> {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        wanted: Wanted<'_>,
+    ) -> std::io::Result<CommandOutput> {
         let resolved = resolve_cli(program);
         log::debug!("remote provider: {resolved} {}", args.join(" "));
-        let output = Command::new(&resolved)
+        let mut command = Command::new(&resolved);
+        unattended::forbid_questions(&mut command);
+        command
             .args(args)
             .env("NO_COLOR", "1")
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("GLAB_CHECK_UPDATE", "false")
-            .output()?;
+            .env("GLAB_CHECK_UPDATE", "false");
+        let patience = Patience {
+            limit: TIME_LIMIT,
+            wanted,
+        };
+        let output = unattended::output_within(command, patience)?;
         Ok(CommandOutput {
             success: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -91,10 +115,19 @@ fn resolve_cli(program: &str) -> String {
 pub trait RemoteApi: Send + Sync {
     /// Every repo under the source (GitLab: subgroups included). Archived repos are always
     /// returned so archiving is never mistaken for removal.
-    fn list_repos(&self, source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError>;
+    fn list_repos(
+        &self,
+        source: &RemoteSource,
+        wanted: Wanted<'_>,
+    ) -> Result<Vec<RemoteRepoInfo>, RemoteError>;
 
     /// `Ok(false)` only when the host confirms the repo does not exist (HTTP 404).
-    fn repo_exists(&self, source: &RemoteSource, full_path: &str) -> Result<bool, RemoteError>;
+    fn repo_exists(
+        &self,
+        source: &RemoteSource,
+        full_path: &str,
+        wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError>;
 
     /// Transport configured in the CLI for the source's host (`git_protocol`).
     fn cli_git_protocol(&self, source: &RemoteSource) -> Option<GitProtocol>;
@@ -129,6 +162,7 @@ impl<R: CommandRunner> GhGlabProvider<R> {
         source: &RemoteSource,
         endpoint: &str,
         paginate: bool,
+        wanted: Wanted<'_>,
     ) -> Result<String, RemoteError> {
         let cli = Self::cli(source.provider);
         let host = source.effective_host();
@@ -137,7 +171,7 @@ impl<R: CommandRunner> GhGlabProvider<R> {
             args.push("--paginate".into());
         }
         args.push(endpoint.to_string());
-        let output = self.runner.run(cli, &args).map_err(|e| {
+        let output = self.runner.run(cli, &args, wanted).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 RemoteError::CliMissing { cli: cli.into() }
             } else {
@@ -156,43 +190,60 @@ impl<R: CommandRunner> GhGlabProvider<R> {
         ))
     }
 
-    fn list_github(&self, source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
+    fn list_github(
+        &self,
+        source: &RemoteSource,
+        wanted: Wanted<'_>,
+    ) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
         let path = source.trimmed_path();
         let org = format!("orgs/{path}/repos?{PER_PAGE}&type=all");
-        let stdout = match self.api(source, &org, true) {
+        let stdout = match self.api(source, &org, true, wanted) {
             Ok(out) => out,
             Err(RemoteError::NotFound(_)) => {
                 let user = format!("users/{path}/repos?{PER_PAGE}&type=owner");
-                self.api(source, &user, true)?
+                self.api(source, &user, true, wanted)?
             }
             Err(e) => return Err(e),
         };
         parse_github_repos(&stdout)
     }
 
-    fn list_gitlab(&self, source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
+    fn list_gitlab(
+        &self,
+        source: &RemoteSource,
+        wanted: Wanted<'_>,
+    ) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
         let group = url_encode_path(source.trimmed_path());
         let endpoint =
             format!("groups/{group}/projects?include_subgroups=true&with_shared=false&{PER_PAGE}");
-        let stdout = self.api(source, &endpoint, true)?;
+        let stdout = self.api(source, &endpoint, true, wanted)?;
         parse_gitlab_projects(&stdout)
     }
 }
 
 impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
-    fn list_repos(&self, source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
+    fn list_repos(
+        &self,
+        source: &RemoteSource,
+        wanted: Wanted<'_>,
+    ) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
         match source.provider {
-            RemoteProvider::Github => self.list_github(source),
-            RemoteProvider::Gitlab => self.list_gitlab(source),
+            RemoteProvider::Github => self.list_github(source, wanted),
+            RemoteProvider::Gitlab => self.list_gitlab(source, wanted),
         }
     }
 
-    fn repo_exists(&self, source: &RemoteSource, full_path: &str) -> Result<bool, RemoteError> {
+    fn repo_exists(
+        &self,
+        source: &RemoteSource,
+        full_path: &str,
+        wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
         let endpoint = match source.provider {
             RemoteProvider::Github => format!("repos/{full_path}"),
             RemoteProvider::Gitlab => format!("projects/{}", url_encode_path(full_path)),
         };
-        match self.api(source, &endpoint, false) {
+        match self.api(source, &endpoint, false, wanted) {
             Ok(_) => Ok(true),
             Err(RemoteError::NotFound(_)) => Ok(false),
             Err(e) => Err(e),
@@ -208,7 +259,7 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
             "--host".into(),
             source.effective_host().into(),
         ];
-        let output = match self.runner.run(cli, &args) {
+        let output = match self.runner.run(cli, &args, &|| true) {
             Ok(output) => output,
             Err(e) => {
                 log::warn!("remote provider: `{cli} config get git_protocol` failed: {e}");
@@ -371,7 +422,12 @@ mod tests {
     }
 
     impl CommandRunner for &FakeRunner {
-        fn run(&self, program: &str, args: &[String]) -> std::io::Result<CommandOutput> {
+        fn run(
+            &self,
+            program: &str,
+            args: &[String],
+            _: Wanted<'_>,
+        ) -> std::io::Result<CommandOutput> {
             let mut call = vec![program.to_string()];
             call.extend(args.iter().cloned());
             if let Ok(mut calls) = self.calls.lock() {
@@ -505,7 +561,7 @@ mod tests {
         let runner = FakeRunner::new(vec![ok("[]")]);
         let provider = GhGlabProvider::with_runner(&runner);
         let repos = provider
-            .list_repos(&source(RemoteProvider::Gitlab, "/acme/platform/"))
+            .list_repos(&source(RemoteProvider::Gitlab, "/acme/platform/"), &|| true)
             .expect("list");
         assert!(repos.is_empty());
         let calls = runner.calls.lock().expect("calls");
@@ -527,7 +583,7 @@ mod tests {
         ]);
         let provider = GhGlabProvider::with_runner(&runner);
         let repos = provider
-            .list_repos(&source(RemoteProvider::Github, "me"))
+            .list_repos(&source(RemoteProvider::Github, "me"), &|| true)
             .expect("list");
         assert_eq!(repos[0].full_path, "me/tool");
         let calls = runner.calls.lock().expect("calls");
@@ -542,7 +598,7 @@ mod tests {
         ))]);
         let provider = GhGlabProvider::with_runner(&runner);
         let err = provider
-            .list_repos(&source(RemoteProvider::Gitlab, "acme"))
+            .list_repos(&source(RemoteProvider::Gitlab, "acme"), &|| true)
             .expect_err("missing");
         assert_eq!(err, RemoteError::CliMissing { cli: "glab".into() });
     }
@@ -556,12 +612,12 @@ mod tests {
         ]);
         let provider = GhGlabProvider::with_runner(&runner);
         let src = source(RemoteProvider::Gitlab, "acme");
-        assert_eq!(provider.repo_exists(&src, "acme/gone"), Ok(false));
+        assert_eq!(provider.repo_exists(&src, "acme/gone", &|| true), Ok(false));
         assert!(matches!(
-            provider.repo_exists(&src, "acme/x"),
+            provider.repo_exists(&src, "acme/x", &|| true),
             Err(RemoteError::Failed(_))
         ));
-        assert_eq!(provider.repo_exists(&src, "acme/here"), Ok(true));
+        assert_eq!(provider.repo_exists(&src, "acme/here", &|| true), Ok(true));
     }
 
     fn endpoint_of(runner: &FakeRunner, call: usize) -> String {
@@ -574,11 +630,17 @@ mod tests {
         let runner = FakeRunner::new(vec![ok("{}"), ok("{}")]);
         let provider = GhGlabProvider::with_runner(&runner);
         assert_eq!(
-            provider.repo_exists(&source(RemoteProvider::Github, "acme"), "acme/web"),
+            provider.repo_exists(&source(RemoteProvider::Github, "acme"), "acme/web", &|| {
+                true
+            }),
             Ok(true)
         );
         assert_eq!(
-            provider.repo_exists(&source(RemoteProvider::Gitlab, "acme"), "acme/platform/api"),
+            provider.repo_exists(
+                &source(RemoteProvider::Gitlab, "acme"),
+                "acme/platform/api",
+                &|| true
+            ),
             Ok(true)
         );
         assert_eq!(
@@ -601,7 +663,7 @@ mod tests {
         ]);
         let provider = GhGlabProvider::with_runner(&runner);
         for provider_kind in [RemoteProvider::Github, RemoteProvider::Gitlab] {
-            let result = provider.repo_exists(&source(provider_kind, "acme"), "acme/x");
+            let result = provider.repo_exists(&source(provider_kind, "acme"), "acme/x", &|| true);
             assert!(
                 matches!(result, Err(RemoteError::NotAuthenticated { .. })),
                 "{provider_kind:?}: {result:?}"
@@ -660,7 +722,7 @@ mod tests {
         ]);
         let provider = GhGlabProvider::with_runner(&runner);
         let err = provider
-            .list_repos(&source(RemoteProvider::Github, "me"))
+            .list_repos(&source(RemoteProvider::Github, "me"), &|| true)
             .expect_err("500 is not a missing org");
         assert!(matches!(err, RemoteError::Failed(_)), "{err:?}");
         assert_eq!(runner.calls.lock().expect("calls").len(), 1, "no user call");
@@ -674,7 +736,7 @@ mod tests {
         ]);
         let provider = GhGlabProvider::with_runner(&runner);
         let err = provider
-            .list_repos(&source(RemoteProvider::Github, "ghost"))
+            .list_repos(&source(RemoteProvider::Github, "ghost"), &|| true)
             .expect_err("nobody home");
         match err {
             RemoteError::NotFound(endpoint) => assert!(endpoint.contains("users/ghost/repos")),
@@ -688,13 +750,15 @@ mod tests {
         let runner = FakeRunner::new(vec![ok(r#"[{"path":"orphan"}]"#), ok("[{")]);
         let provider = GhGlabProvider::with_runner(&runner);
         let err = provider
-            .list_repos(&src)
+            .list_repos(&src, &|| true)
             .expect_err("no path_with_namespace");
         assert!(
             matches!(&err, RemoteError::Failed(m) if m.contains("path_with_namespace")),
             "{err:?}"
         );
-        let err = provider.list_repos(&src).expect_err("truncated JSON");
+        let err = provider
+            .list_repos(&src, &|| true)
+            .expect_err("truncated JSON");
         assert!(
             matches!(&err, RemoteError::Failed(m) if m.contains("invalid JSON")),
             "{err:?}"

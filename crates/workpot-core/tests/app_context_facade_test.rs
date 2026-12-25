@@ -98,6 +98,7 @@ fn persist_git_refresh_hard_failure_increments_errors() {
         path: path_key,
         state: GitState {
             branch: None,
+            head_commit: None,
             is_dirty: None,
             ahead: None,
             behind: None,

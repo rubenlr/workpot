@@ -1,6 +1,6 @@
 # Sync
 
-Workpot sync keeps the local catalog and git metadata up to date. Sync is not automatic when Workpot starts — you run it when the catalog should catch up with the disk.
+Workpot sync keeps the local catalog and git metadata up to date. You run it when the catalog should catch up with the disk at once. While the [service](FEATURES.md#service) runs, it also syncs on its own; see [In the background](#in-the-background).
 
 ## Scopes
 
@@ -22,6 +22,26 @@ workpot sync remote  # remote catalog only (index, auto-clone, prune per source 
 Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Concurrent runs in the tray are guarded so overlapping triggers skip.
 
 `workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
+
+## In the background
+
+As long as the service runs, it keeps the catalog current without being asked. [`[service]`](../SETTINGS.md#service-settings) in `config.toml` has the intervals. The tray app does none of this yet.
+
+**Active projects.** A project is active when one of its repos is pinned or was opened with Workpot in the last 14 days. The service watches their git directories, not their files. A commit, a switched branch, a fetch, or a new worktree shows up within seconds. Edited files show up when git writes to the index, or else within a minute, when the service looks at every active project. It only reads: it fetches nothing here, and never takes a lock that could get in the way of your git commands.
+
+When the system lets the service watch no more folders, it looks at the remaining projects regularly instead, and `workpot status` says so. On Linux, `fs.inotify.max_user_watches` is the limit.
+
+**Full sync.** 30 minutes after the last full sync has ended, the service runs the next one. It does the same as `workpot sync`, except that it lists a remote source only when the last listing is older than `remote_sync_ttl_minutes`. So:
+
+- It fetches every repo, and clones the new repos of sources with `clone_policy = "auto"`.
+- **It deletes clones** of sources with `prune_removed = true` whose repo is gone from the host, when all [the checks](#removing-local-repos-that-disappeared-upstream-prune_removed) pass. You are not asked, and nothing has to be running but the service.
+- It makes way when you ask for something that needs its turn, such as `workpot sync`, and starts again a minute later.
+- A sync that failed is not repeated before the next 30 minutes are over. `workpot status` shows what went wrong, including clones that failed.
+- After the machine wakes up, a sync that is overdue runs once.
+
+Set `full_sync_minutes = 0` to turn it off.
+
+**Nobody is there to answer.** Git, `gh` and `glab` cannot ask for anything in the service; they fail instead. SSH runs with `BatchMode=yes`, unless you have set an SSH command of your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which is used as it is. A fetch ends after 10 minutes, a listing after 5, and a clone after an hour.
 
 ## Local catalog sync (`sync-local-catalog`)
 
@@ -139,7 +159,7 @@ After all attaches:
 
 `workpot sync`, tray Sync / Cmd+R, and panel open call the same orchestrator: the remote catalog runs first (so fresh clones are picked up), then the local catalog sync. A remote failure never blocks the local pass; it is reported per source.
 
-Panel open honours `remote_sync_ttl_minutes` (default 15) so opening the panel does not hit the network every time. `workpot sync`, tray **Sync** and `Cmd+R` always list remotes.
+Panel open honours `remote_sync_ttl_minutes` (default 15) so opening the panel does not hit the network every time, and so do the syncs of the service. `workpot sync`, tray **Sync** and `Cmd+R` always list remotes.
 
 ## Remote catalog sync (`sync-remote-catalog`)
 
@@ -181,7 +201,7 @@ A repo counts as cloned when a cataloged checkout has the same normalized remote
 
 ### Removing local repos that disappeared upstream (`prune_removed`)
 
-Off by default. A local clone is deleted only when **all** of these hold; otherwise it is kept and shown as "removed upstream":
+Off by default. When it is on, every sync can delete clones, also one that the service runs [in the background](#in-the-background). A local clone is deleted only when **all** of these hold; otherwise it is kept and shown as "removed upstream":
 
 - it is absent from a complete listing **and** a direct lookup of that repo returns 404 (an API error never leads to deletion);
 - it is a plain checkout under the source's `clone_root` (bare layouts and repos with linked worktrees are kept);

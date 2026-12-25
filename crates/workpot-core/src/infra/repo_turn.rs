@@ -47,6 +47,13 @@ impl RepoTurn {
         Some(Self { keys })
     }
 
+    /// Whether somebody has it now.
+    pub fn is_taken(repo: &Path) -> bool {
+        let keys = keys_of(repo);
+        let busy = lock();
+        keys.iter().any(|key| busy.contains(key))
+    }
+
     /// `None` when it is not `wanted` any more before or when the turn comes.
     pub fn wait_while(repo: &Path, wanted: &dyn Fn() -> bool) -> Option<Self> {
         loop {

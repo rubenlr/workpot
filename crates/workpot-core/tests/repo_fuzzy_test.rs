@@ -29,6 +29,7 @@ fn repo(
         source: "manual".to_string(),
         git_common_dir: ".git".to_string(),
         branch: branch.map(|s| s.to_string()),
+        head_commit: None,
         is_dirty: None,
         ahead: None,
         behind: None,

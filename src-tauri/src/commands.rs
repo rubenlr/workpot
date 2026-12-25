@@ -1444,6 +1444,7 @@ mod tests {
             source: SOURCE_MANUAL.to_string(),
             git_common_dir: String::new(),
             branch: Some("main".to_string()),
+            head_commit: None,
             is_dirty: Some(false),
             ahead: None,
             behind: None,
@@ -1623,6 +1624,7 @@ mod tests {
             source: SOURCE_MANUAL.to_string(),
             git_common_dir: String::new(),
             branch: None,
+            head_commit: None,
             is_dirty: None,
             ahead: None,
             behind: None,
@@ -1826,7 +1828,7 @@ mod tests {
     use std::collections::HashSet as StdHashSet;
     use std::sync::Mutex as StdMutex;
     use workpot_core::domain::config::{ClonePolicy, GitProtocol, RemoteProvider, RemoteSource};
-    use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo};
+    use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInfo, Wanted};
     use workpot_core::services::remote_catalog::RemoteState;
     use workpot_core::services::remotes::RemotePatch;
 
@@ -1837,7 +1839,11 @@ mod tests {
     }
 
     impl RemoteApi for FakeRemoteApi {
-        fn list_repos(&self, _source: &RemoteSource) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
+        fn list_repos(
+            &self,
+            _source: &RemoteSource,
+            _: Wanted<'_>,
+        ) -> Result<Vec<RemoteRepoInfo>, RemoteError> {
             Ok(self.listing.lock().expect("listing").clone())
         }
 
@@ -1845,6 +1851,7 @@ mod tests {
             &self,
             _source: &RemoteSource,
             full_path: &str,
+            _: Wanted<'_>,
         ) -> Result<bool, RemoteError> {
             Ok(!self.missing.lock().expect("missing").contains(full_path))
         }
