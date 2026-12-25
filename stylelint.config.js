@@ -6,10 +6,6 @@ export default {
     "stylelint-config-tailwindcss",
   ],
   rules: {
-    // Tailwind v4 @custom-variant uses nested & and allows @import after at-rules.
-    "nesting-selector-no-missing-scoping-root": null,
-    "no-invalid-position-at-import-rule": null,
-
     // Design tokens prefer readable rgba() and full hex values.
     "color-function-notation": null,
     "color-function-alias-notation": null,

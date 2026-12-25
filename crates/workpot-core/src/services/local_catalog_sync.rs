@@ -11,6 +11,7 @@ use globset::GlobSet;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// `local_catalog_sync_changes.action` values.
@@ -911,7 +912,7 @@ fn insert_project(
 ) -> Result<()> {
     let name = Path::new(location_path)
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(OsStr::to_str)
         .unwrap_or(DEFAULT_PROJECT_NAME)
         .to_string();
     let created_at = git_state::unix_now_secs();
