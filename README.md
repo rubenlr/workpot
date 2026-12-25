@@ -36,6 +36,7 @@ Built with Rust (shared `workpot-core` crate, `git2`, SQLite), Tauri 2 and Svelt
 | [SETTINGS.md](SETTINGS.md)                 | Every `config.toml` key                                   |
 | [docs/sync.md](docs/sync.md)               | How catalog sync, remote sources, fetch and projects work |
 | [docs/json-output.md](docs/json-output.md) | What `--json` prints, for scripts                         |
+| [docs/api.md](docs/api.md)                 | The socket of the service, for your own programs          |
 | [CONTRIBUTING.md](CONTRIBUTING.md)         | PR gates and semver policy                                |
 | [CHANGELOG.md](CHANGELOG.md)               | Release history                                           |
 

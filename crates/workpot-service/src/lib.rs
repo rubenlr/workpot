@@ -7,7 +7,9 @@
 
 mod client;
 mod connection;
+mod connections;
 mod error;
+mod events;
 mod lock;
 mod methods;
 mod peer;
@@ -20,7 +22,7 @@ mod socket;
 mod turns;
 mod wire;
 
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, EventStream};
 pub use error::ServiceError;
 pub use lock::{ServiceLock, check_owner};
 pub use serve::{StopOutcome, WhenLocked, reset_database, serve, stop};

@@ -1,5 +1,7 @@
-use crate::connection::{Connection, Connections};
+use crate::connection::Connection;
+use crate::connections::Connections;
 use crate::error::{ServiceError, io_error};
+use crate::events::Events;
 use crate::lock::ServiceLock;
 use crate::protocol::ErrorBody;
 use crate::shutdown::Shutdown;
@@ -46,6 +48,13 @@ pub struct Limits {
     pub shutdown_grace: Duration,
     /// Each connection costs a thread and a file descriptor; launchd allows 256 descriptors.
     pub max_connections: usize,
+    /// Connections that get events. They do not count as [`Self::max_connections`].
+    pub max_subscribers: usize,
+    /// Memory for the events that one subscriber has not read yet. Beyond that it loses them.
+    pub event_queue_bytes: usize,
+    /// How long a subscriber hears nothing when nothing happens. A heartbeat also finds out
+    /// whether the client is still there.
+    pub heartbeat_interval: Duration,
 }
 
 impl Default for Limits {
@@ -55,6 +64,9 @@ impl Default for Limits {
             write_stall_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(5),
             max_connections: 64,
+            max_subscribers: 16,
+            event_queue_bytes: 1024 * 1024,
+            heartbeat_interval: Duration::from_secs(30),
         }
     }
 }
@@ -68,6 +80,7 @@ pub(crate) struct Shared {
     pub(crate) started_at: i64,
     shutdown: Arc<Shutdown>,
     pub(crate) connections: Connections,
+    pub(crate) events: Arc<Events>,
     pub(crate) turns: Turns,
     stopping: AtomicBool,
     state: RwLock<AppState>,
@@ -149,6 +162,10 @@ impl Server {
         lock: ServiceLock,
         shutdown: Arc<Shutdown>,
     ) -> Result<Self, ServiceError> {
+        let events = Arc::new(Events::default());
+        let listener = Arc::clone(&events);
+        let state =
+            state.with_change_listener(Arc::new(move |change| listener.publish_change(change)));
         Ok(Self {
             socket: ServiceSocket::bind(socket_path)?,
             shared: Shared {
@@ -156,7 +173,8 @@ impl Server {
                 started_at: unix_now(),
                 shutdown,
                 connections: Connections::default(),
-                turns: Turns::default(),
+                turns: Turns::new(Arc::clone(&events)),
+                events,
                 stopping: AtomicBool::new(false),
                 state: RwLock::new(state),
                 state_gate: Mutex::new(()),
@@ -244,12 +262,13 @@ fn start_worker(shared: &Arc<Shared>, stream: UnixStream) -> Option<JoinHandle<(
         .ok()
 }
 
-/// Let running requests finish, disconnect everyone else and wait for the threads.
+/// Let running requests finish, disconnect idle clients and subscribers, and wait for the threads.
 fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>) {
     shared.stopping.store(true, Ordering::SeqCst);
     let connections = &shared.connections;
 
     shared.turns.close();
+    shared.events.close();
     connections.shut_down_all(Direction::Read);
     if !connections.wait_until_closed(shared.limits.shutdown_grace) {
         log::warn!("disconnecting clients that did not finish in time");
@@ -273,4 +292,58 @@ pub(crate) fn unix_now() -> i64 {
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::Client;
+    use std::fs;
+
+    /// Nobody tells the service that a client is gone; it finds out by sending a heartbeat.
+    #[test]
+    fn subscriber_that_left_is_cleaned_up() {
+        let directory = tempfile::Builder::new()
+            .prefix("wp")
+            .tempdir_in("/tmp")
+            .expect("tempdir");
+        let path = |name: &str| directory.path().join(name);
+        fs::write(path("config.toml"), "").expect("config");
+        let state = AppState::open_with_paths(path("config.toml"), path("s.db")).expect("state");
+        let lock = ServiceLock::try_acquire(&path("s.lock")).expect("lock");
+        let shutdown = Arc::new(Shutdown::new().expect("shutdown"));
+        let stop = Arc::clone(&shutdown);
+        let server = Server::bind(&path("s.sock"), state, lock.expect("free"), shutdown)
+            .expect("bind")
+            .with_limits(Limits {
+                heartbeat_interval: Duration::from_millis(20),
+                ..Limits::default()
+            });
+        let Server { socket, shared } = server;
+        let shared = Arc::new(shared);
+        thread::scope(|scope| {
+            let accepting = scope.spawn(|| {
+                let mut workers = Vec::new();
+                accept_until_shutdown(&shared, &socket, &mut workers).expect("accept");
+                workers
+            });
+            let client = Client::connect(&path("s.sock")).expect("connect");
+            let stream = client.subscribe().expect("subscribe");
+            let is_gone_after = |millis| {
+                let limit = Duration::from_millis(millis);
+                shared.connections.wait_until_closed(limit)
+            };
+            let was_gone = is_gone_after(100);
+            drop(stream);
+            let is_gone = is_gone_after(20_000);
+
+            // Before the assertions, or a failing one would wait for the threads forever.
+            stop.trigger();
+            assert!(!was_gone, "closed while the client was there");
+            assert!(is_gone, "still there");
+            for worker in accepting.join().expect("accepting") {
+                worker.join().expect("connection thread");
+            }
+        });
+    }
 }

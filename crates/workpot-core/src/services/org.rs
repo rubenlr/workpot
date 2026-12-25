@@ -43,11 +43,14 @@ pub fn set_tags(conn: &Connection, repo_path: &str, tags: &[&str]) -> Result<()>
         .map(|tag| normalize_tag(tag))
         .collect::<Result<_>>()?;
 
+    let stored = list_tags_for_repo(conn, repo_path)?;
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "DELETE FROM repo_tags WHERE repo_path = ?1",
-        params![repo_path],
-    )?;
+    for tag in stored.iter().filter(|tag| !normalized.contains(tag)) {
+        tx.execute(
+            "DELETE FROM repo_tags WHERE repo_path = ?1 AND tag = ?2",
+            params![repo_path, tag],
+        )?;
+    }
     for tag in &normalized {
         tx.execute(
             "INSERT OR IGNORE INTO repo_tags (repo_path, tag) VALUES (?1, ?2)",

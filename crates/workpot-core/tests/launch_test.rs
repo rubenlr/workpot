@@ -157,8 +157,10 @@ launch_cmd = "{launch_cmd}"
         .to_string();
     let mut launched = None;
     for _ in 0..50 {
-        if let Ok(content) = fs::read_to_string(&recorded_path) {
-            launched = Some(content.trim().to_string());
+        // The shell creates the file before it writes the line.
+        let content = fs::read_to_string(&recorded_path).unwrap_or_default();
+        if let Some(line) = content.strip_suffix('\n') {
+            launched = Some(line.to_string());
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));

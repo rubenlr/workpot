@@ -12,6 +12,7 @@ pub mod services;
 pub mod testing;
 
 use crate::domain::Config;
+use crate::infra::changes::ChangeListener;
 use crate::infra::config_doc;
 use crate::infra::db::{self, DbPool};
 use crate::infra::paths;
@@ -101,6 +102,12 @@ impl AppState {
     /// Replace the remote provider (tests inject a fake instead of spawning `gh` / `glab`).
     pub fn with_remote_api(mut self, api: Arc<dyn RemoteApi>) -> Self {
         self.remote_api = api;
+        self
+    }
+
+    /// From now on, tell `listener` what changes in the catalog.
+    pub fn with_change_listener(mut self, listener: ChangeListener) -> Self {
+        self.db.set_change_listener(listener);
         self
     }
 

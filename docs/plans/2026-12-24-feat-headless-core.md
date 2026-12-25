@@ -445,6 +445,8 @@ status: done
 
 ### S9: Publish live events
 
+status: done
+
 #### Deliverable
 
 The API method `events.subscribe` turns a connection into a stream of events, one JSON object per line. Events: `repo.added`, `repo.removed`, `repo.changed`, `branch.changed`, `worktree.changed`, `sync.started` and `sync.finished`. Each has a sequence number, a time and the repo path, but no full record: clients read the current state afterwards.

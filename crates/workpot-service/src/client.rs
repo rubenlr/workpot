@@ -1,4 +1,7 @@
 mod calls;
+mod event_stream;
+
+pub use event_stream::EventStream;
 
 use crate::error::SocketPathTooLong;
 use crate::peer;
@@ -6,7 +9,7 @@ use crate::protocol::{
     Empty, ErrorBody, Hello, Outcome, PROTOCOL_VERSION, Request, Response, error_code, method,
 };
 use crate::socket::{self, check_path};
-use crate::wire::{LineError, LineReader, write_all};
+use crate::wire::{LineError, LineReader, json_line, write_all};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -65,6 +68,7 @@ pub enum ClientError {
 #[derive(Debug)]
 pub struct Client {
     stream: UnixStream,
+    lines: LineReader,
     last_id: u64,
 }
 
@@ -91,7 +95,16 @@ impl Client {
             Err(e) => return Err(e.into()),
         }
         stream.set_nonblocking(true)?;
-        Ok(Self { stream, last_id: 0 })
+        Ok(Self::on(stream))
+    }
+
+    /// `stream` must be non-blocking.
+    fn on(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            lines: LineReader::new(usize::MAX),
+            last_id: 0,
+        }
     }
 
     pub fn hello(&mut self) -> Result<Hello, ClientError> {
@@ -140,14 +153,13 @@ impl Client {
     }
 
     /// The service closes the connection that asked for the shutdown last of all.
-    fn wait_until_closed(&self, timeout: Duration) -> Result<(), ClientError> {
+    fn wait_until_closed(&mut self, timeout: Duration) -> Result<(), ClientError> {
         let deadline = Instant::now() + timeout;
-        let mut lines = LineReader::new(&self.stream, usize::MAX);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match lines.next_line(Some(left)).map_err(ClientError::from) {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(ClientError::Disconnected) => return Ok(()),
+            match self.next_line(Some(left)) {
+                Ok(_) => {}
+                Err(ClientError::Disconnected) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
@@ -172,10 +184,14 @@ impl Client {
         serde_json::from_value(result).map_err(invalid_response)
     }
 
-    fn receive(&self, id: u64, timeout: Option<Duration>) -> Result<Value, ClientError> {
-        let line = LineReader::new(&self.stream, usize::MAX)
-            .next_line(timeout)?
-            .ok_or(ClientError::Disconnected)?;
+    fn next_line(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, ClientError> {
+        self.lines
+            .next_line(&self.stream, timeout)?
+            .ok_or(ClientError::Disconnected)
+    }
+
+    fn receive(&mut self, id: u64, timeout: Option<Duration>) -> Result<Value, ClientError> {
+        let line = self.next_line(timeout)?;
         let response: Response = serde_json::from_slice(&line).map_err(invalid_response)?;
         match response.outcome {
             // Without an id when the service refused the connection or could not read the id.
@@ -191,8 +207,7 @@ impl Client {
     }
 
     fn send(&self, request: &Request<impl Serialize>) -> Result<(), ClientError> {
-        let mut line = serde_json::to_vec(request).map_err(io::Error::from)?;
-        line.push(b'\n');
+        let line = json_line(request).map_err(io::Error::from)?;
         match write_all(&self.stream, &line, WRITE_STALL_TIMEOUT) {
             // The service may have said why before it closed; reading comes next.
             Err(e) if is_closed_by_peer(e.kind()) => Ok(()),
@@ -254,7 +269,7 @@ mod tests {
     fn pair() -> (Client, UnixStream) {
         let (stream, service) = UnixStream::pair().expect("pair");
         stream.set_nonblocking(true).expect("nonblocking");
-        (Client { stream, last_id: 0 }, service)
+        (Client::on(stream), service)
     }
 
     fn hello_answered_with(answer: &str) -> ClientError {
@@ -302,5 +317,47 @@ mod tests {
             "{\"id\":null,\"error\":{\"code\":\"too_many_connections\",\"message\":\"full\"}}\n",
         );
         assert_eq!(error.to_string(), "full");
+    }
+
+    /// The service may send the first events together with the answer.
+    #[test]
+    fn what_comes_together_with_an_answer_is_kept() {
+        let (client, mut service) = pair();
+        let event = |seq: u64| format!("{{\"event\":\"repo.changed\",\"seq\":{seq},\"time\":0}}");
+        let together = format!(
+            "{{\"id\":1,\"result\":{{\"seq\":4}}}}\n{}\n{}",
+            event(5),
+            event(6)
+        );
+        service.write_all(together.as_bytes()).expect("write");
+
+        let mut stream = client.subscribe().expect("subscribe");
+
+        assert_eq!(stream.first_seq(), 4);
+        let short = Duration::from_millis(20);
+        assert_eq!(stream.next_event(short).expect("event").seq, 5);
+        let unfinished = stream.next_event(short);
+        assert!(
+            matches!(unfinished, Err(ClientError::TimedOut)),
+            "{unfinished:?}"
+        );
+        service.write_all(b"\n").expect("write");
+        assert_eq!(stream.next_event(short).expect("event").seq, 6);
+    }
+
+    #[test]
+    fn events_of_a_newer_service_can_be_read() {
+        let (client, mut service) = pair();
+        service
+            .write_all(
+                b"{\"id\":1,\"result\":{\"seq\":0,\"more\":1}}\n\
+                  {\"event\":\"mr.changed\",\"seq\":1,\"time\":0,\"path\":null,\"status\":{\"new\":\"ready\"}}\n",
+            )
+            .expect("write");
+
+        let mut stream = client.subscribe().expect("subscribe");
+
+        let event = stream.next_event(QUICK_REPLY).expect("event");
+        assert_eq!((event.event.as_str(), event.seq), ("mr.changed", 1));
     }
 }

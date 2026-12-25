@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::AppState;
-use workpot_service::protocol::{MAX_REQUEST_BYTES, PROTOCOL_VERSION, error_code};
+use workpot_service::protocol::{MAX_REQUEST_BYTES, PROTOCOL_VERSION, error_code, method};
 use workpot_service::{Client, ClientError, Limits, Server, ServiceError, ServiceLock, Shutdown};
 
 fn hello(id: u64) -> String {
@@ -169,6 +169,23 @@ fn unknown_method_is_an_error_and_keeps_the_connection() {
     assert_eq!(client.ask(&hello(2))["id"], 2);
 }
 
+/// `ALL` is what the documentation is compared with, so it must be what the service knows.
+#[test]
+fn every_listed_method_exists() {
+    let workspace = Workspace::new();
+    let service = workspace.start();
+    for name in method::ALL.iter().filter(|name| **name != method::SHUTDOWN) {
+        // Without parameters, most of them refuse to do anything.
+        let request = json!({"protocol": PROTOCOL_VERSION, "id": 1, "method": name});
+        let response = service.raw().ask(&request.to_string());
+        assert_ne!(
+            response["error"]["code"],
+            error_code::UNKNOWN_METHOD,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn malformed_line_closes_only_its_own_connection() {
     let workspace = Workspace::new();
@@ -278,6 +295,26 @@ fn clients_beyond_the_limit_are_turned_away() {
         panic!("the second client must be refused");
     };
     assert_eq!(error.code, error_code::TOO_MANY_CONNECTIONS);
+
+    let subscribe = r#"{"protocol":1,"id":5,"method":"events.subscribe"}"#;
+    let refused = service.raw().ask(subscribe);
+    assert_eq!(refused["id"], 5);
+    assert_eq!(refused["error"]["code"], error_code::TOO_MANY_CONNECTIONS);
+    // Learns the version, may ask to stop, and cannot keep the spare place with more.
+    let mut old_client = service.raw();
+    let unknown_version = r#"{"protocol":99,"id":6,"method":"service.shutdown"}"#;
+    for _ in 0..2 {
+        let refused = old_client.ask(unknown_version);
+        assert_eq!(refused["error"]["code"], error_code::UNSUPPORTED_PROTOCOL);
+    }
+    old_client.assert_disconnected();
+    // One that says nothing learns it too, whether it has a spare place or not even that.
+    let mut silent: Vec<_> = (0..6).map(|_| service.raw()).collect();
+    for client in &mut silent {
+        let refused = client.receive();
+        assert_eq!(refused["id"], Value::Null);
+        assert_eq!(refused["error"]["code"], error_code::TOO_MANY_CONNECTIONS);
+    }
 
     drop(first);
     let deadline = Instant::now() + HANG;

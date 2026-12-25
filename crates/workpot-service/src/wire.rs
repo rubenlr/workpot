@@ -5,6 +5,7 @@
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use serde::Serialize;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -22,19 +23,26 @@ pub(crate) enum LineError {
     Io(#[from] io::Error),
 }
 
+/// `value` as one line, with its newline. JSON escapes any newline inside.
+pub(crate) fn json_line(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
 /// Splits the bytes of a stream into lines. Holds at most the line limit plus one chunk.
-pub(crate) struct LineReader<'a> {
-    stream: &'a UnixStream,
+///
+/// Keep it as long as the stream: it also holds what came together with the last line.
+#[derive(Debug)]
+pub(crate) struct LineReader {
     max_line: usize,
     /// Received and not yet returned.
     pending: Vec<u8>,
 }
 
-impl<'a> LineReader<'a> {
-    /// `stream` must be non-blocking.
-    pub(crate) fn new(stream: &'a UnixStream, max_line: usize) -> Self {
+impl LineReader {
+    pub(crate) fn new(max_line: usize) -> Self {
         Self {
-            stream,
             max_line,
             pending: Vec::new(),
         }
@@ -42,9 +50,11 @@ impl<'a> LineReader<'a> {
 
     /// Next line without its newline, or `None` when the peer closed between two lines.
     ///
-    /// `timeout` covers the whole line, so sending single bytes does not extend it.
+    /// `stream` must be non-blocking, and the same one in every call. `timeout` covers the whole
+    /// line, so sending single bytes does not extend it.
     pub(crate) fn next_line(
         &mut self,
+        stream: &UnixStream,
         timeout: Option<Duration>,
     ) -> Result<Option<Vec<u8>>, LineError> {
         let deadline = timeout.map(|t| Instant::now() + t);
@@ -59,7 +69,7 @@ impl<'a> LineReader<'a> {
                 return Ok(Some(self.take_line(line_length)));
             }
             searched = line_length;
-            if self.receive(deadline)? == 0 {
+            if self.receive(stream, deadline)? == 0 {
                 return if self.pending.is_empty() {
                     Ok(None)
                 } else {
@@ -76,9 +86,8 @@ impl<'a> LineReader<'a> {
         line
     }
 
-    fn receive(&mut self, deadline: Option<Instant>) -> io::Result<usize> {
+    fn receive(&mut self, mut stream: &UnixStream, deadline: Option<Instant>) -> io::Result<usize> {
         let mut chunk = [0; READ_CHUNK_BYTES];
-        let mut stream = self.stream;
         loop {
             match stream.read(&mut chunk) {
                 Ok(n) => {
@@ -155,12 +164,12 @@ mod tests {
         theirs.write_all(b"one\n\ntwo\n").expect("write");
         drop(theirs);
 
-        let mut lines = LineReader::new(&ours, 10);
+        let mut lines = LineReader::new(10);
         for expected in ["one", "", "two"] {
-            let line = lines.next_line(SHORT).expect("read").expect("line");
+            let line = lines.next_line(&ours, SHORT).expect("read").expect("line");
             assert_eq!(line, expected.as_bytes());
         }
-        assert!(lines.next_line(SHORT).expect("end").is_none());
+        assert!(lines.next_line(&ours, SHORT).expect("end").is_none());
     }
 
     #[test]
@@ -168,12 +177,15 @@ mod tests {
         let (ours, mut theirs) = pair();
         theirs.write_all(b"12345\n123456\n").expect("write");
 
-        let mut lines = LineReader::new(&ours, 5);
+        let mut lines = LineReader::new(5);
         assert_eq!(
-            lines.next_line(SHORT).expect("read").as_deref(),
+            lines.next_line(&ours, SHORT).expect("read").as_deref(),
             Some(&b"12345"[..])
         );
-        assert!(matches!(lines.next_line(SHORT), Err(LineError::TooLong(5))));
+        assert!(matches!(
+            lines.next_line(&ours, SHORT),
+            Err(LineError::TooLong(5))
+        ));
     }
 
     #[test]
@@ -182,7 +194,7 @@ mod tests {
         theirs.write_all(b"123456").expect("write");
 
         assert!(matches!(
-            LineReader::new(&ours, 5).next_line(None),
+            LineReader::new(5).next_line(&ours, None),
             Err(LineError::TooLong(5))
         ));
     }
@@ -191,15 +203,18 @@ mod tests {
     fn half_a_line_is_truncated_on_close_and_times_out_when_open() {
         let (ours, mut theirs) = pair();
         theirs.write_all(b"half").expect("write");
-        let mut lines = LineReader::new(&ours, 10);
+        let mut lines = LineReader::new(10);
 
-        let Err(LineError::Io(e)) = lines.next_line(SHORT) else {
+        let Err(LineError::Io(e)) = lines.next_line(&ours, SHORT) else {
             panic!("expected a timeout");
         };
         assert_eq!(e.kind(), ErrorKind::TimedOut);
 
         drop(theirs);
-        assert!(matches!(lines.next_line(SHORT), Err(LineError::Truncated)));
+        assert!(matches!(
+            lines.next_line(&ours, SHORT),
+            Err(LineError::Truncated)
+        ));
     }
 
     #[test]

@@ -1,8 +1,10 @@
+pub mod change;
 pub mod config;
 pub mod git_state;
 pub mod project_identity;
 pub mod repo;
 
+pub use change::{Change, RepoChange};
 pub use config::Config;
 pub use git_state::GitState;
 pub use project_identity::{
