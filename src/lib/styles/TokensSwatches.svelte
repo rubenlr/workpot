@@ -72,9 +72,9 @@
           <div
             class="size-4 rounded-full bg-inverse-on-surface-variant {sample.class}"
           ></div>
-          <span class="text-xs text-inverse-on-surface-variant"
-            >{sample.name}</span
-          >
+          <span class="text-xs text-inverse-on-surface-variant">
+            {sample.name}
+          </span>
         </div>
       {/each}
     </div>

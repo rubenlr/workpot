@@ -31,8 +31,10 @@
   style:font-variation-settings={fontReady
     ? `'FILL' ${filled ? 1 : 0}, 'wght' 400, 'GRAD' 0, 'opsz' 24`
     : undefined}
-  aria-hidden="true">{glyph}</span
+  aria-hidden="true"
 >
+  {glyph}
+</span>
 
 <style>
   .material-symbols-outlined {

@@ -59,11 +59,11 @@
       {#if repo.remote_url}
         <span class="break-all font-mono">{repo.remote_url}</span>
       {/if}
-      <span class="break-all font-mono"
-        >Clones to {repo.parent_dir
+      <span class="break-all font-mono">
+        Clones to {repo.parent_dir
           ? `${repo.parent_dir}/${repo.name}`
-          : repo.path}</span
-      >
+          : repo.path}
+      </span>
     </div>
 
     <p class="text-xs text-inverse-on-surface-variant">{policyHint}</p>

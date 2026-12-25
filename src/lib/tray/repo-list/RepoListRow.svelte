@@ -164,9 +164,9 @@
         ></span>
       {/if}
       <span class="min-w-0 flex-1">
-        <span class="block truncate text-sm font-medium leading-tight"
-          >{rowLabel}</span
-        >
+        <span class="block truncate text-sm font-medium leading-tight">
+          {rowLabel}
+        </span>
         {#if notCloned}
           <span
             class="block truncate text-xs leading-tight {selected

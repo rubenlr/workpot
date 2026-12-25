@@ -22,13 +22,13 @@
   title={branchBadgeTitle(branch)}
   aria-label={branchBadgeAriaLabel(branch)}
 >
-  <span class="shrink-0 leading-none" aria-hidden="true"
-    >{branchTrackingIcon(branch.tracking)}</span
-  >
+  <span class="shrink-0 leading-none" aria-hidden="true">
+    {branchTrackingIcon(branch.tracking)}
+  </span>
   <span class="min-w-0 truncate">{branch.name}</span>
   {#if syncSuffix}
-    <span class="shrink-0 tabular-nums leading-none" aria-hidden="true"
-      >{syncSuffix}</span
-    >
+    <span class="shrink-0 tabular-nums leading-none" aria-hidden="true">
+      {syncSuffix}
+    </span>
   {/if}
 </span>
