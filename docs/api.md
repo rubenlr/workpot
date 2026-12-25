@@ -25,7 +25,7 @@ echo '{"protocol":1,"id":1,"method":"service.hello"}' | nc -U "$SOCKET"
 The answer has the `id` and either `result` or `error`:
 
 ```json
-{ "id": 1, "result": { "service_version": "0.0.9", "protocol": 1, "pid": 4711, "started_at": 1766650000 } }
+{ "id": 1, "result": { "service_version": "0.1.0", "protocol": 1, "pid": 4711, "started_at": 1766650000 } }
 { "id": 2, "error": { "code": "not_found", "message": "repository not found: /code/api", "detail": "/code/api" } }
 ```
 
@@ -41,7 +41,7 @@ The answer has the `id` and either `result` or `error`:
 
 ### Versions
 
-- The protocol has one version number, now `1`. The service answers any other with `unsupported_protocol`, and says which one it speaks. It changes when a key or a method goes away or gets another meaning, or a new parameter is required. No release has the service yet: until the first one, such changes do not change the number.
+- The protocol has one version number, now `1`. The service answers any other with `unsupported_protocol`, and says which one it speaks. It changes when a key or a method goes away or gets another meaning, or a new parameter is required.
 - New methods, optional parameters, keys, error codes and events come without a new version. So **ignore events and keys that you do not know**, and treat an unknown error code like `internal`.
 - The service ignores parameters that it does not know. A service that is older than your program answers a new method with `unknown_method`. After an upgrade, the old service runs until somebody stops it.
 - The shape of requests and answers, and `service.shutdown`, stay the same in every version, so that you can always stop a service.
@@ -178,7 +178,7 @@ The result of `sync.remote` then has the key `prune_local`, also when there was 
 | Key           | Type            | Meaning                                       |
 | ------------- | --------------- | --------------------------------------------- |
 | `name`        | string          | Short name, without the remote                |
-| `checked_out` | boolean         | Whether a worktree has it                     |
+| `checked_out` | boolean         | Whether it is the current branch of this path |
 | `tracking`    | string          | `local_only`, `local_remote` or `remote_only` |
 | `ahead`       | integer or null | Commits that the upstream does not have       |
 | `behind`      | integer or null | Commits of the upstream that it does not have |

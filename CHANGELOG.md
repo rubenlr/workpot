@@ -7,9 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned
+## [0.1.0] - 2026-12-26
 
-- 0.1.0: a headless local service (`workpot serve`) with the CLI as its client, on macOS and Linux, installed through a Homebrew formula. The tray app goes away. See [the plan](docs/plans/2026-12-24-feat-headless-core.md).
+Workpot is now a local service with the `workpot` command as its client, on macOS and Linux. The tray app is gone.
+
+**Coming from 0.0.9 or older?** `brew upgrade` does not make this switch. Quit the app, then run:
+
+```bash
+brew uninstall --cask workpot
+brew install rubenlr/workpot/workpot
+brew services start workpot
+```
+
+**Do not add `--zap` to the uninstall command:** it deletes your catalog and settings. Without it, settings carry over, and so do the repos, tags, pins and notes of 0.0.8 and 0.0.9. The first start upgrades the catalog, and 0.0.9 cannot open it after that. A catalog of 0.0.7 or older is saved as `workpot.db.pre-migration-v<N>.bak` and starts empty; run `workpot sync` to fill it. [INSTALL.md](https://github.com/rubenlr/workpot/blob/v0.1.0/INSTALL.md#switch-from-the-menu-bar-app-009-or-older) has the details.
+
+### Removed
+
+- **Tray app** — 0.0.9 was the last version with it. Most of what only the tray could do is a command now (see Added). Reordering pins, opening a repo in Finder and the icon for repos that stay dirty have no replacement. Pins keep the order that they have.
+- **`prune_removed`** — no sync deletes clones by itself any more. The setting has no effect, `--prune-removed` is gone from `workpot remotes add` and `workpot remotes set`, and `prune=` from the lines of `workpot remotes list`. Use `--prune-local` instead (see Added).
+- **Homebrew cask** — a formula replaces it.
+- **Settings without effect** — `max_visible_rows`, `stale_dirty_days`, and in `[migration]` the keys `allow_conversion_to_bare_repo`, `allow_conversion_to_local_repo` and `default_repo_layout`. A `config.toml` that has them still loads; the first two must still be in their old range.
+
+### Added
+
+- **Service** — `workpot serve` owns the catalog and answers on a Unix socket that only you can open. The first command that needs it starts it, and it then runs until you stop it with `workpot serve --stop`. `brew services` can start it at login and after a crash.
+- **Background sync** — a commit or a branch switch in a repo that is pinned or was opened in the last 14 days shows up within seconds, an edited file within about a minute. Every 30 minutes the service runs a full sync, which fetches all repos and clones for sources with `clone_policy = "auto"`. The new `[service]` settings change this; `full_sync_minutes = 0` turns the full sync off.
+- **`workpot status`** — whether the service runs, the last syncs, how many repos are dirty, ahead or behind, and problems such as a failed sync.
+- **`--json`** for `list`, `search` and `status`. [docs/json-output.md](https://github.com/rubenlr/workpot/blob/v0.1.0/docs/json-output.md) describes every key.
+- **Actions that only the tray had** — `workpot pin`, `unpin`, `alias`, `note`, `pull`, `push`, and `workpot branch list|hide|unhide|switch`. A branch switch never forces: it refuses while tracked files have uncommitted changes, or when other work could be lost.
+- **`--prune-local`** for `workpot sync` and `workpot sync remote` — deletes the clones of your remote sources whose repo was deleted on its host, in that run only. It keeps every clone that is not clean and fully pushed, and lists what it deletes and keeps. A host that cannot be reached deletes nothing. Files that git ignores, such as `.env`, go with the clone, and a repo that your account may no longer see counts as deleted.
+- **Linux** — binaries for x86_64 with glibc 2.39 or newer, beside the ones for macOS on Apple silicon.
+- **API with events** for your own programs, described in [docs/api.md](https://github.com/rubenlr/workpot/blob/v0.1.0/docs/api.md).
+
+### Changed
+
+- **Edits of `config.toml` count within seconds**, without a restart. While the file is invalid, the last valid settings stay in use and `workpot status` says why. When you remove a watch root there, the next sync drops its repos from the catalog, with their tags, pins and notes.
+- **Git runs without a terminal** — a fetch, clone, pull or push cannot ask for a password or passphrase and fails instead. Use an SSH agent or a credential helper.
+- **`git`, `gh` and `glab` run with the environment of the service**, not of your shell. A `PATH`, `SSH_AUTH_SOCK` or `GH_TOKEN` from a shell profile does not reach a service that `brew services` runs. A service that a command has started keeps the environment of that command. [docs/FEATURES.md](https://github.com/rubenlr/workpot/blob/v0.1.0/docs/FEATURES.md#service) has the details. `workpot open` still starts the editor with the environment of your shell.
+- **Ctrl-C ends the command**, not a sync or clone that the service has begun. Only with `--prune-local`, no further clones are deleted.
+- **Log messages** go to the log of the service, no longer to the terminal: `service.log` beside the catalog, or `$(brew --prefix)/var/log/workpot.log` with `brew services`. Syncs still print skipped folders and failed fetches as `warning:` lines. `RUST_LOG` counts for the service, not for a single command.
+- **The default `fetch` command** has `--no-write-fetch-head` now, which needs git 2.29. If your `config.toml` has a `fetch` line, and 0.0.9 wrote one into every new file, add the option there. Without it, each background sync overwrites `FETCH_HEAD` in your repos.
+- **After `brew upgrade`**, run `brew services restart workpot`, or the old version keeps running.
+
+### Fixed
+
+- **Linked worktrees outside the watch roots** no longer leave the catalog, with their tags and notes, on every second sync.
+- **Repos on a volume that is not mounted** stay in the catalog when their watch root is missing.
 
 ## [0.0.9] - 2026-12-24
 
@@ -109,6 +152,7 @@ First public preview: local-only repo index, git-aware menu bar finder, and Curs
 - Bare and worktree paths canonicalized consistently during discovery
 - Unified CLI message when the repository index cap is exceeded
 
+[0.1.0]: https://github.com/rubenlr/workpot/releases/tag/v0.1.0
 [0.0.9]: https://github.com/rubenlr/workpot/releases/tag/v0.0.9
 [0.0.8]: https://github.com/rubenlr/workpot/releases/tag/v0.0.8
 [0.0.7]: https://github.com/rubenlr/workpot/releases/tag/v0.0.7
@@ -118,4 +162,4 @@ First public preview: local-only repo index, git-aware menu bar finder, and Curs
 [0.0.3]: https://github.com/rubenlr/workpot/releases/tag/v0.0.3
 [0.0.2]: https://github.com/rubenlr/workpot/releases/tag/v0.0.2
 [0.0.1]: https://github.com/rubenlr/workpot/releases/tag/v0.0.1
-[Unreleased]: https://github.com/rubenlr/workpot/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/rubenlr/workpot/compare/v0.1.0...HEAD

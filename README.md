@@ -23,7 +23,7 @@ workpot open my-api        # open it in your editor (Cursor by default)
 workpot status             # service, syncs, dirty repos and problems at a glance
 ```
 
-[INSTALL.md](INSTALL.md) has the requirements, and says which version Homebrew installs at the moment.
+[INSTALL.md](INSTALL.md) has the requirements, and the steps to switch from the old menu-bar app.
 
 Cursor is the default editor. Set `launch_cmd` in `config.toml` to use VS Code, Zed, JetBrains, Sublime Text, or anything else that can open a folder from a command; see [SETTINGS.md](SETTINGS.md#launch-settings).
 

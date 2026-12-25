@@ -186,7 +186,7 @@ Full rules and recovery steps are in [SETTINGS.md](../SETTINGS.md).
 
 ## Not yet available
 
-Planned, not implemented (see the [changelog](../CHANGELOG.md)):
+Not implemented:
 
 - Configurable recipes (shell steps, multi-step workflows)
 - Providers other than GitHub and GitLab

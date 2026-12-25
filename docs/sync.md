@@ -27,7 +27,7 @@ workpot sync --prune-local  # also delete clones of deleted repos, in this run o
 
 As long as the service runs, it keeps the catalog current without being asked. [`[service]`](../SETTINGS.md#service-settings) in `config.toml` has the intervals.
 
-**Active projects.** A project is active when one of its repos is pinned or was opened with Workpot in the last 14 days. The service watches their git directories, not their files. A commit, a switched branch, a fetch, or a new worktree shows up within seconds. Edited files show up when git writes to the index, or else within a minute, when the service looks at every active project. It only reads: it fetches nothing here, and never takes a lock that could get in the way of your git commands.
+**Active projects.** A project is active when one of its repos is pinned or was opened with Workpot in the last 14 days. The service watches their git directories, not their files. A commit, a switched branch or a fetch shows up within seconds. A new worktree is listed after the next sync that finds it. Edited files show up when git writes to the index, or else within a minute, when the service looks at every active project. It only reads: it fetches nothing here, and never takes a lock that could get in the way of your git commands.
 
 When the system lets the service watch no more folders, it looks at the remaining projects regularly instead, and `workpot status` says so. On Linux, `fs.inotify.max_user_watches` is the limit.
 

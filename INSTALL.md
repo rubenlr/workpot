@@ -2,8 +2,6 @@
 
 Workpot is a local service and the `workpot` command. Homebrew installs both as one binary.
 
-> This page is for 0.1.0 and newer. Until 0.1.0 is released, the tap still has 0.0.9, a cask with the menu-bar app for macOS.
-
 ## Requirements
 
 | System                 | Needs                                                                                             |
@@ -39,7 +37,7 @@ The app was a Homebrew cask, and `brew upgrade` does not replace a cask by a for
    brew services start workpot
    ```
 
-**Do not add `--zap` to the uninstall command.** It deletes your catalog and settings. Without it they stay where they are, and the new version goes on with them.
+**Do not add `--zap` to the uninstall command.** It deletes your catalog and settings. Without it they stay where they are, and the new version goes on with them. Only a catalog from 0.0.7 or older starts empty: the service saves it as `workpot.db.pre-migration-v<N>.bak`, and `workpot sync` fills the new one.
 
 ## Upgrade
 

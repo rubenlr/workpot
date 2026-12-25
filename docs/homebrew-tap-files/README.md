@@ -24,6 +24,7 @@ brew services restart workpot
 
 ```sh
 brew services stop workpot
+workpot serve --stop
 brew uninstall workpot
 ```
 
