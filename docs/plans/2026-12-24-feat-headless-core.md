@@ -168,8 +168,8 @@ Chosen during planning; the user can still change them before the step starts:
 
 - **Where ticket folders live** is still open and must be settled with the user before S22. The plan makes it a setting, `tickets.root`, with no default. The existing `migration.worktree_template` places worktrees per project, not per ticket, so it is not reused.
 - **GitLab query on real data.** The schema of the user's GitLab was checked on 2026-12-24 (schema only, no MR was read): one GraphQL query can return every field S15 needs. Running that query on the user's own MRs is still to be done in S15. If the server rejects it, for example for complexity, combine REST calls.
-- **Homebrew cask to formula.** The Homebrew docs do not describe moving a cask to a formula of the same name inside one tap. S12 documents a manual switch; check whether `brew upgrade` can do it.
-- **Homebrew services on Linux.** How `keep_alive` maps to systemd was not confirmed.
+- **Homebrew cask to formula.** Settled in S12: `brew upgrade` cannot do it, so `INSTALL.md` documents a manual switch. Reasons are in `docs/distribution-strategy.md`.
+- **Homebrew services on Linux.** Settled in S12: `keep_alive true` becomes `Restart=on-failure`, so a crash restarts the service and a clean stop does not.
 - **CodeQL and SonarCloud settings.** Once JavaScript is gone (S13), the CodeQL setup or the SonarCloud project may need a change that only the repo admin can make.
 - **Hooks and SSH from a background service.** A `git push` run by the service uses the service's `PATH` and SSH agent. Repos whose hooks need tools outside that `PATH` may fail. Decided in S7: documentation is enough, because git, hooks and `ssh` fail at once with their own message and the CLI adds a hint.
 - **Linux arm64 binaries** are not built in S12. Add them if the user needs them.
@@ -559,7 +559,7 @@ risk: high
 
 - `docs/homebrew-tap-files/Formula/workpot.rb` is the template: `on_macos` and `on_linux` URLs and checksums, `bin.install`, a version test, and a `service do` block that runs `opt_bin/"workpot"` with `serve`, `keep_alive true`, `environment_variables PATH: std_service_path_env`, and log paths. `keep_alive true` is safe because a second `workpot serve` waits for the lock (S4).
 - The `tap-update` job writes the full formula from the template, removes `Casks/workpot.rb` and updates the tap's `README.md`, in one commit. It keeps using `HOMEBREW_TAP_TOKEN`.
-- The dry run on pull requests builds both targets and checks the artifact names and checksums, as it does today for one.
+- Pull requests use no macOS runner (decided on 2026-12-24), so they do not run the release workflow; they test its scripts. A dry run started by hand on the branch (`gh workflow run release.yml --ref <branch> -f tag=v0.0.0-smoke -f dry_run=true`) builds both targets, checks the artifact names and checksums, and rehearses the tap update on a copy.
 - `INSTALL.md` explains the switch from the cask: `brew uninstall --cask workpot`, then `brew install rubenlr/workpot/workpot` and `brew services start workpot`. Warn against `--zap`, which deletes the catalog and the settings.
 - `docs/distribution-strategy.md` records the new decision and keeps the old ones as history.
 
@@ -577,7 +577,7 @@ risk: high
 
 #### Done when
 
-- The release dry run is green on the pull request and produces exactly two tarballs and two checksum files.
+- A dry run started by hand on the branch is green and produces exactly two tarballs and two checksum files.
 - `distribution_contract.rs` checks the new artifact names, the formula's service block and the absence of the cask.
 - `docs/releasing.md` describes the new artifacts and contains no reference to `Workpot.app`.
 
@@ -725,7 +725,7 @@ risk: high
 
 #### Deliverable
 
-Migration `003_merge_requests.sql` adds two tables: `merge_requests`, with primary key host, project path and number, all fields of `MergeRequestInfo` and `fetched_at`; and `mr_hosts`, with the last success, the last error and the next attempt per host. MRs belong to projects, not folders, so an MR in a repo that is not cloned is stored as well.
+Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with primary key host, project path and number, all fields of `MergeRequestInfo` and `fetched_at`; and `mr_hosts`, with the last success, the last error and the next attempt per host. MRs belong to projects, not folders, so an MR in a repo that is not cloned is stored as well.
 
 **Status**, derived in the core, never stored. The first rule that matches wins:
 
@@ -743,7 +743,7 @@ When an open MR is missing from a complete answer, read its final state once and
 
 #### Files
 
-- `crates/workpot-core/src/infra/migrations/003_merge_requests.sql`
+- `crates/workpot-core/src/infra/migrations/004_merge_requests.sql`
 - `crates/workpot-core/src/infra/migrations.rs`
 - `crates/workpot-core/src/services/merge_requests.rs`
 - `crates/workpot-core/src/services/mr_status.rs`
@@ -755,7 +755,7 @@ When an open MR is missing from a complete answer, read its final state once and
 
 #### Done when
 
-- A version 2 catalog migrates to version 3 with its repos, tags, pins and notes intact, and a fresh catalog has the same schema.
+- A version 3 catalog migrates to version 4 with its repos, tags, pins and notes intact, and a fresh catalog has the same schema.
 - A table test covers every cell of the status table and the order of the rules.
 - Matching tests cover: a normal checkout, a linked worktree, a bare layout, SSH and HTTPS remotes, a fork with and without a remote, and two repos with the same branch name.
 - Tests cover merged, closed, incomplete and failed answers.
@@ -858,7 +858,7 @@ A ticket is a key found in the branch name, or else in the MR title. There is no
 
 - `tickets.pattern` is a regular expression with the default `[A-Z][A-Z0-9]+-[0-9]+`. Validate it when the config loads. The first match counts, and keys are compared without case. The key is worked out when reading, so a new pattern applies at once.
 - `workpot mrs link <mr> <KEY>` and `workpot mrs unlink <mr>` set a manual key for an MR without one. A manual link wins over the branch and the title. `<mr>` is the web URL or `project/path!12` (`project/path#12` for GitHub); an ambiguous reference is an error that lists the candidates.
-- Migration `004_ticket_links.sql` stores the manual links by host, project path and number.
+- Migration `005_ticket_links.sql` stores the manual links by host, project path and number.
 - A default branch such as `main` never belongs to a ticket.
 
 #### Files
@@ -867,7 +867,7 @@ A ticket is a key found in the branch name, or else in the MR title. There is no
 - `crates/workpot-core/src/services/tickets.rs`
 - `crates/workpot-core/src/services/mod.rs`
 - `crates/workpot-core/src/lib.rs`
-- `crates/workpot-core/src/infra/migrations/004_ticket_links.sql`
+- `crates/workpot-core/src/infra/migrations/005_ticket_links.sql`
 - `crates/workpot-core/src/infra/migrations.rs`
 - `crates/workpot-core/src/domain/config.rs`
 - `crates/workpot-core/src/infra/config_doc.rs`
