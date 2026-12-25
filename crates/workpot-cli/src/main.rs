@@ -232,8 +232,9 @@ struct PruneArgs {
     /// Delete local clones whose repo was deleted on its host, in this run only.
     ///
     /// Deletes only clones under the `clone_root` of their remote source that are clean and fully
-    /// pushed, and only when the host confirms that the repo does not exist. Files that git
-    /// ignores are deleted with them. Lists every clone that it deletes or keeps.
+    /// pushed, and only when the host answers that the repo does not exist, which it also does for
+    /// a repo that your account may not see. Files that git ignores are deleted with them. Lists
+    /// every clone that it deletes or keeps.
     #[arg(long)]
     prune_local: bool,
 }

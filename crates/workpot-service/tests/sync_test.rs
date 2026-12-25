@@ -254,6 +254,7 @@ fn waiting_sync_prunes_nothing_after_its_client_has_gone() {
     scene.start(Client::sync_local).finish();
 
     assert!(clone.join(".git").is_dir());
+    assert_eq!(scene.sync_runs(), 2, "the held one and the last one");
 }
 
 #[test]

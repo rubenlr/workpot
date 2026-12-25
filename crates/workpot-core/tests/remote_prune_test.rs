@@ -68,7 +68,7 @@ fn prune_report(e: &CloneEnv) -> PruneReport {
         .remote("acme")
         .expect("source")
         .clone();
-    remote_prune::prune_source(e.ctx.db(), e.api.as_ref(), &source, &|| true)
+    remote_prune::prune_source(e.ctx.db(), e.api.as_ref(), &source, &|| true).expect("report")
 }
 
 /// Commit `f.txt` in `repo` and push it, leaving a clean tree that matches origin.
@@ -876,6 +876,83 @@ fn prune_drops_the_catalog_row_when_the_checkout_is_already_gone_from_disk() {
     assert_eq!(summary.pruned, 1, "{summary:?}");
     assert_eq!(e.ctx.list_repos().expect("repos").len(), 1);
     assert!(e.ctx.removed_upstream_paths().expect("flags").is_empty());
+}
+
+#[test]
+fn clone_on_a_disk_that_is_not_mounted_is_not_deleted() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    let unmounted = e.dir.path().join("unmounted");
+    std::fs::rename(&e.clone_root, &unmounted).expect("unmount");
+
+    let summary = sync_and_prune(&e.ctx);
+
+    let reason = "its folder is missing, and not under a clone_root that is there";
+    assert_eq!(summary.pruned, 0);
+    let report = summary.prune_local.expect("asked for");
+    assert_eq!((report.deleted.len(), report.kept), (0, kept(&web, reason)));
+    std::fs::rename(&unmounted, &e.clone_root).expect("mount");
+    assert!(e.ctx.removed_upstream_paths().expect("flags").len() == 1);
+}
+
+#[test]
+fn prune_keeps_clone_with_another_repo_in_an_ignored_folder() {
+    for (init, folder) in [
+        (&["init", "-q"][..], "sub/deep"),
+        (&["init", "-q", "--bare"], "sub/mirror"),
+    ] {
+        assert_kept(
+            |web| {
+                commit_and_push_file(web, ".gitignore", "sub/\n");
+                let inner = web.join(folder);
+                std::fs::create_dir_all(&inner).expect("mkdir");
+                git_in(&inner, init);
+            },
+            "another repo is inside it",
+        );
+    }
+}
+
+#[test]
+fn prune_deletes_ignored_files_and_does_not_follow_links_out_of_the_clone() {
+    let (e, web) = gone_env(&["api", "web"], "web");
+    commit_and_push_file(&web, ".gitignore", "build/\n");
+    std::fs::create_dir_all(web.join("build/deep")).expect("mkdir");
+    std::fs::write(web.join("build/deep/out"), "x").expect("write");
+    let api = e.clone_root.join("api");
+    std::os::unix::fs::symlink(&api, web.join("build/link")).expect("link");
+
+    assert_eq!(sync_and_prune(&e.ctx).pruned, 1);
+
+    assert!(!web.exists());
+    assert!(api.join(".git").is_dir());
+}
+
+#[test]
+fn prune_keeps_clone_with_changes_that_git_was_told_not_to_see() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        assert_kept(
+            |web| {
+                commit_and_push_file(web, "f.txt", "one");
+                git_in(web, &["update-index", flag, "f.txt"]);
+                std::fs::write(web.join("f.txt"), "mine").expect("edit");
+            },
+            "git was told not to look for changes of some files (sparse checkout, skip-worktree or \
+             assume-unchanged)",
+        );
+    }
+}
+
+#[test]
+fn prune_keeps_clone_whose_branches_track_only_each_other() {
+    assert_kept(
+        |web| {
+            git_in(web, &["checkout", "-q", "-b", "a"]);
+            git_in(web, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+            git_in(web, &["branch", "-q", "--track", "b", "a"]);
+            git_in(web, &["branch", "-q", "--set-upstream-to", "b", "a"]);
+        },
+        "branch a is not on any remote branch",
+    );
 }
 
 #[test]

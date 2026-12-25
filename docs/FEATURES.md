@@ -86,7 +86,7 @@ Point Workpot at a GitHub org/user or GitLab group and every repo under it (GitL
 - `workpot remotes add|list|set|remove` manages sources; they live in `config.toml` as `[[remotes]]`. Access goes through your logged-in `gh` / `glab`, so Workpot stores no credentials.
 - Indexed repos that are not cloned appear in the tray under **Not cloned** and in `workpot list` / `search` as `☁️ … (not cloned)`, with a **Clone** button (tray) or `workpot clone` (CLI).
 - Per source, `clone_policy` chooses what is automatic: `manual`, `on_open` (opening it clones first) or `auto` (everything is cloned on sync). The Clone button always works.
-- Local clones whose repo disappeared upstream are flagged "removed upstream". No sync deletes them, unless you start it with `workpot sync --prune-local`. Even then only clones go that are clean and fully pushed, and only when the host confirms that the repo does not exist.
+- Local clones whose repo disappeared upstream are flagged "removed upstream". No sync deletes them, unless you start it with `workpot sync --prune-local`. Even then only clones go that are clean and fully pushed, and only when the host answers that the repo does not exist. It [answers the same](sync.md#deleting-clones-of-deleted-repos---prune-local) for a repo that your account may not see.
 
 Details: [docs/sync.md](sync.md#remote-catalog-sync-sync-remote-catalog).
 

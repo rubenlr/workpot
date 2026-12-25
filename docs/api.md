@@ -41,7 +41,7 @@ The answer has the `id` and either `result` or `error`:
 
 ### Versions
 
-- The protocol has one version number, now `1`. The service answers any other with `unsupported_protocol`, and says which one it speaks. It changes when a key or a method goes away or gets another meaning, or a new parameter is required.
+- The protocol has one version number, now `1`. The service answers any other with `unsupported_protocol`, and says which one it speaks. It changes when a key or a method goes away or gets another meaning, or a new parameter is required. No release has the service yet: until the first one, such changes do not change the number.
 - New methods, optional parameters, keys, error codes and events come without a new version. So **ignore events and keys that you do not know**, and treat an unknown error code like `internal`.
 - The service ignores parameters that it does not know. A service that is older than your program answers a new method with `unknown_method`. After an upgrade, the old service runs until somebody stops it.
 - The shape of requests and answers, and `service.shutdown`, stay the same in every version, so that you can always stop a service.
@@ -113,11 +113,11 @@ When the service stops, it closes idle connections and subscribers at once. Runn
 | `events.subscribe`    | `{}`                                                                                                           | `seq` (integer): number of the last event before the stream. See [events](#events)                                                                                                                               |
 | `db.reset`            | `{}`                                                                                                           | `database`: path of the catalog, `deleted`: array of the files that were deleted. The configuration stays                                                                                                        |
 
-**Waiting.** Syncs run one at a time. A sync that is asked for while the same one runs gets the result of that one; the one that the service runs on its own stops instead and lets it start. `repos.pull`, `repos.push`, `branches.switch` and `repos.convert` take turns on the same repo. `db.reset` waits for all running requests. If you disconnect while a pull, push, switch, conversion, `roots.add` or `db.reset` still waits for its turn, it does not start. Whatever has begun goes on, and so does a waiting sync, unless it is one with `prune_local`.
+**Waiting.** Syncs run one at a time. A sync that is asked for while the same one runs gets the result of that one, unless it has `prune_local`; the one that the service runs on its own stops instead and lets it start. `repos.pull`, `repos.push`, `branches.switch` and `repos.convert` take turns on the same repo. `db.reset` waits for all running requests. If you disconnect while a pull, push, switch, conversion, `roots.add` or `db.reset` still waits for its turn, it does not start. Whatever has begun goes on, and so does a waiting sync, unless it is one with `prune_local`.
 
 ### Pruning
 
-`prune_local: true` makes this one sync delete the local clones whose repo was deleted on its host, as [`workpot sync --prune-local`](sync.md#deleting-clones-of-deleted-repos---prune-local) does. Without it, no sync deletes clones. A sync with it and one without it never share a run.
+`prune_local: true` makes this one sync delete the local clones whose repo was deleted on its host, as [`workpot sync --prune-local`](sync.md#deleting-clones-of-deleted-repos---prune-local) does. Without it, no sync deletes clones. Such a sync shares its run with no other one, not even with one that prunes as well.
 
 The result of `sync.remote` then has the key `prune_local`, also when there was nothing to delete:
 

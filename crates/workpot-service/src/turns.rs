@@ -130,7 +130,8 @@ impl Turns {
         }
     }
 
-    /// Run `sync`, or wait for a running one that does the same and return its outcome. Does not
+    /// Run `sync`, or wait for a running one that does the same and return its outcome. One that
+    /// prunes joins no other, because it deletes only while its own client waits for it. Does not
     /// start one that is not `wanted` any more when its turn comes.
     pub(crate) fn sync(
         &self,
@@ -237,7 +238,7 @@ impl Turns {
             }
             match &queue.current {
                 None => break,
-                Some(run) if sync.is_some() && run.sync == sync => {
+                Some(run) if run.sync == sync && sync.as_ref().is_some_and(|s| !s.prune_local) => {
                     let run = Arc::clone(run);
                     self.wait_for_end(queue, &run);
                     return Ok(Place::Joined(run));
@@ -422,10 +423,10 @@ mod tests {
         assert_eq!(turns.alone(None, &|| true, || Ok(json!(1))), Ok(json!(1)));
     }
 
-    /// Whoever asks for pruning must get it, and nobody else may.
+    /// Whoever asks for pruning must get it, as long as they wait for it, and nobody else may.
     #[test]
-    fn syncs_with_and_without_pruning_are_never_joined() {
-        for (runs_first, comes_second) in [(false, true), (true, false)] {
+    fn sync_that_prunes_is_never_joined_and_joins_none() {
+        for (runs_first, comes_second) in [(false, true), (true, false), (true, true)] {
             for scope in [Scope::Full, Scope::Remote] {
                 let turns = &Turns::default();
                 let pruning = |prune_local| SyncRequest {

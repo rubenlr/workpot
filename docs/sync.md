@@ -23,7 +23,7 @@ workpot sync --prune-local  # also delete clones of deleted repos, in this run o
 
 Tray **panel open**, tray **Sync** / Cmd+R, and `workpot sync` all run the **same** full catalog sync (not a git-only refresh). Only the one of the panel [keeps repos](#what-gets-into-the-catalog) whose watch root is no longer configured. Concurrent runs in the tray are guarded so overlapping triggers skip.
 
-`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run. A sync goes on when you end the command with Ctrl-C. Only with `--prune-local`, it does not start any more when it still waits for its turn, and deletes no further clones. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
+`workpot sync` asks the [service](FEATURES.md#service) to do the work. Syncs run there one at a time, and when the same sync is asked for twice, both commands get the result of one run (not with `--prune-local`). A sync goes on when you end the command with Ctrl-C. Only with `--prune-local`, it does not start any more when it still waits for its turn, and deletes no further clones. The command, like `workpot roots add`, shows watch roots and repos that the sync had to skip and fetches that failed as `warning:` lines; everything else that the service has to say is in `service.log` beside the database.
 
 ## In the background
 
@@ -228,10 +228,10 @@ A clone is deleted only when **all** of these hold:
 - the source still points to the host that had the repo;
 - the `origin` of the clone is that repo, and not a fork of it;
 - it is a plain checkout under the source's `clone_root` (bare layouts and repos with linked worktrees are kept);
-- no uncommitted changes, no untracked files, no stash, and no merge/rebase/cherry-pick in progress or conflicted files;
-- every local branch has an upstream and nothing is ahead of it;
+- no uncommitted changes, no files whose changes git was told to ignore (`--skip-worktree`, `--assume-unchanged`, sparse checkout), no untracked files, no stash, and no merge/rebase/cherry-pick in progress or conflicted files;
+- every local branch has an upstream, nothing is ahead of it, and its commits are on a remote-tracking branch;
 - HEAD is not detached at a commit missing from every remote-tracking branch, and no local tag points at such a commit;
-- no submodules (`.gitmodules` or a non-empty `.git/modules`).
+- no submodules (`.gitmodules` or a non-empty `.git/modules`), and no other repo in one of its folders, ignored folders included.
 
 GitHub and GitLab also answer 404 for a repo that your account may not see. So a clone that is clean and fully pushed is deleted as well when you lose access to its repo, or log `gh` or `glab` in with another account.
 

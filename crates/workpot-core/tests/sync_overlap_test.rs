@@ -170,6 +170,7 @@ fn no_scan_runs_while_a_clone_is_deleted() {
             assert!(!scan_ended.load(Ordering::SeqCst), "did not wait");
             true
         });
+        let report = report.expect("report");
         assert_eq!(report.deleted, [web.display().to_string()]);
     });
     assert!(!web.exists());

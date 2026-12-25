@@ -1,6 +1,9 @@
 use crate::domain::{BRANCH_UNBORN, GitState};
 use crate::error::{Result, WorkpotError};
-use git2::{ErrorCode, Repository, RepositoryState, Status, StatusOptions};
+use git2::{
+    ErrorCode, IndexEntryExtendedFlag, IndexEntryFlag, Repository, RepositoryState, Status,
+    StatusOptions,
+};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -344,6 +347,44 @@ pub(crate) fn has_untracked(repo: &Repository) -> std::result::Result<bool, git2
         .any(|e| e.status().intersects(Status::WT_NEW)))
 }
 
+/// True when git was told not to look for changes of some tracked file (`git update-index` with
+/// `--assume-unchanged` or `--skip-worktree`, or a sparse checkout). [`detect_dirty`] misses them.
+pub(crate) fn hides_changes(repo: &Repository) -> std::result::Result<bool, git2::Error> {
+    Ok(repo.index()?.iter().any(|entry| {
+        IndexEntryFlag::from_bits_truncate(entry.flags).is_valid()
+            || IndexEntryExtendedFlag::from_bits_truncate(entry.flags_extended).is_skip_worktree()
+    }))
+}
+
+/// True when a folder in the checkout, at any depth, is a repo of its own. Git says nothing about
+/// one in an ignored folder. Does not follow symbolic links.
+pub(crate) fn contains_another_repo(checkout: &Path) -> std::io::Result<bool> {
+    let own_git_dir = checkout.join(".git");
+    let mut folders = vec![checkout.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path == own_git_dir {
+                continue;
+            }
+            if entry.file_name() == ".git" {
+                return Ok(true);
+            }
+            if entry.file_type()?.is_dir() {
+                let is_bare_repo = path.join("HEAD").is_file()
+                    && path.join("objects").is_dir()
+                    && path.join("refs").is_dir();
+                if is_bare_repo {
+                    return Ok(true);
+                }
+                folders.push(path);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Return the first path under `repo_path` with untracked files, if any.
 pub fn first_untracked_worktree(repo_path: &Path) -> Result<Option<PathBuf>> {
     let paths = if Repository::open(repo_path)
@@ -428,11 +469,21 @@ pub fn has_unpushed_detached_head(repo_path: &Path) -> Result<bool> {
 
 /// Name of the first local tag whose commit no remote-tracking ref contains, if any.
 pub fn find_unpushed_tag(repo_path: &Path) -> Result<Option<String>> {
+    find_unpushed(repo_path, "refs/tags/*")
+}
+
+/// Name of the first local branch whose tip no remote-tracking ref contains, if any. Unlike
+/// [`check_all_branches_synced`], this is not misled by a branch that tracks another local one.
+pub(crate) fn find_unpushed_branch(repo_path: &Path) -> Result<Option<String>> {
+    find_unpushed(repo_path, "refs/heads/*")
+}
+
+fn find_unpushed(repo_path: &Path, refs: &str) -> Result<Option<String>> {
     let repo = Repository::open(repo_path)
         .map_err(|_| WorkpotError::GitUnavailable(repo_path.to_path_buf()))?;
     let git_err = |_: git2::Error| WorkpotError::GitUnavailable(repo_path.to_path_buf());
     let tips = remote_tip_oids(&repo).map_err(git_err)?;
-    for reference in repo.references_glob("refs/tags/*").map_err(git_err)? {
+    for reference in repo.references_glob(refs).map_err(git_err)? {
         let reference = reference.map_err(git_err)?;
         let name = reference.shorthand().unwrap_or("<non-UTF-8>").to_string();
         let commit = match reference.peel_to_commit() {
@@ -443,11 +494,11 @@ pub fn find_unpushed_tag(repo_path: &Path) -> Result<Option<String>> {
                 if e.class() == git2::ErrorClass::Object
                     && matches!(e.code(), ErrorCode::InvalidSpec | ErrorCode::Peel) =>
             {
-                log::debug!("tag {name} does not point at a commit: {e}; skipping");
+                log::debug!("{name} does not point at a commit: {e}; skipping");
                 continue;
             }
             Err(e) => {
-                log::warn!("cannot resolve tag {name} in {}: {e}", repo_path.display());
+                log::warn!("cannot resolve {name} in {}: {e}", repo_path.display());
                 return Err(git_err(e));
             }
         };

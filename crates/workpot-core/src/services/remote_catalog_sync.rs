@@ -186,9 +186,30 @@ fn sync_one_source(
                 );
             }
             push_source_error(summary, source, message);
-            if let Some(report) = &mut summary.prune_local {
-                report.append(remote_prune::keep_all(pool, source));
+            if summary.prune_local.is_some() {
+                add_report(summary, source, remote_prune::keep_all(pool, source));
             }
+        }
+    }
+}
+
+/// Returns how many clones were deleted.
+fn add_report(
+    summary: &mut RemoteSyncSummary,
+    source: &RemoteSource,
+    report: Result<PruneReport>,
+) -> u32 {
+    match report {
+        Ok(report) => {
+            let deleted = u32::try_from(report.deleted.len()).unwrap_or(u32::MAX);
+            summary.prune_local.get_or_insert_default().append(report);
+            deleted
+        }
+        Err(e) => {
+            log::warn!("prune {}: {e}", source.name);
+            let message = format!("the clones of deleted repos could not be looked up: {e}");
+            push_source_error(summary, source, message);
+            0
         }
     }
 }
@@ -207,9 +228,8 @@ fn prune_and_clone_source(
     if let Some(may_delete) = may_delete {
         let is_current = || may_delete(source) && sync::is_current(current_config, source);
         let report = remote_prune::prune_source(pool, api, source, &is_current);
-        pruned = u32::try_from(report.deleted.len()).unwrap_or(u32::MAX);
+        pruned = add_report(summary, source, report);
         summary.pruned += pruned;
-        summary.prune_local.get_or_insert_default().append(report);
     }
 
     let (cloned, clone_errors) = remote_clone::auto_clone_source(pool, current_config, api, source);
