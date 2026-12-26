@@ -7,10 +7,13 @@ const MASK: &str = "***";
 /// Enough for a reason. A host can answer with a whole web page.
 const MAX_CHARS: usize = 1000;
 
+/// What is looked at. Some of the searches below take much longer for a longer text.
+const MAX_INPUT_BYTES: usize = 16 * 1024;
+
 /// `text` without passwords, tokens and control characters, and not longer than a reason has to be.
 pub(crate) fn safe_text(text: &str) -> String {
     // Cut at the end: half a token could not be recognized.
-    let unbroken = join_broken_words(&printable(text));
+    let unbroken = join_broken_words(&printable(start_of(text)));
     let safe = redact_tokens(&printable(&unbroken));
     match safe.char_indices().nth(MAX_CHARS) {
         Some((end, _)) => format!("{} [...]", &safe[..end]),
@@ -18,20 +21,38 @@ pub(crate) fn safe_text(text: &str) -> String {
     }
 }
 
-/// `glab` breaks long lines, also after a hyphen, and many tokens have one.
+/// Whole words only: half a password in a URL could not be recognized.
+fn start_of(text: &str) -> &str {
+    if text.len() <= MAX_INPUT_BYTES {
+        return text;
+    }
+    let start = &text[..text.floor_char_boundary(MAX_INPUT_BYTES)];
+    let end = start.rfind(char::is_whitespace).unwrap_or(0);
+    &start[..end]
+}
+
+/// `glab` breaks long lines and fills them up with spaces. It breaks after a hyphen as well, which
+/// many tokens have, and inside of a word that is longer than a line.
 fn join_broken_words(text: &str) -> String {
-    let mut joined = String::with_capacity(text.len());
-    for line in text.split('\n') {
-        if joined.ends_with('-') {
+    let mut lines = text.split('\n').map(str::trim_end);
+    let mut joined = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        if ends_in_broken_word(&joined) {
             joined.push_str(line.trim_start());
-            continue;
-        }
-        if !joined.is_empty() {
+        } else {
             joined.push('\n');
+            joined.push_str(line);
         }
-        joined.push_str(line);
     }
     joined
+}
+
+fn ends_in_broken_word(text: &str) -> bool {
+    // Shorter than any line of `glab`. A line that is joined by mistake does no harm.
+    const LONG: usize = 40;
+    let last_word = text.rsplit(char::is_whitespace).next().unwrap_or(text);
+    let can_go_on = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '+' | '=');
+    last_word.ends_with('-') || (last_word.len() >= LONG && last_word.ends_with(can_go_on))
 }
 
 /// Replace what looks like a token, and the values that belong to a name such as `access_token`.
@@ -119,7 +140,13 @@ fn secret_after<'a>(name: &str, is_quoted: bool, after: &'a str) -> Option<(&'a 
         "token" => is_assigned && (is_quoted || separator.starts_with(['=', '%'])),
         _ => is_assigned && names_a_secret(&name),
     };
-    let end = if name == "authorization" {
+    if !is_secret {
+        return None;
+    }
+    let end = if name.ends_with("cookie") {
+        // One header can have several.
+        end_where(value, |c| c == '\n')
+    } else if name == "authorization" {
         // `Bearer` or `token`, and then the secret.
         let scheme = value_end(separator, value);
         let gap = end_where(&value[scheme..], |c| !c.is_whitespace());
@@ -128,7 +155,7 @@ fn secret_after<'a>(name: &str, is_quoted: bool, after: &'a str) -> Option<(&'a 
     } else {
         value_end(separator, value)
     };
-    (is_secret && end > 0).then(|| (separator, &value[..end]))
+    (end > 0).then(|| (separator, &value[..end]))
 }
 
 fn names_a_secret(name: &str) -> bool {
@@ -238,6 +265,7 @@ mod tests {
             ),
             ("client_secret%3Dabc x", "client_secret%3D*** x"),
             ("password=ab,cd token=ef x", "password=*** token=*** x"),
+            ("Set-Cookie: a=b; c=d\nnext", "Set-Cookie: ***\nnext"),
             ("_gitlab_session=abc x", "_gitlab_session=*** x"),
             (
                 "https://me:s3cret@git.example.com/a?private_token=x failed",
@@ -251,7 +279,11 @@ mod tests {
     /// As `glab` prints it when a line gets too long.
     #[test]
     fn secrets_are_found_across_broken_lines() {
+        let long = format!("jwt\n  eyJ{}\n  s3cret was revoked", "x".repeat(100));
         for text in [
+            &long,
+            "The token glpat-      \n  s3cret was revoked",
+            "https://me:pass-   \n  s3cret@git.example.com was revoked",
             "The token glpat-\n  s3cret was revoked",
             "The token glpat-abc-\n  s3cret was revoked",
             "no refresh_token:\n  s3cret was revoked",
@@ -287,5 +319,16 @@ mod tests {
         assert!(safe_text(&page).ends_with(" ***"));
         let long = safe_text(&"x".repeat(5000));
         assert_eq!(long, format!("{} [...]", "x".repeat(MAX_CHARS)));
+    }
+
+    #[test]
+    fn only_whole_words_from_the_start_of_a_huge_text_are_read() {
+        let huge = format!(
+            "ä {}https://me:s3cret@host",
+            "x".repeat(MAX_INPUT_BYTES - 20)
+        );
+        assert_eq!(start_of(&huge), "ä");
+        assert_eq!(start_of(&"ä".repeat(MAX_INPUT_BYTES)), "");
+        assert_eq!(safe_text(&"a/".repeat(4_000_000)), "");
     }
 }
