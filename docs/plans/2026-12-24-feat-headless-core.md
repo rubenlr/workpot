@@ -115,10 +115,6 @@ These are run by the user, or with the user, on the real machine after each rele
 - **Phase 3:** for a real ticket that touches two repos, with worktrees created by git, `workpot ticket KEY` shows all MRs and worktrees, and `workpot finish KEY` removes the worktrees once the MRs are merged.
 - **Phase 4:** a new Claude, Codex or Cursor session opened in a worktree of a ticket names its ticket, MRs and sibling repos without being told.
 
-## Prerequisite
-
-- `test ! -f package.json || (pnpm install --frozen-lockfile && pnpm run build)`
-
 ## Conventions
 
 - **Baseline:** on 2026-12-24 every command under Verify passed on `master` at `f7f2e24`. A failure is therefore caused by the step, or by the environment.
@@ -145,7 +141,6 @@ These are run by the user, or with the user, on the real machine after each rele
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace --all-targets`
 - `bash scripts/sync-version.sh --check`
-- `test ! -f package.json || (pnpm exec prettier --check . && pnpm run check && pnpm test)`
 
 ## Decisions made while planning
 
@@ -162,6 +157,11 @@ The user decided on 2026-12-25:
 - Ticket folders are out of scope for now. S22 (`workpot start`) and S26 (its MCP tool) are dropped, and there is no `tickets.root`. S23 (`workpot finish`) stays: it covers worktrees that the user created with git and that match a ticket.
 - The current run goes through S20 and then stops.
 
+The user decided on 2026-12-26:
+
+- MRs that are assigned to the user count as well, as on GitLab's own page. An MR can have several roles at once (author, assignee, reviewer) and is still one entry.
+- MRs from dependency bots (Renovate, Dependabot) are listed separately and never cause a notification. A dependency bot is an author whose user name contains `renovate` or `dependabot`, whatever the case; the host's bot flag is not enough, because a self-hosted Renovate can be a normal user. Other bots are treated like people.
+
 Chosen during planning; the user can still change them before the step starts:
 
 - Two-crate split (`workpot-core`, `workpot-service`) with newline-delimited JSON and threads (S4).
@@ -172,7 +172,7 @@ Chosen during planning; the user can still change them before the step starts:
 
 ## Deferred to implementation
 
-- **GitLab query on real data.** The schema of the user's GitLab was checked on 2026-12-24 (schema only, no MR was read): one GraphQL query can return every field S15 needs. Running that query on the user's own MRs is still to be done in S15. If the server rejects it, for example for complexity, combine REST calls.
+- **GitLab query on real data.** Settled in S15: one GraphQL query returns everything. With 50 MRs per list its complexity is about 240, just below the 250 that GitLab allows a normal user by default, so S17 and S18 should not add fields without checking.
 - **Homebrew cask to formula.** Settled in S12: `brew upgrade` cannot do it, so `INSTALL.md` documents a manual switch. Reasons are in `docs/distribution-strategy.md`.
 - **Homebrew services on Linux.** Settled in S12: `keep_alive true` becomes `Restart=on-failure`, so a crash restarts the service and a clean stop does not.
 - **CodeQL and SonarCloud settings.** Once JavaScript is gone (S13), the CodeQL setup or the SonarCloud project may need a change that only the repo admin can make.
@@ -699,27 +699,44 @@ A release pull request for 0.1.0: the service, the CLI as its client, background
 
 ### S15: Read merge requests from GitLab
 
+status: done
+
 #### Deliverable
 
-`RemoteApi` can return the open MRs that the logged-in user wrote or is asked to review on a host, and the final state of one MR that is no longer open. This step implements GitLab through `glab api graphql --hostname <host>`; GitHub returns "not supported yet".
+`RemoteApi::open_merge_requests` returns the open MRs that the logged-in user wrote, is assigned to or is asked to review on a host, and `RemoteApi::merge_request_outcome` the final state of one MR. Both take a `RemoteHost` (provider and host name), which `RemoteSource::remote_host` gives. This step implements GitLab through `glab api graphql --hostname <host>`; GitHub returns `RemoteError::Unsupported`.
 
-The new type `MergeRequestInfo` holds: provider, host, target project path and URL, number (`iid`), title, web URL, state, draft, source branch, source project URL (differs from the target for forks), head commit, role (author, reviewer or both), approval state, own review state, pipeline state, merge blockers, `updated_at` and `merged_at`. Unknown values stay unknown.
+`MergeRequestInfo` holds: host with provider, target project path and URL, number (`iid`), title, web URL, state, draft, source branch, source project (differs from the target for forks, missing when deleted), head commit, author with the host's bot flag, roles, approval, whether changes were requested, own review state, pipeline state, merge status, conflicts, `updated_at` and `merged_at`. `None` means that the host did not say; an unknown value is kept in an `Other` variant.
 
-What is already known: the schema of the user's GitLab has `currentUser.authoredMergeRequests` and `currentUser.reviewRequestedMergeRequests`, and on `MergeRequest` the fields `draft`, `approved`, `approvedBy`, `approvalsRequired`, `approvalsLeft`, `headPipeline`, `detailedMergeStatus`, `conflicts`, `sourceBranch`, `sourceProject`, `targetProject`, `reviewers`, `updatedAt`, `webUrl`, `iid`, `state` and `mergedAt`. The reviewer's own state is in `mergeRequestInteraction.reviewState`: `UNREVIEWED`, `REVIEWED`, `REQUESTED_CHANGES`, `APPROVED`, `UNAPPROVED`, `REVIEW_STARTED`. The approval fields may be missing on other GitLab editions or versions; treat a missing field as unknown.
+As built:
 
-First run the query once by hand against the user's GitLab and check it with the user. If one query does not work, combine REST calls behind the same trait method. Record the outcome in the pull request without names, hosts or titles.
+- One call reads all three lists. Each list has its own cursor, and a list that is complete is not asked for again. At most 10 pages of 50 are read.
+- `OpenMergeRequests::incomplete` gives the reason when MRs can be missing or facts were not read: the page limit, GraphQL errors beside the data, or an entry that could not be read. Fields that the host does not have do not count. A failed call is an error, also on a later page.
+- GitLab rejects a whole query for one field that it does not know. The query is then repeated without the optional fields that it names, and those facts stay unknown.
+- `approved` is true also when no approval is needed, and it can be true while some are left. So the flag, the required and missing numbers, and the people who approved are kept apart. Only `Approval::is_given` says that somebody has approved.
+- `conflicts` is false until GitLab has checked the branch; that is unknown here.
+- A pipeline in the state "manual" is neither a success nor a failure.
+- `PipelineState::Absent` means that the user can see no pipeline for the head commit, which is also so right after a push. It does not mean "passed".
+- While GitLab merges an MR (`locked`), it is not in the lists. Its final state is then `MergeRequestState::Merging`.
+- An unknown project gives HTTP 200 and null, which is `RemoteError::NotFound` for a logged-in user: deleted, moved or access lost, but not closed. Without a login it is `NotAuthenticated`.
+- `RemoteError::Unreachable` and `RemoteError::RateLimited` are new, because neither means a missing login: `glab` renews its login first and can fail there without a VPN, or with HTTP 429.
+- A failure while `glab` renews its login is never "not found", also with HTTP 404, because the host was not asked about the repo.
+- Error texts of `gh` and `glab` pass through `safe_text`, which masks passwords and tokens, before they are logged, stored or sent to a client.
 
 #### Files
 
 - `crates/workpot-core/src/domain/merge_request.rs`
+- `crates/workpot-core/src/domain/config.rs`
 - `crates/workpot-core/src/domain/mod.rs`
 - `crates/workpot-core/src/infra/remote_provider.rs`
+- `crates/workpot-core/src/infra/remote_provider/cli_text.rs`
+- `crates/workpot-core/src/infra/remote_provider/graphql.rs`
 - `crates/workpot-core/src/infra/remote_provider/gitlab_mrs.rs`
+- `crates/workpot-core/src/services/remote_catalog_sync.rs`
 - `crates/workpot-core/tests/gitlab_mrs_test.rs`
 
 #### Done when
 
-- Tests with recorded, anonymised JSON cover: authored and review-requested MRs, one that is both, a fork, a draft, a failed pipeline, no pipeline, missing approval fields, two pages, a GraphQL error with HTTP 200, a missing `glab` and a missing login.
+- Tests with invented JSON cover: authored, assigned and review-requested MRs, one with several roles, a fork, a draft, a failed pipeline, no pipeline, missing approval fields, two pages, an incomplete answer, a GraphQL error with HTTP 200, a missing `glab`, a missing login, no connection and a rate limit.
 - The final state of a merged and of a closed MR can be read by project and number.
 - All existing `RemoteApi` fakes compile.
 
@@ -731,9 +748,11 @@ First run the query once by hand against the user's GitLab and check it with the
 
 #### Deliverable
 
-The same trait methods work for GitHub through `gh api graphql --hostname <host>`, and fill the same `MergeRequestInfo` type: host, project, number, title, URL, state, draft, source branch and repo, head commit, role, approval state, own review state, pipeline state, merge blockers and times. Search for open pull requests with `author:@me` and with `review-requested:@me`.
+The same trait methods work for GitHub through `gh api graphql --hostname <host>`, and fill the same `MergeRequestInfo` type: host, project, number, title, URL, state, draft, source branch and repo, head commit, role, approval state, own review state, pipeline state, merge blockers and times. Search for open pull requests with `author:@me`, `assignee:@me` and `review-requested:@me`.
 
 Useful `PullRequest` fields are `isDraft`, `reviewDecision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `mergeable` (`MERGEABLE`, `CONFLICTING`, `UNKNOWN`), `mergeStateStatus`, `statusCheckRollup.state` (`ERROR`, `EXPECTED`, `FAILURE`, `PENDING`, `SUCCESS`), `headRefName`, `headRefOid`, `headRepository` and `isCrossRepository`. `headRepository` is null when a fork was deleted. A null `reviewDecision` means that the repo requires no review, which is not the same as "not approved".
+
+The bot flag comes from the author's `__typename` (`Bot`). Dependabot's login is `dependabot` or `dependabot[bot]`; the name rule of S15 matches both. `infra/remote_provider/graphql.rs` from S15 sends the query and reads the answer.
 
 #### Files
 
@@ -743,7 +762,7 @@ Useful `PullRequest` fields are `isDraft`, `reviewDecision` (`APPROVED`, `CHANGE
 
 #### Done when
 
-- Tests with anonymised JSON cover: authored and review-requested pull requests, a fork, a deleted fork, a draft, failing checks, no checks, a null `reviewDecision`, two pages, and a missing login.
+- Tests with anonymised JSON cover: authored, assigned and review-requested pull requests, a fork, a deleted fork, a draft, failing checks, no checks, a null `reviewDecision`, two pages, and a missing login.
 - GitHub and GitLab fixtures that describe the same situation give the same `MergeRequestInfo`, apart from identity fields.
 
 ### S17: Store MRs, match them to worktrees and derive one status
@@ -752,11 +771,11 @@ risk: high
 
 #### Deliverable
 
-Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with primary key host, project path and number, all fields of `MergeRequestInfo` and `fetched_at`; and `mr_hosts`, with the last success, the last error and the next attempt per host. MRs belong to projects, not folders, so an MR in a repo that is not cloned is stored as well.
+Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with primary key host, project path and number, all fields of `MergeRequestInfo` (the author's name and bot flag included) and `fetched_at`; and `mr_hosts`, with the last success, the last error and the next attempt per host. MRs belong to projects, not folders, so an MR in a repo that is not cloned is stored as well.
 
-**Status**, derived in the core, never stored. The first rule that matches wins:
+**Status**, derived in the core, never stored. An assignee counts like the author. The first rule that matches wins:
 
-| Status      | If the user is the author                                                      | If the user is only a reviewer                                                                       |
+| Status      | If the user is the author or an assignee                                       | If the user is only a reviewer                                                                       |
 | ----------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `draft`     | The MR is a draft                                                              | The MR is a draft                                                                                    |
 | `failing`   | The pipeline failed, or the branch has conflicts                               | Not used                                                                                             |
@@ -766,7 +785,7 @@ Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with prima
 
 **Matching** an MR to a worktree: the normalised source project URL is one of the project's remotes (`project_remotes`, forks included), and the source branch is checked out in the location or in one of its linked worktrees. When a fork is not among the remotes, match by the target project if the checked-out commit is the MR's head commit. Reuse the URL normalisation in `domain/project_identity.rs`.
 
-When an open MR is missing from a complete answer, read its final state once and keep the row as merged or closed. An incomplete answer or an error changes no row.
+When an open MR is missing from a complete answer, read its final state once and keep the row as merged or closed. An incomplete answer (`OpenMergeRequests::is_complete`) or an error changes no row. For an MR that is missing from a complete answer, `Merging` means to keep the row and ask again at the next poll; `Open` means that it no longer concerns the user, for example because the review request was withdrawn; and `NotFound` means that it is gone or hidden, so the row must not stay open.
 
 #### Files
 
@@ -783,7 +802,7 @@ When an open MR is missing from a complete answer, read its final state once and
 #### Done when
 
 - A version 3 catalog migrates to version 4 with its repos, tags, pins and notes intact, and a fresh catalog has the same schema.
-- A table test covers every cell of the status table and the order of the rules.
+- A table test covers every cell of the status table, the order of the rules, and an assignee.
 - Matching tests cover: a normal checkout, a linked worktree, a bare layout, SSH and HTTPS remotes, a fork with and without a remote, and two repos with the same branch name.
 - Tests cover merged, closed, incomplete and failed answers.
 
@@ -793,7 +812,8 @@ When an open MR is missing from a complete answer, read its final state once and
 
 The service polls every distinct host of the configured `[[remotes]]` every `merge_requests.poll_seconds` (default 90, minimum 30; 0 turns polling off). `workpot mrs` lists the open MRs, those that need the user first, with status, reference, title, repo, matched worktree and age. `workpot mrs --json` follows the rules in `docs/json-output.md`, and `workpot mrs --refresh` polls at once.
 
-- After a failure, double the wait per host up to 15 minutes, and return to normal after a success. One host does not delay another. Log the first failure at `warn` and repeats at `debug`.
+- MRs from dependency bots have their own section after the others, and a field in the JSON tells them apart.
+- After a failure, a rate limit included, double the wait per host up to 15 minutes, and return to normal after a success. One host does not delay another. Log the first failure at `warn` and repeats at `debug`.
 - While a host is unreachable, show the stored MRs with their age and one line about the host, and exit with 0. The same goes for a missing CLI or login, with a hint on how to fix it.
 - Emit `mr.changed` when a stored fact that affects the status or the display changes, with the old and the new status. Do not emit it for a new `fetched_at`.
 - `workpot list` shows the MR reference and status next to a matched checkout, in text and JSON. `workpot status` shows each host's last success.
@@ -823,6 +843,7 @@ The service polls every distinct host of the configured `[[remotes]]` every `mer
 - Tests with an injected clock and a fake provider cover: normal polling, growing waits, recovery, and two hosts of which one is down.
 - A smoke test with a failing `glab` stub shows stored MRs with their age and exit code 0.
 - A test shows that an unchanged poll emits no event and that a new approval emits one.
+- A test shows MRs from dependency bots in their own section and marked in the JSON.
 
 ### S19: Send desktop notifications
 
@@ -832,6 +853,7 @@ The service sends a notification when one of the user's own MRs is approved, whe
 
 - MR titles are untrusted. On macOS pass the text as arguments to an `on run argv` script, never inside the script. On Linux pass it as arguments after `--`, and escape markup in the body.
 - Notify on a change only. The first successful poll of a host sets the baseline and sends nothing. A restart does not repeat notifications, and changes found after being offline are sent once.
+- An MR from a dependency bot never causes a notification.
 - More than three notifications from one poll become one summary.
 - `notifications.enabled` (default true) turns them off. A missing or failing notifier is logged once, shown in `workpot status`, and never stops polling.
 
@@ -849,7 +871,7 @@ The service sends a notification when one of the user's own MRs is approved, whe
 
 #### Done when
 
-- Tests with a fake notifier cover all three events, the baseline, a restart, the return from offline, the summary and the off switch.
+- Tests with a fake notifier cover all three events, the silence about dependency bots, the baseline, a restart, the return from offline, the summary and the off switch.
 - A test shows that quotes, backslashes, newlines and markup in a title reach the notifier as plain arguments on both systems.
 
 ### S20: Release 0.2.0 with MR tracking

@@ -474,6 +474,26 @@ fn ambiguous_short_name_is_rejected_but_other_forms_resolve() {
     assert_eq!(path_of(&planned).as_deref(), Some("acme/platform/sub/api"));
 }
 
+#[test]
+fn failure_of_a_source_is_told_and_stored_without_credentials() {
+    let text = "https://me:s3cret@git.example.com/x says no: glpat-s3cret";
+    let e = env(vec![Err(RemoteError::Failed(text.into()))]);
+
+    let summary = e.ctx.run_remote_catalog_sync(true).expect("soft");
+
+    let stored: String = e
+        .ctx
+        .db()
+        .with_read(|conn| {
+            Ok(conn.query_row("SELECT message FROM remote_sync_runs", [], |row| row.get(0))?)
+        })
+        .expect("stored");
+    for message in [&summary.source_errors[0].message, &stored] {
+        assert!(message.contains("git.example.com/x says no"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
+}
+
 // ---- orchestrator -----------------------------------------------------------------------------
 
 #[test]

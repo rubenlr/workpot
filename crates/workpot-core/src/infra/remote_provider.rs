@@ -1,8 +1,16 @@
 //! Remote catalog listing through the `gh` / `glab` CLIs (no tokens handled by Workpot).
 
-use crate::domain::config::{GitProtocol, RemoteProvider, RemoteSource};
+mod cli_text;
+mod gitlab_mrs;
+mod graphql;
+
+pub(crate) use cli_text::safe_text;
+
+use crate::domain::config::{GitProtocol, RemoteHost, RemoteProvider, RemoteSource};
+use crate::domain::merge_request::{MergeRequestOutcome, OpenMergeRequests};
 use crate::infra::unattended::{self, Patience};
 use serde_json::Value;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -26,12 +34,21 @@ pub struct RemoteRepoInfo {
     pub description: Option<String>,
 }
 
+/// Texts from a CLI or a host in here are safe to log, to store and to show.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RemoteError {
     #[error("`{cli}` CLI not found; install it and run `{cli} auth login`")]
     CliMissing { cli: String },
     #[error("not authenticated for {host} — run `{cli} auth login --hostname {host}`")]
     NotAuthenticated { cli: String, host: String },
+    /// No connection. Says nothing about the login or the repos.
+    #[error("{host} cannot be reached: {detail}")]
+    Unreachable { host: String, detail: String },
+    /// The host wants fewer requests. A later one works without any action of the user.
+    #[error("{host} limits the number of requests: {detail}")]
+    RateLimited { host: String, detail: String },
+    #[error("merge requests of {host} are not supported yet")]
+    Unsupported { host: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("remote request failed: {0}")]
@@ -132,6 +149,35 @@ pub trait RemoteApi: Send + Sync {
 
     /// Transport configured in the CLI for the source's host (`git_protocol`).
     fn cli_git_protocol(&self, source: &RemoteSource) -> Option<GitProtocol>;
+
+    /// The open MRs that the logged-in user wrote, is assigned to or is asked to review.
+    ///
+    /// Check [`OpenMergeRequests::is_complete`] before concluding anything from a missing one.
+    fn open_merge_requests(
+        &self,
+        host: &RemoteHost,
+        _wanted: Wanted<'_>,
+    ) -> Result<OpenMergeRequests, RemoteError> {
+        Err(RemoteError::Unsupported {
+            host: host.host.clone(),
+        })
+    }
+
+    /// What became of one MR, by the project that it merges into and its number.
+    ///
+    /// [`RemoteError::NotFound`] means that the MR or its project was deleted, or that the project
+    /// was moved or is hidden from the user. It does not mean "closed".
+    fn merge_request_outcome(
+        &self,
+        host: &RemoteHost,
+        _project: &str,
+        _number: u64,
+        _wanted: Wanted<'_>,
+    ) -> Result<MergeRequestOutcome, RemoteError> {
+        Err(RemoteError::Unsupported {
+            host: host.host.clone(),
+        })
+    }
 }
 
 pub struct GhGlabProvider<R: CommandRunner = SystemRunner> {
@@ -172,13 +218,7 @@ impl<R: CommandRunner> GhGlabProvider<R> {
             args.push("--paginate".into());
         }
         args.push(endpoint.to_string());
-        let output = self.runner.run(cli, &args, wanted).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                RemoteError::CliMissing { cli: cli.into() }
-            } else {
-                RemoteError::Failed(format!("failed to run {cli}: {e}"))
-            }
-        })?;
+        let output = self.run(cli, host, &args, wanted)?;
         if output.success {
             return Ok(output.stdout);
         }
@@ -189,6 +229,38 @@ impl<R: CommandRunner> GhGlabProvider<R> {
             &output.stderr,
             &output.stdout,
         ))
+    }
+
+    fn run(
+        &self,
+        cli: &str,
+        host: &str,
+        args: &[String],
+        wanted: Wanted<'_>,
+    ) -> Result<CommandOutput, RemoteError> {
+        self.runner
+            .run(cli, args, wanted)
+            .map_err(|e| match e.kind() {
+                ErrorKind::NotFound => RemoteError::CliMissing { cli: cli.into() },
+                ErrorKind::TimedOut => RemoteError::Unreachable {
+                    host: host.into(),
+                    detail: format!("{cli}: {e}"),
+                },
+                _ => RemoteError::Failed(format!("failed to run {cli}: {e}")),
+            })
+    }
+
+    fn ask_graphql(
+        &self,
+        host: &RemoteHost,
+        query: &str,
+        variables: &[graphql::Variable<'_>],
+        wanted: Wanted<'_>,
+    ) -> Result<graphql::Answer, RemoteError> {
+        let cli = Self::cli(host.provider);
+        let args = graphql::arguments(host, query, variables);
+        let output = self.run(cli, &host.host, &args, wanted)?;
+        graphql::read_answer(cli, host, &output)
     }
 
     fn list_github(
@@ -277,6 +349,104 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
         }
         GitProtocol::parse(output.stdout.trim())
     }
+
+    fn open_merge_requests(
+        &self,
+        host: &RemoteHost,
+        wanted: Wanted<'_>,
+    ) -> Result<OpenMergeRequests, RemoteError> {
+        match host.provider {
+            RemoteProvider::Gitlab => gitlab_mrs::open_merge_requests(host, &|query, variables| {
+                self.ask_graphql(host, query, variables, wanted)
+            }),
+            RemoteProvider::Github => Err(RemoteError::Unsupported {
+                host: host.host.clone(),
+            }),
+        }
+    }
+
+    fn merge_request_outcome(
+        &self,
+        host: &RemoteHost,
+        project: &str,
+        number: u64,
+        wanted: Wanted<'_>,
+    ) -> Result<MergeRequestOutcome, RemoteError> {
+        match host.provider {
+            RemoteProvider::Gitlab => {
+                gitlab_mrs::merge_request_outcome(host, project, number, &|query, variables| {
+                    self.ask_graphql(host, query, variables, wanted)
+                })
+            }
+            RemoteProvider::Github => Err(RemoteError::Unsupported {
+                host: host.host.clone(),
+            }),
+        }
+    }
+}
+
+/// What the network code of `gh` and `glab` says when there is no connection, for example without
+/// the VPN. Also while they renew a login.
+const UNREACHABLE: [&str; 18] = [
+    "dial tcp",
+    "no such host",
+    "connection refused",
+    "connection reset by peer",
+    "network is unreachable",
+    "network is down",
+    "host is down",
+    "no route to host",
+    "i/o timeout",
+    "tls handshake timeout",
+    "context deadline exceeded",
+    "client.timeout exceeded",
+    "could not resolve host",
+    "error connecting to",
+    // A proxy, or the login page of a public network, answers instead of the host.
+    "proxy authentication required",
+    "network authentication required",
+    "http 407",
+    "http 511",
+];
+
+/// GitHub sends HTTP 403 for it, so it has to be recognized before a missing login.
+const RATE_LIMITED: [&str; 4] = [
+    "429 too many requests",
+    "http 429",
+    "rate limit exceeded",
+    "secondary rate limit",
+];
+
+const NOT_FOUND: [&str; 4] = [
+    "http 404",
+    "404 not found",
+    "404 group not found",
+    "404 project not found",
+];
+
+const NOT_AUTHENTICATED: [&str; 11] = [
+    "http 401",
+    "http 403",
+    "401 unauthorized",
+    "auth login",
+    "not logged in",
+    "no token",
+    "authentication required",
+    "authentication failed",
+    "requires authentication",
+    // The login was revoked, or is too old to be renewed.
+    "invalid_grant",
+    "invalid_token",
+];
+
+/// `glab` renews its login before it sends the request. When that fails, the host was never asked,
+/// so even a 404 says nothing about a repo.
+const LOGIN_RENEWAL: [&str; 2] = ["cannot fetch token", "/oauth/token"];
+
+/// In lower case. `glab` breaks long lines anywhere between two words.
+fn on_one_line(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").to_ascii_lowercase()
 }
 
 /// Classify a failed `gh api` / `glab api` call from its output.
@@ -287,34 +457,38 @@ fn classify_failure(
     stderr: &str,
     stdout: &str,
 ) -> RemoteError {
-    let text = format!("{stderr}\n{stdout}").to_ascii_lowercase();
-    if text.contains("http 404")
-        || text.contains("404 not found")
-        || text.contains("404 group not found")
-        || text.contains("404 project not found")
-    {
+    let detail = match stderr.trim() {
+        "" => stdout.trim(),
+        stderr => stderr,
+    };
+    // Before "not found": a host that was not asked has not confirmed anything.
+    let reason = on_one_line(detail);
+    let has = |phrases: &[&str]| phrases.iter().any(|phrase| reason.contains(phrase));
+    if has(&UNREACHABLE) {
+        return RemoteError::Unreachable {
+            host: host.to_string(),
+            detail: safe_text(detail),
+        };
+    }
+    if has(&RATE_LIMITED) {
+        return RemoteError::RateLimited {
+            host: host.to_string(),
+            detail: safe_text(detail),
+        };
+    }
+    let is_about_login = has(&LOGIN_RENEWAL);
+    let text = on_one_line(&format!("{stderr}\n{stdout}"));
+    let has = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+    if !is_about_login && has(&NOT_FOUND) {
         return RemoteError::NotFound(endpoint.to_string());
     }
-    if text.contains("http 401")
-        || text.contains("http 403")
-        || text.contains("401 unauthorized")
-        || text.contains("auth login")
-        || text.contains("not logged in")
-        || text.contains("no token")
-        || text.contains("authentication")
-    {
+    if has(&NOT_AUTHENTICATED) {
         return RemoteError::NotAuthenticated {
             cli: cli.to_string(),
             host: host.to_string(),
         };
     }
-    let detail = stderr.trim();
-    let detail = if detail.is_empty() {
-        stdout.trim()
-    } else {
-        detail
-    };
-    RemoteError::Failed(format!("{cli} api {endpoint}: {detail}"))
+    RemoteError::Failed(format!("{cli} api {endpoint}: {}", safe_text(detail)))
 }
 
 /// Percent-encode a path for use as a single URL segment (`a/b` → `a%2Fb`).
@@ -335,7 +509,9 @@ fn url_encode_path(path: &str) -> String {
 fn parse_json_items(stdout: &str) -> Result<Vec<Value>, RemoteError> {
     let mut items = Vec::new();
     for value in serde_json::Deserializer::from_str(stdout).into_iter::<Value>() {
-        match value.map_err(|e| RemoteError::Failed(format!("invalid JSON from CLI: {e}")))? {
+        match value
+            .map_err(|e| RemoteError::Failed(safe_text(&format!("invalid JSON from CLI: {e}"))))?
+        {
             Value::Array(page) => items.extend(page),
             other => items.push(other),
         }
@@ -731,6 +907,110 @@ mod tests {
         match classify_failure("gh", "h", "ep", "", "gateway exploded") {
             RemoteError::Failed(msg) => assert!(msg.contains("gateway exploded"), "{msg}"),
             other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    /// Word for word what `glab` prints without the VPN, and right after it came up.
+    const NO_CONNECTION: &str = "Post \"https://git.example.com/oauth/token\": \
+         dial tcp: lookup git.example.com: no such host";
+    const TOO_MANY_REQUESTS: &str =
+        "oauth2: cannot fetch token: 429 Too Many Requests\nResponse: Retry later";
+
+    #[test]
+    fn failures_that_pass_by_themselves_are_no_missing_login() {
+        let host = || "git.example.com".to_string();
+        assert_eq!(
+            classify_failure("glab", &host(), "user", NO_CONNECTION, ""),
+            RemoteError::Unreachable {
+                host: host(),
+                detail: NO_CONNECTION.into()
+            }
+        );
+        assert_eq!(
+            classify_failure("glab", &host(), "user", TOO_MANY_REQUESTS, ""),
+            RemoteError::RateLimited {
+                host: host(),
+                detail: TOO_MANY_REQUESTS.into()
+            }
+        );
+        for text in [
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+        ] {
+            let error = classify_failure("gh", "h", "e", text, "");
+            assert!(matches!(error, RemoteError::RateLimited { .. }), "{text}");
+        }
+        for text in [
+            "error connecting to git.example.com\ncheck your internet connection",
+            "net/http: TLS handshake timeout",
+            "read tcp: read: connection reset by\n  peer.",
+            "Post \"https://h/oauth/token\": Proxy Authentication Required",
+            "oauth2: cannot fetch token: 511 Network Authentication Required",
+        ] {
+            let error = classify_failure("gh", "h", "e", text, "");
+            assert!(matches!(error, RemoteError::Unreachable { .. }), "{text}");
+        }
+    }
+
+    #[test]
+    fn login_that_cannot_be_renewed_is_a_missing_login() {
+        let text = "oauth2: \"invalid_grant\" \"The provided authorization grant is invalid\"";
+        let error = classify_failure("glab", "h", "e", text, "");
+        assert!(matches!(error, RemoteError::NotAuthenticated { .. }));
+    }
+
+    #[test]
+    fn host_that_was_not_reached_has_not_confirmed_that_a_repo_is_gone() {
+        let src = source(RemoteProvider::Gitlab, "acme");
+        for trouble in [NO_CONNECTION, TOO_MANY_REQUESTS] {
+            let unclear = format!("{trouble}\n404 Not Found");
+            let not_found = "glab: 404 Project Not Found (HTTP 404)";
+            for answers in [vec![fail(&unclear)], vec![fail(not_found), fail(trouble)]] {
+                let runner = FakeRunner::new(answers);
+                let provider = GhGlabProvider::with_runner(&runner);
+                let answer = provider.repo_exists(&src, "acme/x", &|| true);
+                assert!(answer.is_err(), "{trouble}: {answer:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_404_while_the_login_is_renewed_does_not_mean_that_a_repo_is_gone() {
+        for renewal in [
+            "oauth2: cannot fetch token: 404 Not Found\nResponse: no such page",
+            "oauth2: cannot fetch\n  token: 404 Not Found",
+            "Post \"https://git.example.com/oauth/token\": 404 Not Found",
+        ] {
+            let runner = FakeRunner::new(vec![fail(renewal), ok(r#"{"username":"me"}"#)]);
+            let provider = GhGlabProvider::with_runner(&runner);
+            let src = source(RemoteProvider::Gitlab, "acme");
+            let answer = provider.repo_exists(&src, "acme/x", &|| true);
+            assert!(matches!(answer, Err(RemoteError::Failed(_))), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn call_that_took_too_long_means_no_connection() {
+        let runner = FakeRunner::new(vec![Err(ErrorKind::TimedOut.into())]);
+        let provider = GhGlabProvider::with_runner(&runner);
+        let answer = provider.list_repos(&source(RemoteProvider::Gitlab, "acme"), &|| true);
+        assert!(matches!(answer, Err(RemoteError::Unreachable { .. })));
+    }
+
+    #[test]
+    fn error_texts_hold_no_credentials() {
+        let secrets = "https://me:s3cret@git.example.com/a glpat-s3cret";
+        for text in [
+            format!("boom {secrets}"),
+            format!("dial tcp: {secrets}"),
+            format!("rate limit exceeded {secrets}"),
+        ] {
+            for (stderr, stdout) in [(text.as_str(), ""), ("", text.as_str())] {
+                let error = classify_failure("glab", "h", "e", stderr, stdout);
+                let shown = format!("{error} {error:?}");
+                assert!(!shown.contains("s3cret"), "{shown}");
+                assert!(shown.contains("git.example.com"), "{shown}");
+            }
         }
     }
 

@@ -552,7 +552,9 @@ fn events_carry_no_credentials() {
     git_in(&repo, &["remote", "set-url", "origin", &url]);
     api.set_listing(Err(RemoteError::Failed(url.clone())));
     let summary = client.sync_full().expect("failures of a remote are soft");
-    assert!(summary.remote.source_errors[0].message.contains(SECRET));
+    let message = &summary.remote.source_errors[0].message;
+    assert!(message.contains("git.example.com"), "{message}");
+    assert!(!message.contains(SECRET), "{message}");
     git_in(&repo, &["branch", "-q", "-M", "renamed"]);
     client.sync_local().expect("sync");
     client.remove_repo(&repo).expect("remove");

@@ -209,7 +209,7 @@ fn default_include_archived() -> bool {
 }
 
 /// Hosting provider for a remote catalog source.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteProvider {
     Github,
@@ -298,6 +298,13 @@ impl GitProtocol {
     }
 }
 
+/// A host and the provider whose API it speaks. Several sources can share one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RemoteHost {
+    pub provider: RemoteProvider,
+    pub host: String,
+}
+
 /// A GitHub org/user or GitLab group indexed into the catalog (`[[remotes]]` in config.toml).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteSource {
@@ -325,6 +332,13 @@ impl RemoteSource {
         match self.host.as_deref().map(str::trim) {
             Some(host) if !host.is_empty() => host,
             _ => self.provider.default_host(),
+        }
+    }
+
+    pub fn remote_host(&self) -> RemoteHost {
+        RemoteHost {
+            provider: self.provider,
+            host: self.effective_host().to_string(),
         }
     }
 

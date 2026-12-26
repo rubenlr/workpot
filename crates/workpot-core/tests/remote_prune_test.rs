@@ -1099,6 +1099,18 @@ fn answers_in_trouble() -> Vec<(&'static str, Option<Answer>)> {
             "refused",
             Some(Err("dial tcp: connect: connection refused")),
         ),
+        (
+            "too many requests",
+            Some(Err(
+                "oauth2: cannot fetch token: 429 Too Many Requests\nResponse: Retry later",
+            )),
+        ),
+        (
+            "404 for the login",
+            Some(Err(
+                "oauth2: cannot fetch token: 404 Not Found\nResponse: no such page",
+            )),
+        ),
         ("401", Some(Err("glab: 401 Unauthorized (HTTP 401)"))),
         ("403", Some(Err("glab: 403 Forbidden (HTTP 403)"))),
         (
