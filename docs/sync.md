@@ -256,7 +256,9 @@ The service polls a host every 90 seconds ([`merge_requests.poll_seconds`](../SE
 - A repo in the catalog has a remote on it, as the last sync has seen it, or one of your `[[remotes]]` sources is on it.
 - `glab` or `gh` has a login for it. The service asks them for that before each poll, and they answer from their own files and your keychain. So a host without a login is never contacted, and neither is a server that is no GitLab or GitHub.
 
-A new login is found within 5 minutes, or at once with `workpot mrs --refresh`. A token in a variable such as `GITLAB_TOKEN` or `GH_ENTERPRISE_TOKEN` counts when the service has that variable. For a server of your own, it counts only when you have also named the server, in `GITLAB_HOST` or `GH_HOST` or as a `[[remotes]]` source. `glab` also takes it for a host in its own configuration.
+A new login is found within 5 minutes, or at once with `workpot mrs --refresh`. This goes also for a login that the host did not accept any more. With a longer `poll_seconds`, it takes that long.
+
+A token in a variable such as `GITLAB_TOKEN` or `GH_ENTERPRISE_TOKEN` counts when the service has that variable. `GITLAB_HOST` or `GH_HOST` says which server it is for, and Workpot then polls no other one with it. Without that, it counts for gitlab.com, and for a server that is in the configuration of `glab` or `gh` or is a `[[remotes]]` source. `GH_TOKEN` always counts for github.com.
 
 ### When a host does not answer
 
@@ -264,7 +266,7 @@ A new login is found within 5 minutes, or at once with `workpot mrs --refresh`. 
 - After each failure, the service waits twice as long for this host, from 3 up to 15 minutes. After a success it is back at 90 seconds. The wait also holds over a restart. Other hosts are not affected.
 - `workpot mrs --refresh` does not wait, for example when the VPN is up again. Only when the host limits the number of requests does it leave the host alone until the wait is over, and says so.
 - The first failure is a warning in the log, and those after it are there with `RUST_LOG=workpot_service=debug`.
-- After the machine wakes up, each host is polled once.
+- After the machine wakes up, the service waits a minute for the network and then polls each host once.
 
 ### What is stored
 

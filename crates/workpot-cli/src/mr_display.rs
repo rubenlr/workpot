@@ -177,7 +177,10 @@ fn format_host(host: &MergeRequestHost, now: i64) -> Option<String> {
             ));
         }
         host_state::NO_LOGIN => {
-            format!("{name}: no valid login; run `{cli} auth login --hostname {name}`")
+            format!(
+                "{name}: no valid login; run `{cli} auth login --hostname {name}`, then `workpot mrs \
+                 --refresh`"
+            )
         }
         host_state::CLI_MISSING => format!(
             "{name}: `{cli}` was not found; install it, or link it into ~/.local/bin if only your \
@@ -350,7 +353,7 @@ mod tests {
             (host_state::RATE_LIMITED, "is not asked for 10m;"),
             (
                 host_state::NO_LOGIN,
-                "run `glab auth login --hostname git.example.com`;",
+                "run `glab auth login --hostname git.example.com`, then",
             ),
             (host_state::CLI_MISSING, "`glab` was not found"),
             (host_state::FAILED, "the poll failed;"),

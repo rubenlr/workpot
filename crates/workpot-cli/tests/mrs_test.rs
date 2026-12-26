@@ -259,3 +259,20 @@ fn list_works_with_an_older_service() {
     text(&home.output(&["list", "--json"]));
     service.join().expect("service");
 }
+
+#[test]
+fn log_names_a_host_that_stays_away_once() {
+    let mut scene = Scene::start();
+    scene.succeed(&["serve", "--stop"]);
+    scene.service.wait();
+
+    // The first one starts a service that writes a log.
+    for _ in 0..3 {
+        scene.succeed(&["mrs", "--refresh"]);
+    }
+
+    let log = scene.home.service_log();
+    let about_polls = log.matches("cannot poll merge requests").count();
+    assert_eq!(about_polls, 1, "{log}");
+    assert!(!log.contains("a-token"), "{log}");
+}

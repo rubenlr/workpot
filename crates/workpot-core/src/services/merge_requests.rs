@@ -176,6 +176,8 @@ pub struct HostRefresh {
     pub is_baseline: bool,
     /// Why MRs can be missing.
     pub incomplete: Option<String>,
+    /// Why the host was not asked for the final state of all MRs that are missing in its answer.
+    pub interruption: Option<RemoteError>,
 }
 
 /// An open MR that an answer did not have.
@@ -219,7 +221,10 @@ pub(crate) fn refresh(
             Ok(change) => refresh.changes.extend(change),
             // What is stored by now has to be told, and the next refresh goes on from here.
             Err(e) => {
-                log::warn!("the final state of merge requests is not known yet: {e}");
+                log::debug!("the final state of merge requests is not known yet: {e}");
+                if let WorkpotError::Remote(e) = e {
+                    refresh.interruption = Some(e);
+                }
                 break;
             }
         }
@@ -308,6 +313,7 @@ fn apply_answer(
             changes,
             is_baseline: !is_same_user,
             incomplete: answer.incomplete.clone(),
+            interruption: None,
         },
         missing: to_look_up(left, answer.is_complete(), asked_at),
     })

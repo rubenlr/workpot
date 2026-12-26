@@ -152,7 +152,7 @@ fn status(shared: &Shared) -> Outcome {
             last_remote: catalog.last_remote_syncs,
         },
         catalog: catalog.repos,
-        merge_request_hosts,
+        merge_request_hosts: Some(merge_request_hosts),
     })
 }
 
@@ -458,7 +458,9 @@ fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
 
 fn reset_database(shared: &Shared, wanted: Wanted<'_>) -> Outcome {
     shared.turns.alone(None, wanted, || {
-        reply(&shared.state_mut(wanted)?.reset_database().or_fail()?)
+        let reset = shared.state_mut(wanted)?.reset_database().or_fail()?;
+        shared.background.mrs.start_anew(&shared.background);
+        reply(&reset)
     })
 }
 

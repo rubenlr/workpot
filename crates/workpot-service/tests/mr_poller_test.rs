@@ -18,6 +18,7 @@ use workpot_core::domain::merge_request::{
 };
 use workpot_core::infra::git::prepare_git_command;
 use workpot_core::infra::remote_provider::RemoteError;
+use workpot_core::infra::store::open_connection;
 use workpot_service::protocol::{Event, MergeRequestList, event};
 use workpot_service::{EventStream, Limits};
 
@@ -162,9 +163,14 @@ fn only_what_a_client_could_see_is_announced() {
     let seen = [(1, None, Some("ready")), (1, Some("ready"), None)];
     assert_eq!(changes(&events), seen);
 
-    // What becomes of it then is no news.
+    // What becomes of it then is no news. Long after the last look, so that it is looked up.
+    let catalog = open_connection(&scene.workspace.path("workpot.db")).expect("catalog");
+    let rewind = "UPDATE merge_requests SET asked_at = 0";
+    assert_eq!(catalog.execute(rewind, []).expect("rewind"), 1);
     scene.api.has(1, Ok(outcome(MergeRequestState::Merged)));
+    scene.api.take_looked_up();
     scene.poll([]);
+    assert_eq!(scene.api.take_looked_up(), [1]);
     assert_eq!(scene.events(&mut stream), []);
 }
 
@@ -261,7 +267,7 @@ fn host_that_is_away_keeps_its_merge_requests_and_says_so() {
     assert_eq!(list.merge_requests, before.merge_requests);
     assert_eq!(scene.events(&mut stream), []);
     let status = scene.service.client().status(HANG).expect("status");
-    assert_eq!(status.merge_request_hosts, list.hosts);
+    assert_eq!(status.merge_request_hosts.as_ref(), Some(&list.hosts));
     let [host] = &list.hosts[..] else {
         panic!("{:?}", list.hosts);
     };
@@ -282,4 +288,30 @@ fn host_that_no_repo_is_on_any_more_leaves_the_list() {
     let list = client.list_merge_requests().expect("list");
     assert_eq!(numbers(&list), [0; 0]);
     assert_eq!(list.hosts, []);
+}
+
+#[test]
+fn host_that_limits_requests_after_its_answer_is_left_alone_as_well() {
+    let scene = Scene::start();
+    scene.poll([merge_request(1), waiting(2)]);
+    scene.api.has(
+        1,
+        Err(RemoteError::RateLimited {
+            host: HOST.into(),
+            detail: "slow down".into(),
+        }),
+    );
+
+    // The first one is missing, and what became of it is not told.
+    let list = scene.poll([merge_request(2)]);
+
+    assert_eq!(list.hosts[0].state, "rate_limited");
+    let second = list.merge_requests.iter().find(|mr| mr.number == 2);
+    assert_eq!(
+        second.expect("listed").status,
+        "ready",
+        "what was told counts"
+    );
+    // One more request would be an error of the test.
+    assert_eq!(scene.refresh().hosts[0].state, "rate_limited");
 }

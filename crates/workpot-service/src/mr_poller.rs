@@ -4,7 +4,7 @@
 //! one that does not answer delays no other. No host is asked twice at the same time.
 
 use crate::protocol::{ErrorBody, Event, EventMergeRequest, MergeRequestHost, event, host_state};
-use crate::scheduler::{Background, LONGEST_WAIT, Mailbox};
+use crate::scheduler::{Background, LATE, LONGEST_WAIT, Mailbox, SETTLE};
 use crate::server::{Shared, unix_now};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -45,7 +45,8 @@ pub(crate) struct MrPoller {
 struct HostPoll {
     /// `None` until the first look.
     login: Option<HostLogin>,
-    /// Waits count from here, on the clock of the background. `None` when it was never asked.
+    /// Waits count from here, on the clock of the background. `None` when there is none to wait
+    /// for, for example because it was never asked.
     since: Option<Duration>,
     /// Zero after a success.
     failure_wait: Duration,
@@ -90,14 +91,18 @@ impl HostPoll {
             let next = record.next_attempt_at.unwrap_or(failed_at);
             poll.failure_wait = seconds(failed_at, next).min(LONGEST_FAILURE_WAIT);
             let left = seconds(unix_now(), next).min(poll.failure_wait);
-            poll.since = Some(now.saturating_sub(poll.failure_wait - left));
+            if !left.is_zero() {
+                // The clock of the background can be younger than the failure.
+                poll.failure_wait = poll.failure_wait.min(now + left);
+                poll.since = Some(now + left - poll.failure_wait);
+            }
             poll.failure = Some(Failure {
                 kind: record.last_error_kind.unwrap_or(RemoteErrorKind::Failed),
                 message: message.clone(),
             });
         } else if let Some(succeeded_at) = record.last_success_at {
             // So that a service that restarts again and again does not ask each time.
-            poll.since = Some(now.saturating_sub(seconds(succeeded_at, unix_now())));
+            poll.since = now.checked_sub(seconds(succeeded_at, unix_now()));
         }
         poll
     }
@@ -130,12 +135,14 @@ impl HostPoll {
     fn fail(&mut self, name: &str, failure: Failure, now: Duration, interval: Duration) {
         // Somebody who tries again and again must not make the service wait for longer.
         let was_due = self.due(interval).is_none_or(|due| due <= now);
-        let shortest = (interval * 2).min(LONGEST_FAILURE_WAIT);
-        self.failure_wait = if was_due {
-            (self.failure_wait * 2).clamp(shortest, LONGEST_FAILURE_WAIT)
-        } else {
-            self.failure_wait.max(shortest)
+        let longest = match failure.kind {
+            // The user can change that at any time, and wants to see that it has helped.
+            RemoteErrorKind::NoLogin | RemoteErrorKind::CliMissing => LOGIN_LOOK,
+            _ => LONGEST_FAILURE_WAIT,
         };
+        let shortest = (interval * 2).min(longest);
+        let wait = self.failure_wait * if was_due { 2 } else { 1 };
+        self.failure_wait = wait.clamp(shortest, longest);
         let level = if self.has_warned {
             log::Level::Debug
         } else {
@@ -148,22 +155,22 @@ impl HostPoll {
         self.failure = Some(failure);
     }
 
-    fn lose_login(&mut self, name: &str, login: HostLogin, started: Duration) {
+    fn lose_login(&mut self, name: &str, login: HostLogin, now: Duration) {
         if matches!(self.login, Some(HostLogin::Found(_))) {
             log::warn!("no login for {name} any more; its merge requests are not polled");
         }
         self.login = Some(login);
-        self.since = Some(started);
+        self.since = Some(now);
         self.failure = None;
         self.failure_wait = Duration::ZERO;
     }
 
-    fn succeed(&mut self, name: &str, started: Duration) {
+    fn succeed(&mut self, name: &str, now: Duration) {
         if self.has_warned {
             log::info!("merge requests of {name} can be polled again");
         }
         self.has_warned = false;
-        self.since = Some(started);
+        self.since = Some(now);
         self.failure = None;
         self.failure_wait = Duration::ZERO;
     }
@@ -225,7 +232,14 @@ impl MrPoller {
     }
 
     /// Take the hosts that are to be asked now. The other part is the time until the next one is.
-    fn take_due(&self, now: Duration, interval: Option<Duration>) -> (Vec<String>, Duration) {
+    ///
+    /// Until `rested`, only those are taken that somebody has asked for.
+    fn take_due(
+        &self,
+        now: Duration,
+        interval: Option<Duration>,
+        rested: Duration,
+    ) -> (Vec<String>, Duration) {
         let mut taken = Vec::new();
         let mut next = LONGEST_WAIT;
         for (name, poll) in &mut *self.hosts() {
@@ -233,8 +247,8 @@ impl MrPoller {
                 continue;
             }
             let wait = interval.map(|interval| {
-                let due = poll.due(interval);
-                due.map_or(Duration::ZERO, |due| due.saturating_sub(now))
+                let due = poll.due(interval).unwrap_or_default();
+                due.max(rested).saturating_sub(now)
             });
             if poll.is_asked_for || wait == Some(Duration::ZERO) {
                 poll.is_running = true;
@@ -246,32 +260,27 @@ impl MrPoller {
         (taken, next)
     }
 
-    fn end(
-        &self,
-        name: &str,
-        ending: Ending,
-        started: Duration,
-        background: &Background,
-        interval: Duration,
-    ) {
+    fn end(&self, name: &str, ending: Ending, background: &Background, interval: Duration) {
+        // Not when it has begun, or a host that needs long for each answer would get no pause.
+        let now = background.clock.now();
         if let Some(poll) = self.hosts().get_mut(name) {
             poll.is_running = false;
             let is_over = match ending {
                 Ending::Cancelled => false,
                 Ending::Polled(host) => {
                     poll.login = Some(HostLogin::Found(host));
-                    poll.succeed(name, started);
+                    poll.succeed(name, now);
                     true
                 }
                 Ending::NoLogin(login) => {
-                    poll.lose_login(name, login, started);
+                    poll.lose_login(name, login, now);
                     true
                 }
                 Ending::Failed(host, failure) => {
                     if let Some(host) = host {
                         poll.login = Some(HostLogin::Found(host));
                     }
-                    poll.fail(name, failure, background.clock.now(), interval);
+                    poll.fail(name, failure, now, interval);
                     true
                 }
             };
@@ -281,6 +290,17 @@ impl MrPoller {
             }
         }
         self.ended.notify_all();
+        self.alarm.post(|()| {});
+    }
+
+    /// After a reset of the catalog, nothing is known that a poll could wait for.
+    pub(crate) fn start_anew(&self, background: &Background) {
+        let now = background.clock.now();
+        for poll in self.hosts().values_mut() {
+            if !poll.is_limited(now) {
+                poll.since = None;
+            }
+        }
         self.alarm.post(|()| {});
     }
 
@@ -380,14 +400,22 @@ pub(crate) fn run(shared: &Weak<Shared>, background: &Background) {
     let poller = &background.mrs;
     // Ends only after all of its threads: whoever waits for this one waits for them, too.
     thread::scope(|scope| {
+        let mut looked_at = background.clock.now();
+        let mut rested = Duration::ZERO;
         while !background.is_stopping() {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
+            let now = background.clock.now();
+            if now > looked_at + LATE {
+                // This thread never waits for that long, so the machine was asleep.
+                rested = now + SETTLE;
+            }
+            looked_at = now;
             if let Err(e) = poller.look_for_hosts(&shared) {
                 log::error!("cannot tell which hosts to poll: {e}");
             }
-            let (due, pause) = poller.take_due(background.clock.now(), poll_interval(&shared));
+            let (due, pause) = poller.take_due(now, poll_interval(&shared), rested);
             for name in due {
                 let host = name.clone();
                 let for_thread = Arc::clone(&shared);
@@ -398,7 +426,7 @@ pub(crate) fn run(shared: &Weak<Shared>, background: &Background) {
                     let failure = Failure::internal(format!("could not start a thread: {e}"));
                     let interval = failure_interval(&shared);
                     let ending = Ending::Failed(None, failure);
-                    poller.end(&name, ending, background.clock.now(), background, interval);
+                    poller.end(&name, ending, background, interval);
                 }
             }
             drop(shared);
@@ -428,7 +456,6 @@ impl Failure {
 
 fn poll_host(shared: &Shared, name: &str) {
     let background = &shared.background;
-    let started = background.clock.now();
     // Whatever happens, the host must not count as running for good.
     let ending = catch_unwind(AssertUnwindSafe(|| ask_host(shared, name))).unwrap_or_else(|_| {
         let message = "the poll ended unexpectedly; see the log of the service";
@@ -439,9 +466,7 @@ fn poll_host(shared: &Shared, name: &str) {
         Ending::Failed(host, _) => host.clone(),
         _ => None,
     };
-    background
-        .mrs
-        .end(name, ending, started, background, interval);
+    background.mrs.end(name, ending, background, interval);
     if let Some(host) = failed_host {
         remember_wait(shared, name, &host);
     }
@@ -492,7 +517,12 @@ fn ask_host(shared: &Shared, name: &str) -> Ending {
     match state.refresh_merge_requests(&host, &wanted) {
         Ok(refresh) => {
             announce(shared, &refresh);
-            Ending::Polled(host)
+            match refresh.interruption {
+                Some(e) if e.kind() == RemoteErrorKind::RateLimited => {
+                    Ending::Failed(Some(host), Failure::of(&e.into()))
+                }
+                _ => Ending::Polled(host),
+            }
         }
         Err(WorkpotError::Cancelled) => Ending::Cancelled,
         Err(e) => Ending::Failed(Some(host), Failure::of(&e)),

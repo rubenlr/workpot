@@ -213,7 +213,7 @@ fn login_of_glab_is_its_token_and_not_the_name_that_a_logout_leaves() {
 fn tokens_in_variables_count_for_public_hosts() {
     for (variable, host, expected) in [
         ("GH_TOKEN", "github.com", github("github.com")),
-        ("GITHUB_TOKEN", "acme.ghe.com", github("acme.ghe.com")),
+        ("GITHUB_TOKEN", "github.com", github("github.com")),
         ("GITLAB_TOKEN", "gitlab.com", gitlab("gitlab.com")),
     ] {
         let scene = Scene::new();
@@ -311,4 +311,38 @@ fn hosts_come_from_the_catalog_and_from_remote_sources() {
 
     let expected = ["code.example.com", "git.example.com"].map(String::from);
     assert_eq!(hosts, BTreeSet::from(expected));
+}
+
+#[test]
+fn token_in_a_variable_is_not_sent_to_another_host_than_the_named_one() {
+    let work = "git.example.com";
+    for (cli, token, name) in [
+        ("glab", "GITLAB_TOKEN", "GITLAB_HOST"),
+        ("glab", "GITLAB_TOKEN", "GITLAB_URI"),
+        ("gh", "GH_ENTERPRISE_TOKEN", "GH_HOST"),
+    ] {
+        let scene = Scene::with_config(&remote("gitlab", "gitlab.com"));
+        scene.clis.set(token, TOKEN);
+        scene.clis.set(name, work);
+        scene.clis.store(cli, "code.example.com", "user", "me");
+
+        // `glab` and `gh` themselves would send it there.
+        for host in ["gitlab.com", "code.example.com"] {
+            let login = scene.login(host);
+            assert!(matches!(login, HostLogin::Missing(_)), "{name}, {host}");
+        }
+        assert!(matches!(scene.login(work), HostLogin::Found(_)), "{name}");
+    }
+}
+
+#[test]
+fn token_for_github_is_not_for_every_company_on_its_servers() {
+    let scene = Scene::new();
+    scene.clis.set("GH_TOKEN", TOKEN);
+    let missing = HostLogin::Missing(Some(RemoteProvider::Github));
+    assert_eq!(scene.login("acme.ghe.com"), missing);
+
+    scene.clis.set("GH_HOST", "acme.ghe.com");
+    assert_eq!(scene.login("acme.ghe.com"), github("acme.ghe.com"));
+    assert_eq!(scene.login("github.com"), github("github.com"));
 }

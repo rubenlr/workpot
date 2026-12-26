@@ -129,7 +129,7 @@ failing    !29  api      -                3h  Update rust crate serde to v1.0.23
 - Those that need you come first, then `failing`, `ready`, `waiting` and `draft`. Within a status, the latest change comes first. [docs/sync.md](sync.md#status) explains each status. MRs from Renovate and Dependabot have their own section at the end.
 - `workpot list` and `search` show the reference and status after a repo that has the branch checked out, such as `(!27 ready)`.
 - When a host cannot be reached, for example without the VPN, you see what it told last and how old that is. Without any login, the command tells how to log in. The rules are in [docs/sync.md](sync.md#merge-requests).
-- The service finds `gh` and `glab` in the Homebrew directories, `/usr/local/bin`, `~/.local/bin`, the shims of `mise`, and its own `PATH`. If yours are somewhere else, link them into `~/.local/bin`.
+- The service finds `gh` and `glab` in the Homebrew directories, `/usr/local/bin`, `~/.local/bin`, its own `PATH`, and the shims of `mise`, in this order. If yours are somewhere else, link them into `~/.local/bin`.
 
 ## Launching
 

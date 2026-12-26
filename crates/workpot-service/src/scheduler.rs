@@ -26,8 +26,8 @@ pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
 /// A sync that is due for longer than [`LATE`] waits this long: the service has just started or
 /// the machine has just woken up, and may have no network yet.
-const SETTLE: Duration = Duration::from_secs(60);
-const LATE: Duration = Duration::from_secs(60);
+pub(crate) const SETTLE: Duration = Duration::from_secs(60);
+pub(crate) const LATE: Duration = Duration::from_secs(60);
 
 /// When to try again after a sync made way for a request.
 const RETRY: Duration = Duration::from_secs(60);

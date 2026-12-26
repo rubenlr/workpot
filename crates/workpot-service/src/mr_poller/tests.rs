@@ -19,6 +19,7 @@ enum Answer {
     TooMany,
     /// Until it is not wanted any more, or gets another answer.
     Never,
+    LoggedOut,
     Bug,
 }
 
@@ -110,6 +111,10 @@ impl RemoteApi for Hosts {
             Answer::Nothing => {}
             Answer::Away => return Err(RemoteError::Unreachable { host, detail }),
             Answer::TooMany => return Err(RemoteError::RateLimited { host, detail }),
+            Answer::LoggedOut => {
+                let cli = "glab".to_string();
+                return Err(RemoteError::NotAuthenticated { cli, host });
+            }
             Answer::Never => {
                 wait_for("the end of the wait", || {
                     !wanted() || !matches!(self.answer_of(name), Answer::Never)
@@ -171,7 +176,21 @@ impl Scene {
         }
     }
 
+    /// In steps, because a service that is awake looks at the clock often.
     fn pass(&self, seconds: u64) {
+        let mut left = seconds;
+        loop {
+            let step = left.min(30);
+            self.env.pass(Duration::from_secs(step));
+            self.settle();
+            left -= step;
+            if left == 0 {
+                return;
+            }
+        }
+    }
+
+    fn sleep(&self, seconds: u64) {
         self.env.pass(Duration::from_secs(seconds));
         self.settle();
     }
@@ -218,9 +237,14 @@ fn each_host_is_polled_at_the_start_and_then_regularly() {
     assert_eq!(scene.polls_within(ONE, 300), [90, 180, 270]);
     assert_eq!(scene.hosts.polls_of(OTHER), 4);
 
-    // The machine was asleep: one poll makes up for all that were missed.
-    scene.pass(100_000);
-    assert_eq!(scene.hosts.polls_of(ONE), 5);
+    // One poll makes up for all that were missed, once the network is back.
+    scene.sleep(100_000);
+    assert_eq!(scene.hosts.polls_of(ONE), 4);
+    assert_eq!(scene.polls_within(ONE, 90), [60]);
+    // Not for somebody who asks.
+    scene.sleep(100_000);
+    scene.refresh();
+    assert_eq!(scene.hosts.polls_of(ONE), 6);
 }
 
 #[test]
@@ -440,11 +464,13 @@ fn waits_from_before_are_never_longer_than_they_were() {
         let due = poll.due(minute).expect("not at once");
         assert!(due <= now + LONGEST_FAILURE_WAIT, "{due:?}");
     }
-    let past = HostPoll::resume(
-        Some(&stored_failure(unix - 9_000, unix - 8_000)),
-        1000 * minute,
-    );
-    assert!(past.due(minute).expect("due") <= 1000 * minute);
+    // Soon after the machine has started, with a wait that has ended and one that has not.
+    let now = Duration::from_secs(40);
+    let past = HostPoll::resume(Some(&stored_failure(unix - 9_000, unix - 8_100)), now);
+    assert_eq!(past.due(minute), None);
+    let current = HostPoll::resume(Some(&stored_failure(unix - 800, unix + 100)), now);
+    let due = current.due(minute).expect("not at once");
+    assert!(due > now && due <= now + 2 * minute, "{due:?}");
 }
 
 /// A record as the core stores it, but with these times.
@@ -490,4 +516,25 @@ fn client_that_leaves_does_not_end_the_poll() {
 
     assert_eq!(scene.host(ONE).state, "ok");
     Client::connect(&socket).expect("still there");
+}
+
+#[test]
+fn new_login_after_a_rejected_one_is_found_within_five_minutes() {
+    let hosts = Hosts::with_logins(&[ONE]);
+    hosts.answers(ONE, Answer::LoggedOut);
+    let scene = Scene::start(90, hosts);
+    assert_eq!(scene.host(ONE).state, "no_login");
+
+    assert_eq!(scene.polls_within(ONE, 1080), [180, 480, 780, 1080]);
+}
+
+#[test]
+fn hosts_are_asked_again_after_a_reset() {
+    let scene = Scene::start(3600, Hosts::with_logins(&[ONE]));
+    assert_eq!(scene.hosts.polls_of(ONE), 1);
+
+    scene.env.client().reset_database().expect("reset");
+    scene.settle();
+
+    assert_eq!(scene.hosts.polls_of(ONE), 2);
 }

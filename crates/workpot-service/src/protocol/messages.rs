@@ -258,7 +258,7 @@ pub struct Status {
     pub problems: Vec<Problem>,
     /// Hosts that can have MRs of the user.
     #[serde(default)]
-    pub merge_request_hosts: Vec<MergeRequestHost>,
+    pub merge_request_hosts: Option<Vec<MergeRequestHost>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

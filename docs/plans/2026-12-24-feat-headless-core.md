@@ -870,6 +870,8 @@ As built:
 
 ### S18: Poll MRs and add `workpot mrs`
 
+status: done
+
 #### Deliverable
 
 The service polls every host where `glab` or `gh` is logged in and that is the host of a repo in the catalog (`AppState::catalog_remote_hosts`) or of a configured `[[remotes]]`, every `merge_requests.poll_seconds` (default 90, minimum 30; 0 turns polling off). This needs no setup. A host without a login is never contacted, nor is a server that is neither GitLab nor GitHub: ask the CLIs which logins they have, without a request to the host. `workpot mrs` lists the open MRs, those that need the user first, with status, reference, title, repo, matched worktree and age. `workpot mrs --json` follows the rules in `docs/json-output.md`, and `workpot mrs --refresh` polls at once.
@@ -882,11 +884,31 @@ The service polls every host where `glab` or `gh` is logged in and that is the h
 - Without a host to poll, `workpot mrs` explains how to log in with `glab auth login` or `gh auth login`.
 - Strip control characters from titles before printing them.
 
+As built:
+
+- `mr_poller.rs` has one thread that tells which hosts are due, and one thread per host that is being asked. No host is asked twice at the same time; `mrs.refresh` joins a poll that runs. A poll gives way to `db.reset` and to the end of the service, and that is no failure.
+- `mr_poller::announce` is the one place that sees each `HostRefresh`, `is_baseline` and `news` included, after everything is stored. S19 hooks in there. A change of an MR that was not listed before and is not listed after gives no event.
+- `AppState::find_login` asks for a login before each poll, with `gh config get user` and `glab config get token`. Both read only local files and the keychain. `auth status` and `gh auth token` can contact the host. `glab` keeps the name of the user after a logout, so only its token tells. For a host that is neither public nor configured, both CLIs are asked.
+- A token in a variable counts only for the host in `GITLAB_HOST` or `GH_HOST`, if there is one. `glab` itself would send it to gitlab.com as well.
+- Hosts without a login are looked at every 5 minutes. A login that the host rejects is tried again after at most 5 minutes, all other failures after at most 15. The first wait is twice the time between polls.
+- `mr_hosts.last_error_kind` (migration 005) lets a service that starts know that a host limits the requests. A limit that comes while missing MRs are looked up counts as well, but does not survive a restart.
+- `--refresh` skips every wait but that of a rate limit. It also polls when `poll_seconds` is 0.
+- After the machine was asleep, polls wait a minute for the network, as the sync does.
+- `gh` and `glab` are also looked for in the shims of `mise` and in Linuxbrew. Their telemetry is off for all calls of Workpot.
+- The order is: bots last, then needs you, failing, ready, waiting, draft, then the latest change.
+- `printable` also removes the characters that change the direction of text.
+- Which checkout belongs to an MR can change without `mr.changed`; `docs/api.md` says which events to listen to.
+- The tests of the command are in `mrs_test.rs` and not in `cli_smoke.rs`.
+
 #### Files
 
 - `crates/workpot-service/src/mr_poller.rs`
 - `crates/workpot-service/src/`
 - `crates/workpot-service/tests/mr_poller_test.rs`
+- `crates/workpot-core/src/infra/migrations/005_mr_host_failure.sql`
+- `crates/workpot-core/src/infra/remote_provider.rs`
+- `crates/workpot-core/src/services/mr_hosts.rs`
+- `crates/workpot-core/tests/mr_login_test.rs`
 - `crates/workpot-core/src/domain/config.rs`
 - `crates/workpot-core/src/infra/config_doc.rs`
 - `crates/workpot-core/src/infra/settings.template.toml`
@@ -894,11 +916,12 @@ The service polls every host where `glab` or `gh` is logged in and that is the h
 - `crates/workpot-cli/src/main.rs`
 - `crates/workpot-cli/src/mr_display.rs`
 - `crates/workpot-cli/src/list_display.rs`
-- `crates/workpot-cli/tests/cli_smoke.rs`
+- `crates/workpot-cli/tests/mrs_test.rs`
 - `SETTINGS.md`
 - `docs/api.md`
 - `docs/json-output.md`
 - `docs/FEATURES.md`
+- `docs/sync.md`
 
 #### Done when
 

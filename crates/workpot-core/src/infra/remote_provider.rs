@@ -184,21 +184,24 @@ fn find_cli(program: &str, folder: impl Fn(&str) -> Option<PathBuf>) -> String {
     let in_home = |path: &str| home.as_ref().map(|home| home.join(path));
     let data = folder("XDG_DATA_HOME").or_else(|| in_home(".local/share"));
     let mise = folder("MISE_DATA_DIR").or_else(|| data.map(|data| data.join("mise")));
-    [
+    let path = folder("PATH").unwrap_or_default();
+    let in_path: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let usual = [
         Some(PathBuf::from("/opt/homebrew/bin")),
         Some(PathBuf::from("/usr/local/bin")),
         in_home(".local/bin"),
         Some(PathBuf::from("/home/linuxbrew/.linuxbrew/bin")),
-        mise.map(|mise| mise.join("shims")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|folder| folder.join(program))
-    .find(|candidate| candidate.is_file())
-    .map_or_else(
-        || program.to_string(),
-        |candidate| candidate.display().to_string(),
-    )
+    ];
+    // Last, because a shim can be there for a program that is only set up for some folders.
+    let shims = mise.map(|mise| mise.join("shims"));
+    let folders = usual.into_iter().flatten().chain(in_path).chain(shims);
+    folders
+        .map(|folder| folder.join(program))
+        .find(|candidate| candidate.is_file())
+        .map_or_else(
+            || program.to_string(),
+            |candidate| candidate.display().to_string(),
+        )
 }
 
 /// Provider operations the remote catalog needs.
@@ -226,9 +229,10 @@ pub trait RemoteApi: Send + Sync {
     /// Whether the CLI has a login for `host`. Found out without contacting any host, so the login
     /// can turn out to be too old.
     ///
-    /// A token in an environment variable does not name its host. It counts for one that is not
-    /// public only when the user has named that host, either there or, as `is_configured` says, in
-    /// the configuration.
+    /// A token in an environment variable does not name its host, and must not get to another one.
+    /// It counts only for the host that the user has named beside it. Without that, it counts for
+    /// the public host, and for one that the user has set up in the CLI or, as `is_configured`
+    /// says, in the configuration.
     fn has_login(
         &self,
         _host: &RemoteHost,
@@ -307,16 +311,22 @@ impl<R: CommandRunner> GhGlabProvider<R> {
             .any(|name| self.runner.variable(name).is_some())
     }
 
-    /// Whether one of these variables names the host, by itself or in a URL.
-    fn is_named(&self, names: &[&str], host: &str) -> bool {
-        names
+    /// Whether the token in a variable may go to `host`. When one of the variables `names` has a
+    /// host, by itself or in a URL, the token is for that one only. Else it depends on whether the
+    /// user has dealings with `host`.
+    fn is_token_for(&self, names: &[&str], host: &str, is_known: bool) -> bool {
+        let named: Vec<String> = names
             .iter()
             .filter_map(|name| self.runner.variable(name))
-            .any(|value| {
-                let address = value.split_once("://").map_or(&*value, |(_, rest)| rest);
-                let name = address.split('/').next().unwrap_or(address);
-                name.eq_ignore_ascii_case(host)
-            })
+            .collect();
+        if named.is_empty() {
+            return is_known;
+        }
+        named.iter().any(|value| {
+            let address = value.split_once("://").map_or(&**value, |(_, rest)| rest);
+            let name = address.split('/').next().unwrap_or(address);
+            name.eq_ignore_ascii_case(host)
+        })
     }
 
     fn api(
@@ -374,19 +384,20 @@ impl<R: CommandRunner> GhGlabProvider<R> {
         wanted: Wanted<'_>,
     ) -> Result<bool, RemoteError> {
         // Also tells whether there is a `gh`, whatever the variables say.
-        if self.configured(host, "user", wanted)?.is_some() {
-            return Ok(true);
-        }
+        let has_user = self.configured(host, "user", wanted)?.is_some();
         let name = host.host.to_ascii_lowercase();
-        // Where `gh` uses `GH_TOKEN`.
+        // `gh` sends the first two to every public host, and the others to every other one. It
+        // prefers them to a login of its own.
         let is_public = RemoteProvider::of_public_host(&name) == Some(RemoteProvider::Github);
-        Ok(if is_public {
-            self.has_variable(&["GH_TOKEN", "GITHUB_TOKEN"])
+        let tokens = if is_public {
+            ["GH_TOKEN", "GITHUB_TOKEN"]
         } else {
-            // `gh` would send these to any host.
-            self.has_variable(&["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"])
-                && (is_configured || self.is_named(&["GH_HOST"], &name))
-        })
+            ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
+        };
+        if name == "github.com" || !self.has_variable(&tokens) {
+            return Ok(has_user || self.has_variable(&tokens));
+        }
+        Ok(self.is_token_for(&["GH_HOST"], &name, has_user || is_configured))
     }
 
     /// `glab auth status` would contact the host. `glab` keeps the name of the user after a logout,
@@ -401,15 +412,16 @@ impl<R: CommandRunner> GhGlabProvider<R> {
             return Ok(false);
         }
         let tokens = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
-        if is_configured
-            || host.host.eq_ignore_ascii_case("gitlab.com")
-            || !self.has_variable(&tokens)
-        {
+        if !self.has_variable(&tokens) {
             return Ok(true);
         }
-        // Older versions of `glab` send a token from a variable to any host.
+        // `glab` sends such a token also to gitlab.com and to all hosts in its configuration, and
+        // older versions to any host. It prefers it to a login of its own.
+        let is_known = is_configured
+            || host.host.eq_ignore_ascii_case("gitlab.com")
+            || self.configured(host, "user", wanted)?.is_some();
         let names = ["GITLAB_HOST", "GITLAB_URI", "GL_HOST"];
-        Ok(self.is_named(&names, &host.host) || self.configured(host, "user", wanted)?.is_some())
+        Ok(self.is_token_for(&names, &host.host, is_known))
     }
 
     fn ask_graphql(
@@ -1309,6 +1321,8 @@ mod tests {
         assert_eq!(find(&[("MISE_DATA_DIR", "tools")]), moved);
         let data = install("data/mise/shims");
         assert_eq!(find(&[("XDG_DATA_HOME", "data")]), data);
+        let in_path = install("bin");
+        assert_eq!(find(&[("PATH", "bin")]), in_path);
         let linked = install(".local/bin");
         assert_eq!(find(&[]), linked);
 
