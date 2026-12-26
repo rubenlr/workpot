@@ -533,6 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn only_git_gets_its_settings_and_every_program_loses_the_repo_of_a_hook() {
+        for (program, is_git) in [("git", true), ("/usr/bin/git", true), ("gh", false)] {
+            let mut command = Command::new(program);
+            prepare_git_command(&mut command, program);
+            let value = |name: &str| {
+                let mut envs = command.get_envs();
+                envs.find(|(key, _)| *key == name).map(|(_, v)| v)
+            };
+            assert_eq!(value("GIT_DIR"), Some(None), "{program}");
+            assert_eq!(value("GIT_WORK_TREE"), Some(None), "{program}");
+            let args: Vec<_> = command.get_args().collect();
+            if is_git {
+                assert_eq!(args, ["-c", "safe.bareRepository=all"], "{program}");
+                assert_eq!(value("GIT_OPTIONAL_LOCKS"), Some(Some("0".as_ref())));
+            } else {
+                assert!(args.is_empty(), "{program}: {args:?}");
+                assert_eq!(value("GIT_OPTIONAL_LOCKS"), None, "{program}");
+            }
+        }
+    }
+
+    #[test]
     fn printed_text_has_no_control_characters() {
         assert_eq!(
             printable("\x1b[31mred\x1b[m\r\n5%\r10%\x07\n\tend\n"),

@@ -364,6 +364,16 @@ fn crates_do_not_repeat_the_workspace_version() {
     }
 }
 
+/// Others are to use the library without Workpot. Cargo alone would allow a dev-dependency on it.
+#[test]
+fn workpot_git_stands_alone_and_is_not_published() {
+    let manifest = read_repo_file("crates/workpot-git/Cargo.toml");
+    assert!(manifest.contains("\npublish.workspace = true\n"));
+    assert!(manifest.contains("\n[lints]\nworkspace = true\n"));
+    assert!(!manifest.contains("path ="), "depends on a local crate");
+    assert!(read_repo_file("Cargo.toml").contains("\npublish = false\n"));
+}
+
 #[test]
 fn releasing_md_documents_the_tarballs_without_legacy_artifacts() {
     let doc = read_repo_file("docs/releasing.md");
