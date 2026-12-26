@@ -541,8 +541,16 @@ mod tests {
                 let mut envs = command.get_envs();
                 envs.find(|(key, _)| *key == name).map(|(_, v)| v)
             };
-            assert_eq!(value("GIT_DIR"), Some(None), "{program}");
-            assert_eq!(value("GIT_WORK_TREE"), Some(None), "{program}");
+            for name in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_COMMON_DIR",
+            ] {
+                assert_eq!(value(name), Some(None), "{program}: {name}");
+            }
             let args: Vec<_> = command.get_args().collect();
             if is_git {
                 assert_eq!(args, ["-c", "safe.bareRepository=all"], "{program}");

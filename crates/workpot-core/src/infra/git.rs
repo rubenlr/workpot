@@ -5,7 +5,7 @@ use git2::{
     StatusOptions,
 };
 use std::path::{Path, PathBuf};
-pub use workpot_git::{prepare_git_command, scrub_git_env};
+pub use workpot_git::unattended::{prepare_git_command, scrub_git_env};
 
 /// Canonical absolute path to the shared git directory (D-05).
 pub fn resolve_git_common_dir(path: &Path) -> Result<PathBuf> {

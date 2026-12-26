@@ -5,5 +5,3 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod unattended;
-
-pub use crate::unattended::{prepare_git_command, printable, printable_line, scrub_git_env};

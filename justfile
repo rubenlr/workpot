@@ -12,7 +12,7 @@ clean:
     {{cargo}} clean
 
 # Release build of the `workpot` binary (CLI and service).
-# Traces: RUST_LOG=workpot_core=debug,workpot_service=debug,workpot_cli=debug
+# Traces: RUST_LOG=workpot_git=debug,workpot_core=debug,workpot_service=debug,workpot_cli=debug
 build:
     {{cargo}} fetch
     {{cargo}} build --release -p workpot-cli
