@@ -249,17 +249,17 @@ mod tests {
         let known = [
             (
                 "1, '[\"jane\"]', 'failed', 'c1', 'started'",
-                (Some(true), Some("c1"), true),
+                (Some(true), Some(true), Some("c1"), true),
             ),
             (
                 "1, '[]', 'success', 'c1', 'approved'",
-                (Some(false), None, false),
+                (Some(false), Some(false), None, false),
             ),
             (
                 "0, NULL, 'failed', NULL, NULL",
-                (Some(false), Some(""), false),
+                (Some(false), Some(true), None, false),
             ),
-            ("1, NULL, NULL, 'c1', NULL", (None, None, false)),
+            ("1, NULL, NULL, 'c1', NULL", (None, None, None, false)),
         ];
         for (number, (values, _)) in known.iter().enumerate() {
             conn.execute_batch(&format!(
@@ -274,14 +274,16 @@ mod tests {
         apply_migrations(&mut conn).expect("upgrade");
 
         for (number, (values, expected)) in known.iter().enumerate() {
-            let query = "SELECT last_approved, last_failed_commit, last_review_missing
+            let query = "SELECT last_approved, last_pipeline_failed, last_failed_commit, last_review_missing
                          FROM merge_requests WHERE number = ?1";
-            let found = conn.query_row(query, [i64::try_from(number).expect("small")], |row| {
-                Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?))
+            let number = i64::try_from(number).expect("small");
+            let found = conn.query_row(query, [number], |row| {
+                let commit: Option<String> = row.get(2)?;
+                Ok((row.get(0)?, row.get(1)?, commit, row.get(3)?))
             });
-            let (approved, failed, missing) = found.expect("row");
+            let (approved, failed, commit, missing) = found.expect("row");
             assert_eq!(
-                (approved, failed.as_deref(), missing),
+                (approved, failed, commit.as_deref(), missing),
                 *expected,
                 "{values}"
             );

@@ -56,8 +56,9 @@ pub struct StoredMergeRequest {
 pub(super) struct LastKnown {
     /// `None` when that was never known.
     pub(super) is_approved: Option<bool>,
-    /// Commit whose pipeline has failed, empty when the host did not tell which. `None` when the
-    /// last pipeline that is known has not failed.
+    /// Its pipeline. `None` when that was never known.
+    pub(super) has_failed: Option<bool>,
+    /// For which commit. `None` also when the host did not tell which.
     pub(super) failed_commit: Option<String>,
     /// The review of the user.
     pub(super) is_review_missing: bool,
@@ -70,11 +71,15 @@ impl LastKnown {
         match &info.pipeline {
             None => {}
             Some(PipelineState::Failed) => {
-                let commit = info.head_commit.as_ref();
-                let commit = commit.or(self.failed_commit.as_ref());
-                self.failed_commit = Some(commit.cloned().unwrap_or_default());
+                self.has_failed = Some(true);
+                if info.head_commit.is_some() {
+                    self.failed_commit.clone_from(&info.head_commit);
+                }
             }
-            Some(_) => self.failed_commit = None,
+            Some(_) => {
+                self.has_failed = Some(false);
+                self.failed_commit = None;
+            }
         }
         match &info.own_review {
             Some(review) => self.is_review_missing = review.is_missing(),
@@ -191,10 +196,10 @@ pub struct News {
 impl News {
     /// For a login without a complete answer so far: what could not be read `before` can have been
     /// so all the time.
-    fn leave_out_unread(&mut self, before: &MergeRequestInfo) {
-        self.approved &= is_approved(before).is_some();
-        self.pipeline_failed &= before.pipeline.is_some();
-        self.review_requested &= before.own_review.is_some();
+    fn leave_out_unread(&mut self, before: &StoredMergeRequest) {
+        self.approved &= before.last_known.is_approved.is_some();
+        self.pipeline_failed &= before.last_known.has_failed.is_some();
+        self.review_requested &= !before.info.roles.reviewer || before.info.own_review.is_some();
     }
 }
 
@@ -365,10 +370,10 @@ fn apply_answer(
         mr_store::save(&tx, &after)?;
         let mut change = change(before.as_ref(), &after);
         if let Some(change) = &mut change {
-            match &before {
+            match before.as_ref().filter(|before| !before.is_dropped) {
                 None if had_gaps => change.news = News::default(),
                 Some(before) if is_same_user && !was_complete => {
-                    change.news.leave_out_unread(&before.info)
+                    change.news.leave_out_unread(before)
                 }
                 _ => {}
             }
@@ -698,16 +703,13 @@ fn news(before: Option<&StoredMergeRequest>, after: &StoredMergeRequest) -> News
     let unknown = LastKnown::default();
     let before = before.map_or(&unknown, |before| &before.last_known);
     let (info, now) = (&after.info, &after.last_known);
-    let is_same_failure = |commit: &String| {
-        let known = before.failed_commit.as_ref();
-        known.is_some_and(|known| known.is_empty() || commit.is_empty() || known == commit)
-    };
+    let may_be_same_commit = before.failed_commit.is_none()
+        || now.failed_commit.is_none()
+        || before.failed_commit == now.failed_commit;
     News {
         approved: now.is_approved == Some(true) && before.is_approved != Some(true),
-        pipeline_failed: now
-            .failed_commit
-            .as_ref()
-            .is_some_and(|c| !is_same_failure(c)),
+        pipeline_failed: now.has_failed == Some(true)
+            && !(before.has_failed == Some(true) && may_be_same_commit),
         review_requested: info.own_review == Some(ReviewState::Unreviewed)
             && !before.is_review_missing,
     }

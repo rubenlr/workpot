@@ -1068,6 +1068,37 @@ fn what_the_first_answer_could_not_read_is_no_news() {
     assert!(next.news.pipeline_failed);
 }
 
+/// Some hosts never give a complete answer.
+#[test]
+fn what_was_known_is_news_when_it_changes_also_without_a_complete_answer() {
+    let own = |approved: bool, pipeline| {
+        changed(1, |mr| {
+            mr.roles = Roles::ASSIGNEE;
+            mr.approval.approved = Some(approved);
+            mr.pipeline = Some(pipeline);
+        })
+    };
+    let scene = Scene::empty();
+    scene.poll(incomplete([own(false, PipelineState::Success)]));
+    let gap = MergeRequestInfo {
+        roles: Roles::ASSIGNEE,
+        ..unread(1)
+    };
+    scene.poll(incomplete([gap]));
+    let mut requested = own(true, PipelineState::Failed);
+    requested.roles.reviewer = true;
+    requested.own_review = Some(ReviewState::Unreviewed);
+
+    let change = only_change(scene.poll(incomplete([requested])));
+
+    let all = News {
+        approved: true,
+        pipeline_failed: true,
+        review_requested: true,
+    };
+    assert_eq!(change.news, all);
+}
+
 #[test]
 fn one_that_cannot_be_looked_up_does_not_hold_up_the_others() {
     let scene = Scene::with([merge_request(1), merge_request(2)]);

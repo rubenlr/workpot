@@ -87,7 +87,7 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
            approved, approvals_required, approvals_left, approved_by, changes_requested,
            pipeline, merge_status, conflicts, open_discussions,
            updated_at, merged_at, closed_at, fetched_at, dropped, ended_at, asked_at,
-           last_approved, last_failed_commit, last_review_missing
+           last_approved, last_pipeline_failed, last_failed_commit, last_review_missing
          ) VALUES (
            :host, :project_path, :number, :provider, :project_url, :title, :web_url, :state, :draft,
            :source_branch, :target_branch, :source_project_path, :source_project_url, :head_commit,
@@ -95,7 +95,7 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
            :approved, :approvals_required, :approvals_left, :approved_by, :changes_requested,
            :pipeline, :merge_status, :conflicts, :open_discussions,
            :updated_at, :merged_at, :closed_at, :fetched_at, :dropped, :ended_at, :asked_at,
-           :last_approved, :last_failed_commit, :last_review_missing
+           :last_approved, :last_pipeline_failed, :last_failed_commit, :last_review_missing
          )",
     )?
     .execute(named_params! {
@@ -136,6 +136,7 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
         ":ended_at": merge_request.ended_at,
         ":asked_at": merge_request.asked_at,
         ":last_approved": merge_request.last_known.is_approved,
+        ":last_pipeline_failed": merge_request.last_known.has_failed,
         ":last_failed_commit": merge_request.last_known.failed_commit,
         ":last_review_missing": merge_request.last_known.is_review_missing,
     })?;
@@ -225,6 +226,7 @@ fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> 
         asked_at: row.get("asked_at")?,
         last_known: LastKnown {
             is_approved: row.get("last_approved")?,
+            has_failed: row.get("last_pipeline_failed")?,
             failed_commit: row.get("last_failed_commit")?,
             is_review_missing: row.get("last_review_missing")?,
         },
