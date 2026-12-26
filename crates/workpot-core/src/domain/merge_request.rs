@@ -7,7 +7,7 @@
 //! Titles, branch names and user names are written by other people. Never put them into a shell
 //! string.
 
-use crate::domain::config::RemoteHost;
+use crate::domain::config::{RemoteHost, RemoteProvider};
 
 /// An open MR that concerns the logged-in user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,15 @@ pub struct MergeRequestKey {
 }
 
 impl MergeRequestInfo {
+    /// How people of its host write its number.
+    pub fn reference(&self) -> String {
+        let sign = match self.host.provider {
+            RemoteProvider::Gitlab => '!',
+            RemoteProvider::Github => '#',
+        };
+        format!("{sign}{}", self.number)
+    }
+
     pub fn key(&self) -> MergeRequestKey {
         MergeRequestKey {
             host: self.host.host.to_ascii_lowercase(),

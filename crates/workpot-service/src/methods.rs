@@ -2,6 +2,7 @@
 //! not run beside one first need their turn.
 
 mod failure;
+mod merge_requests;
 
 use crate::protocol::{
     BranchList, BranchParams, ConvertParams, Empty, ErrorBody, ExcludeList, ExcludeParams, Hello,
@@ -83,6 +84,9 @@ fn dispatch(shared: &Shared, request: &IncomingRequest<'_>, wanted: Wanted<'_>) 
         method::SYNC_LOCAL => sync(shared, Scope::Local, SyncParams::default(), wanted),
         method::SYNC_REMOTE => sync(shared, Scope::Remote, request.params()?, wanted),
 
+        method::MRS_LIST => merge_requests::list(shared),
+        method::MRS_REFRESH => merge_requests::refresh(shared, wanted),
+
         method::REMOTES_LIST => list_remotes(shared),
         method::REMOTES_ADD => done(shared.state().remotes_add(request.params()?)),
         method::REMOTES_SET => set_remote(shared, request.params()?),
@@ -131,6 +135,7 @@ fn paths(shared: &Shared) -> Outcome {
 fn status(shared: &Shared) -> Outcome {
     // First: a sync that ends in between shows twice then, and not nowhere.
     let running = shared.turns.running_sync();
+    let merge_request_hosts = shared.background.mrs.describe_hosts(shared).or_fail()?;
     let state = shared.state();
     let catalog = state.catalog_status().or_fail()?;
     let mut problems = problems(&catalog, shared.background.problem());
@@ -147,6 +152,7 @@ fn status(shared: &Shared) -> Outcome {
             last_remote: catalog.last_remote_syncs,
         },
         catalog: catalog.repos,
+        merge_request_hosts: Some(merge_request_hosts),
     })
 }
 
@@ -452,7 +458,9 @@ fn remove_tag(shared: &Shared, params: &TagParams) -> Outcome {
 
 fn reset_database(shared: &Shared, wanted: Wanted<'_>) -> Outcome {
     shared.turns.alone(None, wanted, || {
-        reply(&shared.state_mut(wanted)?.reset_database().or_fail()?)
+        let reset = shared.state_mut(wanted)?.reset_database().or_fail()?;
+        shared.background.mrs.start_anew(&shared.background);
+        reply(&reset)
     })
 }
 

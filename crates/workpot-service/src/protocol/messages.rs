@@ -256,6 +256,9 @@ pub struct Status {
     pub sync: SyncStatus,
     pub catalog: RepoCounts,
     pub problems: Vec<Problem>,
+    /// Hosts that can have MRs of the user.
+    #[serde(default)]
+    pub merge_request_hosts: Option<Vec<MergeRequestHost>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +273,83 @@ pub struct RunningSync {
     /// `full`, `local` or `remote`.
     pub scope: String,
     pub started_at: i64,
+}
+
+/// One host and how polling it goes.
+///
+/// `workpot mrs --json` and `workpot status --json` print these fields as they are, like the ones of
+/// [`Status`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequestHost {
+    pub host: String,
+    /// `github` or `gitlab`. `None` when there is no login and the name does not tell.
+    pub provider: Option<String>,
+    /// See [`host_state`](super::host_state).
+    pub state: String,
+    pub last_success_at: Option<i64>,
+    /// `None` when polling is off.
+    pub next_attempt_at: Option<i64>,
+    /// Why the last poll failed. Safe to show.
+    pub error: Option<String>,
+    /// Why MRs can be missing although the last poll went well.
+    pub incomplete: Option<String>,
+}
+
+/// An open MR that concerns the user. Titles, names and branches are written by other people.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequest {
+    /// `needs_you`, `failing`, `ready`, `waiting` or `draft`.
+    pub status: String,
+    /// As people write it: `!12` on GitLab, `#12` on GitHub.
+    pub reference: String,
+    pub title: String,
+    pub web_url: String,
+    pub host: String,
+    pub provider: String,
+    /// The project that it merges into, for example `acme/platform/api`.
+    pub project: String,
+    pub number: u64,
+    pub source_branch: String,
+    pub target_branch: Option<String>,
+    pub author: Option<String>,
+    pub is_author: bool,
+    pub is_assignee: bool,
+    pub is_reviewer: bool,
+    /// Whether a bot that updates dependencies has written it.
+    pub is_from_dependency_bot: bool,
+    /// Where its branch is checked out.
+    pub checkouts: Vec<MergeRequestCheckout>,
+    pub updated_at: Option<i64>,
+    /// When the host has told this.
+    pub fetched_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequestCheckout {
+    /// A main checkout or a linked worktree.
+    pub path: PathBuf,
+    /// The repo of the catalog that it belongs to.
+    pub repo: Option<PathBuf>,
+}
+
+/// In the order in which they are shown: those from bots that update dependencies come last. Within
+/// both groups by status, those that need the user first, and then the latest change first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequestList {
+    pub hosts: Vec<MergeRequestHost>,
+    pub merge_requests: Vec<MergeRequest>,
+}
+
+/// Which MR an event is about. No title: an event carries no texts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventMergeRequest {
+    pub host: String,
+    pub project: String,
+    pub number: u64,
+    /// The status before, as in [`MergeRequest::status`]. `None` when it was not in the list.
+    pub before: Option<String>,
+    /// `None` when it is not in the list any more.
+    pub after: Option<String>,
 }
 
 /// The answer that starts the stream of events.

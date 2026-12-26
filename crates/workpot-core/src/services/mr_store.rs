@@ -8,6 +8,7 @@ use crate::domain::merge_request::{
     PipelineState, ProjectRef, ReviewState, Roles,
 };
 use crate::error::Result;
+use crate::infra::remote_provider::RemoteErrorKind;
 use crate::services::merge_requests::{HostRecord, StoredMergeRequest};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::Value;
@@ -269,8 +270,8 @@ pub(super) fn save_host(conn: &Connection, record: &HostRecord) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO mr_hosts (
            host, provider, user_name, last_success_at, incomplete, last_error, last_error_at,
-           next_attempt_at, was_complete
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+           last_error_kind, next_attempt_at, was_complete
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             host_name(&record.host),
             record.host.provider.as_str(),
@@ -279,6 +280,7 @@ pub(super) fn save_host(conn: &Connection, record: &HostRecord) -> Result<()> {
             record.incomplete,
             record.last_error,
             record.last_error_at,
+            record.last_error_kind.map(RemoteErrorKind::as_str),
             record.next_attempt_at,
             record.was_complete,
         ],
@@ -297,6 +299,7 @@ fn host_record(row: &Row<'_>) -> rusqlite::Result<Option<HostRecord>> {
     let Some(host) = remote_host(row)? else {
         return Ok(None);
     };
+    let last_error_kind: Option<String> = row.get("last_error_kind")?;
     Ok(Some(HostRecord {
         host,
         user: row.get("user_name")?,
@@ -304,6 +307,7 @@ fn host_record(row: &Row<'_>) -> rusqlite::Result<Option<HostRecord>> {
         incomplete: row.get("incomplete")?,
         last_error: row.get("last_error")?,
         last_error_at: row.get("last_error_at")?,
+        last_error_kind: last_error_kind.as_deref().map(RemoteErrorKind::parse),
         next_attempt_at: row.get("next_attempt_at")?,
         was_complete: row.get("was_complete")?,
     }))

@@ -12,7 +12,7 @@ use crate::domain::merge_request::{
 };
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
-use crate::infra::remote_provider::{RemoteApi, RemoteError, Wanted};
+use crate::infra::remote_provider::{RemoteApi, RemoteError, RemoteErrorKind, Wanted};
 use crate::services::git_state::unix_now_secs;
 use crate::services::mr_matching::{self, Checkout};
 use crate::services::mr_status::MrStatus;
@@ -110,6 +110,7 @@ pub struct HostRecord {
     /// Why the last attempt failed. `None` when it did not. Safe to show.
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,
+    pub last_error_kind: Option<RemoteErrorKind>,
     pub next_attempt_at: Option<i64>,
     /// Whether `user` has ever got a complete answer.
     pub(super) was_complete: bool,
@@ -124,6 +125,7 @@ impl HostRecord {
             incomplete: None,
             last_error: None,
             last_error_at: None,
+            last_error_kind: None,
             next_attempt_at: None,
             was_complete: false,
         }
@@ -174,6 +176,8 @@ pub struct HostRefresh {
     pub is_baseline: bool,
     /// Why MRs can be missing.
     pub incomplete: Option<String>,
+    /// Why the host was not asked for the final state of all MRs that are missing in its answer.
+    pub interruption: Option<RemoteError>,
 }
 
 /// An open MR that an answer did not have.
@@ -217,7 +221,18 @@ pub(crate) fn refresh(
             Ok(change) => refresh.changes.extend(change),
             // What is stored by now has to be told, and the next refresh goes on from here.
             Err(e) => {
-                log::warn!("the final state of merge requests is not known yet: {e}");
+                let level = match e {
+                    // The host is away or limits requests, which can last for hours.
+                    WorkpotError::Remote(_) | WorkpotError::Cancelled => log::Level::Debug,
+                    _ => log::Level::Warn,
+                };
+                log::log!(
+                    level,
+                    "the final state of merge requests is not known yet: {e}"
+                );
+                if let WorkpotError::Remote(e) = e {
+                    refresh.interruption = Some(e);
+                }
                 break;
             }
         }
@@ -306,6 +321,7 @@ fn apply_answer(
             changes,
             is_baseline: !is_same_user,
             incomplete: answer.incomplete.clone(),
+            interruption: None,
         },
         missing: to_look_up(left, answer.is_complete(), asked_at),
     })
@@ -438,6 +454,7 @@ fn record_failure(
     let mut record = mr_store::find_host(conn, host)?;
     record.last_error = Some(error.to_string());
     record.last_error_at = Some(now);
+    record.last_error_kind = Some(error.kind());
     mr_store::save_host(conn, &record)
 }
 

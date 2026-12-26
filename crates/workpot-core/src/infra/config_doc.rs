@@ -286,6 +286,20 @@ const CONFIG_FIELDS: &[ConfigFieldSpec] = &[
     },
     ConfigFieldSpec {
         section: None,
+        key: "merge_requests",
+        comment_path: "merge_requests",
+        is_section: true,
+        write: |_, _| {},
+    },
+    ConfigFieldSpec {
+        section: Some("merge_requests"),
+        key: "poll_seconds",
+        comment_path: "merge_requests.poll_seconds",
+        is_section: false,
+        write: |c, item| assign_u32(item, c.merge_requests.poll_seconds),
+    },
+    ConfigFieldSpec {
+        section: None,
         key: "migration",
         comment_path: "migration",
         is_section: true,

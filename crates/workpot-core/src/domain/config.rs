@@ -16,6 +16,8 @@ const MIN_ACTIVE_REFRESH_SECONDS: u32 = 5;
 const HARD_MAX_ACTIVE_REFRESH_SECONDS: u32 = 3600;
 /// A day.
 const HARD_MAX_FULL_SYNC_MINUTES: u32 = 1440;
+const MIN_POLL_SECONDS: u32 = 30;
+const HARD_MAX_POLL_SECONDS: u32 = 3600;
 
 fn default_max_watch_roots() -> u32 {
     100
@@ -200,6 +202,44 @@ impl ServiceConfig {
     }
 }
 
+/// Used when nobody has set another one, and to space the attempts at a host when polling is off.
+pub const DEFAULT_POLL_SECONDS: u32 = 90;
+
+fn default_poll_seconds() -> u32 {
+    DEFAULT_POLL_SECONDS
+}
+
+/// Merge requests of the user (GitLab) and pull requests (GitHub).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MergeRequestsConfig {
+    /// Seconds between two polls of a host (0 = never without being asked).
+    #[serde(default = "default_poll_seconds")]
+    pub poll_seconds: u32,
+}
+
+impl Default for MergeRequestsConfig {
+    fn default() -> Self {
+        Self {
+            poll_seconds: default_poll_seconds(),
+        }
+    }
+}
+
+impl MergeRequestsConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.poll_seconds == 0 {
+            return Ok(());
+        }
+        validate_u32_range(
+            "merge_requests.poll_seconds",
+            self.poll_seconds,
+            MIN_POLL_SECONDS,
+            HARD_MAX_POLL_SECONDS,
+        )
+        .map_err(|e| format!("{e}, or 0 to turn polling off"))
+    }
+}
+
 fn default_clone_policy() -> ClonePolicy {
     ClonePolicy::Manual
 }
@@ -224,11 +264,29 @@ impl RemoteProvider {
         }
     }
 
+    /// Its command line program, which has the logins.
+    pub fn cli(self) -> &'static str {
+        match self {
+            Self::Github => "gh",
+            Self::Gitlab => "glab",
+        }
+    }
+
     fn default_host(self) -> &'static str {
         match self {
             Self::Github => "github.com",
             Self::Gitlab => "gitlab.com",
         }
+    }
+
+    /// `None` for a host that companies run themselves. `host` is in lower case.
+    pub(crate) fn of_public_host(host: &str) -> Option<Self> {
+        if host.ends_with(".ghe.com") {
+            return Some(Self::Github);
+        }
+        [Self::Github, Self::Gitlab]
+            .into_iter()
+            .find(|provider| provider.default_host() == host)
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -482,6 +540,8 @@ pub struct Config {
     #[serde(default)]
     pub service: ServiceConfig,
     #[serde(default)]
+    pub merge_requests: MergeRequestsConfig,
+    #[serde(default)]
     pub migration: MigrationConfig,
     /// Remote catalog sources (`[[remotes]]`).
     #[serde(default)]
@@ -505,6 +565,7 @@ impl Default for Config {
             stale_dirty_days: default_stale_dirty_days(),
             remote_sync_ttl_minutes: default_remote_sync_ttl_minutes(),
             service: ServiceConfig::default(),
+            merge_requests: MergeRequestsConfig::default(),
             migration: MigrationConfig::default(),
             remotes: Vec::new(),
         }
@@ -519,6 +580,7 @@ impl Config {
         self.validate_shell_commands()?;
         self.validate_display_settings()?;
         self.service.validate()?;
+        self.merge_requests.validate()?;
         self.migration.validate()?;
         self.validate_remotes()?;
         Ok(())

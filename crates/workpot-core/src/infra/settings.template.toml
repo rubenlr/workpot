@@ -69,6 +69,12 @@ active_refresh_seconds = 60
 # [[remotes]] sources that have clone_policy = "auto".
 full_sync_minutes = 30
 
+# Your merge requests (GitLab) and pull requests (GitHub), as `workpot mrs` lists them.
+[merge_requests]
+# Seconds between two polls of each host where `glab` or `gh` is logged in (30–3600; 0 = only when
+# you run `workpot mrs --refresh`).
+poll_seconds = 90
+
 # Repo layout conversion (`workpot repo convert`). Templates are global only.
 [migration]
 # Suffix appended to the original directory name during conversion.

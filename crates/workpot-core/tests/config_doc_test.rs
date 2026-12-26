@@ -130,6 +130,36 @@ fn service_settings_are_written_and_commented() {
     assert!(commented.contains("# A repo is active"), "{commented}");
 }
 
+#[test]
+fn time_between_polls_has_a_default_and_limits_and_can_be_off() {
+    let parse = |text: &str| toml::from_str::<Config>(text).expect("parse");
+    assert_eq!(parse("watch_roots = []").merge_requests.poll_seconds, 90);
+
+    let with = |seconds: u32| parse(&format!("[merge_requests]\npoll_seconds = {seconds}"));
+    for fine in [0, 30, 3600] {
+        assert_eq!(with(fine).validate(), Ok(()), "{fine}");
+    }
+    for wrong in [1, 29, 3601] {
+        let error = with(wrong).validate().expect_err("outside of the limits");
+        assert!(error.contains("merge_requests.poll_seconds"), "{error}");
+        assert!(error.contains("0 to turn polling off"), "{error}");
+    }
+
+    let config = with(45);
+    let mut document = render_init_config(&Config::default())
+        .parse::<toml_edit::DocumentMut>()
+        .expect("parse");
+    apply_config_to_document(&mut document, &config);
+    assert_eq!(parse(&document.to_string()), config);
+
+    let bare = "[merge_requests]\npoll_seconds = 45\n";
+    let mut document = bare.parse::<toml_edit::DocumentMut>().expect("parse");
+    assert!(add_missing_comments(&mut document) > 0);
+    let commented = document.to_string();
+    let above = commented.split("poll_seconds").next().expect("text");
+    assert!(above.contains("# "), "{commented}");
+}
+
 /// The comment on the same line belongs to the element before the comma.
 #[test]
 fn comments_in_a_list_stay_with_their_elements() {

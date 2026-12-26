@@ -10,6 +10,7 @@ pub mod git_state;
 pub mod launch;
 pub mod local_catalog_sync;
 pub mod merge_requests;
+pub mod mr_hosts;
 pub mod mr_matching;
 pub mod mr_status;
 mod mr_store;

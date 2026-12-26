@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 /// Number of files in `migrations/`. Bump when adding a new `M::up`.
-pub const LATEST_SCHEMA_VERSION: i32 = 4;
+pub const LATEST_SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA_RESET_HINT: &str = "quit Workpot, run `workpot db reset`, then `workpot sync` (see docs/sync.md#database-wipe-schema-bootstrap)";
 
@@ -107,11 +107,13 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
     static MIGRATION_002: &str = include_str!("migrations/002_remote_catalog.sql");
     static MIGRATION_003: &str = include_str!("migrations/003_background.sql");
     static MIGRATION_004: &str = include_str!("migrations/004_merge_requests.sql");
+    static MIGRATION_005: &str = include_str!("migrations/005_mr_host_failure.sql");
     let steps = [
         M::up(MIGRATION_001),
         M::up(MIGRATION_002),
         M::up(MIGRATION_003),
         M::up(MIGRATION_004),
+        M::up(MIGRATION_005),
     ];
     let migrations = Migrations::from_slice(&steps);
     migrations.to_latest(conn)?;
@@ -238,7 +240,7 @@ mod tests {
     #[test]
     fn latest_schema_version_is_pinned() {
         // Bump deliberately together with a new migration step (and its upgrade test).
-        assert_eq!(LATEST_SCHEMA_VERSION, 4);
+        assert_eq!(LATEST_SCHEMA_VERSION, 5);
     }
 
     #[test]

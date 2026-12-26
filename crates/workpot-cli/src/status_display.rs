@@ -1,6 +1,7 @@
 //! Text of `workpot status`.
 
 use crate::format_ago;
+use crate::mr_display::format_last_poll;
 use workpot_core::printable;
 use workpot_core::services::catalog_status::{RepoCounts, SyncResult};
 use workpot_service::protocol::SyncStatus;
@@ -11,6 +12,8 @@ pub fn format_status(report: &StatusReport, now: i64) -> String {
     if let Some(sync) = &report.sync {
         lines.extend(format_sync(sync, now));
     }
+    let hosts = report.merge_request_hosts.iter().flatten();
+    lines.extend(hosts.filter_map(|host| format_last_poll(host, now)));
     if let Some(catalog) = &report.catalog {
         lines.extend(format_catalog(catalog));
     }
@@ -135,6 +138,7 @@ mod tests {
                 behind: 0,
                 git_errors: Vec::new(),
             }),
+            merge_request_hosts: Some(Vec::new()),
             problems: Vec::new(),
         }
     }

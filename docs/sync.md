@@ -44,6 +44,8 @@ When the system lets the service watch no more folders, it looks at the remainin
 
 Set `full_sync_minutes = 0` to turn it off.
 
+**Merge requests.** The service also asks your hosts for your open merge requests every 90 seconds. See [merge requests](#merge-requests).
+
 **Nobody is there to answer.** Git, `gh` and `glab` cannot ask for anything in the service; they fail instead. SSH runs with `BatchMode=yes`, unless you have set an SSH command of your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which is used as it is. A program that they use can still ask you, though: an SSH agent that wants every use of a key confirmed, a security key that waits for a touch, or a keychain. If that comes up every 30 minutes, set `full_sync_minutes = 0`, or `fetch = ""`. A fetch ends after 10 minutes, a listing after 5, and a clone after an hour.
 
 ## Local catalog sync (`sync-local-catalog`)
@@ -243,9 +245,30 @@ Git-ignored files (build output, a local `.env`) are deleted together with the c
 
 ## Merge requests
 
-Workpot can store the open merge requests (GitLab) and pull requests (GitHub) that you wrote, are assigned to or are asked to review. Both are called MR here. No command shows them yet.
+Workpot knows the open merge requests (GitLab) and pull requests (GitHub) that you wrote, are assigned to or are asked to review. Both are called MR here. `workpot mrs` lists them, and `workpot list` shows them next to their checkout.
 
-Like the remote catalog, this uses the logins of `glab` and `gh`, one request per host. Workpot only reads. When a host cannot be reached, the MRs stay as they were told last.
+Like the remote catalog, this uses the logins of `glab` and `gh`. Workpot only reads.
+
+### Which hosts are polled
+
+The service polls a host every 90 seconds ([`merge_requests.poll_seconds`](../SETTINGS.md#merge-request-settings)). You do not have to set up anything. It polls a host when both are true:
+
+- A repo in the catalog has a remote on it, as the last sync has seen it, or one of your `[[remotes]]` sources is on it.
+- `glab` or `gh` has a login for it. The service asks them for that before each poll, and they answer from their own files and your keychain. So a host without a login is never contacted, and neither is a server that is no GitLab or GitHub.
+
+A new login is found within 5 minutes, or at once with `workpot mrs --refresh`. This goes also for a login that the host did not accept any more. With a longer `poll_seconds`, it takes that long.
+
+A token in a variable such as `GITLAB_TOKEN` or `GH_ENTERPRISE_TOKEN` counts when the service has that variable. `GITLAB_HOST` or `GH_HOST` says which server it is for, and Workpot then polls no other one with it. Without that, it counts for gitlab.com, and for a server that is in the configuration of `glab` or `gh` or is a `[[remotes]]` source. `GH_TOKEN` always counts for github.com.
+
+So with `GITLAB_TOKEN` and `GITLAB_HOST` set, `workpot mrs` says that other GitLab servers have no valid login, also after you have logged in there. `glab` would send them the token from the variable. Log in with `glab auth login` for all servers instead, and start the service without these variables.
+
+### When a host does not answer
+
+- The MRs stay as they were told last. `workpot mrs` shows them, says from when they are, and ends with exit code 0.
+- After each failure, the service waits twice as long for this host, from 3 up to 15 minutes. After a success it is back at 90 seconds. The wait also holds over a restart, except when a host answers and limits the requests only after that. Other hosts are not affected.
+- `workpot mrs --refresh` does not wait, for example when the VPN is up again. Only when the host limits the number of requests does it leave the host alone until the wait is over, and says so.
+- The first failure is a warning in the log, and those after it are there with `RUST_LOG=workpot_service=debug`.
+- After the machine starts or wakes up, the service waits a minute for the network and then polls each host once.
 
 ### What is stored
 
@@ -282,7 +305,7 @@ Each open MR has one status. It is worked out from the stored facts and not stor
 
 - GitHub does not say why it blocks a merge. When it does and there are open discussions, the status is `needs_you`. Of more than 50 discussions, Workpot reads the first 50.
 - `ready` is what the host says. Checks that still run or were cancelled do not prevent it when the host would merge anyway.
-- MRs from dependency bots (Renovate, Dependabot) follow the same rules.
+- MRs from dependency bots (Renovate, Dependabot) follow the same rules. `workpot mrs` lists them in a section of their own.
 
 ### Which checkout belongs to an MR
 
@@ -300,6 +323,7 @@ In a repo that has a remote for the project, the target branch of an MR from a f
 - `workpot repo add|remove` — manual add registers a path even when excludes would skip it; remove deletes the catalog row and adds exclude globs so a later rescan does not re-add it.
 - `workpot excludes` — manage scan-only exclude globs (list / remove).
 - `workpot pull|push` — one branch of one repo, not catalog sync.
+- `workpot mrs` — your open merge requests; `--refresh` polls the hosts first.
 
 ## Where data lives
 

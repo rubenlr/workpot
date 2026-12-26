@@ -31,8 +31,10 @@ impl Workspace {
             .prefix("wp")
             .tempdir_in("/tmp")
             .expect("tempdir");
-        // An empty config, so that opening the state does not look at the real home directory.
-        fs::write(directory.path().join("config.toml"), "").expect("config");
+        // A config, so that opening the state does not look at the real home directory. The service
+        // must not run the real `gh` and `glab` to look for logins.
+        let config = "[merge_requests]\npoll_seconds = 0\n";
+        fs::write(directory.path().join("config.toml"), config).expect("config");
         Self { directory }
     }
 
