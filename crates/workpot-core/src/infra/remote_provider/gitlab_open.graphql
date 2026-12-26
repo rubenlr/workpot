@@ -11,7 +11,7 @@ fragment page on MergeRequestConnection {
   nodes { ...mr }
 }
 fragment mr on MergeRequest {
-  iid title webUrl state sourceBranch updatedAt mergedAt
+  iid title webUrl state sourceBranch targetBranch updatedAt mergedAt
   draft
   diffHeadSha
   approved
@@ -22,7 +22,7 @@ fragment mr on MergeRequest {
   conflicts
   headPipeline { status }
   sourceProject { fullPath webUrl }
-  targetProject { fullPath webUrl }
+  targetProject { fullPath }
   author {
     username
     bot

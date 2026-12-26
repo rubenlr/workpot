@@ -6,7 +6,7 @@ mod mr_hosts;
 
 use mr_hosts::github::{
     ASSIGNED, AUTHORED, REQUESTED, REVIEWED, data, host, list, node, page, requests, review,
-    reviews, team_request,
+    reviews, team_request, threads,
 };
 use mr_hosts::{Cli, Output, UPDATED_AT, answer, failure, kind, with};
 use serde_json::{Value, json};
@@ -55,6 +55,7 @@ fn pull_request_to_review_has_all_facts() {
             state: MergeRequestState::Open,
             draft: Some(false),
             source_branch: "ABC-123-cache".into(),
+            target_branch: Some("main".into()),
             source_project: Some(project),
             head_commit: Some("1".repeat(40)),
             author: Some(Author {
@@ -73,6 +74,7 @@ fn pull_request_to_review_has_all_facts() {
             pipeline: Some(PipelineState::Success),
             merge_status: Some(MergeStatus::NotApproved),
             conflicts: Some(false),
+            open_discussions: Some(false),
             updated_at: Some(UPDATED_AT),
             merged_at: None,
         }
@@ -420,6 +422,21 @@ fn conflicts_are_unknown_until_github_has_checked() {
 }
 
 #[test]
+fn discussions_that_were_not_read_are_not_resolved() {
+    let read = |threads: Value| read_with(json!({ "reviewThreads": threads })).open_discussions;
+    let of_many = |resolved: &[bool]| with(threads(resolved), json!({ "totalCount": 51 }));
+
+    assert_eq!(read(threads(&[])), Some(false));
+    assert_eq!(read(threads(&[true, true])), Some(false));
+    assert_eq!(read(threads(&[true, false])), Some(true));
+    assert_eq!(read(of_many(&[true; 50])), None);
+    assert_eq!(read(of_many(&[true, false])), Some(true));
+    assert_eq!(read(Value::Null), None);
+    let hidden = list(vec![Value::Null, json!({ "isResolved": true })]);
+    assert_eq!(read(hidden), None);
+}
+
+#[test]
 fn kinds_of_authors() {
     let from = |kind: &str, login: &str| {
         read_with(json!({ "author": { "__typename": kind, "login": login } }))
@@ -450,6 +467,7 @@ fn missing_facts_are_unknown() {
         "mergeable",
         "mergeStateStatus",
         "statusCheckRollup",
+        "reviewThreads",
         "viewerLatestReview",
         "reviewRequests",
         "latestOpinionatedReviews",
@@ -469,6 +487,7 @@ fn missing_facts_are_unknown() {
     assert_eq!(pull_request.pipeline, None);
     assert_eq!(pull_request.merge_status, None);
     assert_eq!(pull_request.conflicts, None);
+    assert_eq!(pull_request.open_discussions, None);
     assert_eq!(pull_request.updated_at, None);
 }
 

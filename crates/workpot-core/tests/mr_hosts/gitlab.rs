@@ -23,6 +23,7 @@ pub fn node(number: u64) -> Value {
         "state": "opened",
         "draft": false,
         "sourceBranch": "ABC-123-cache",
+        "targetBranch": "main",
         "diffHeadSha": "1111111111111111111111111111111111111111",
         "updatedAt": "2026-01-02T03:04:05Z",
         "mergedAt": null,
@@ -37,10 +38,7 @@ pub fn node(number: u64) -> Value {
             "fullPath": "acme/platform",
             "webUrl": "https://git.example.com/acme/platform",
         },
-        "targetProject": {
-            "fullPath": "acme/platform",
-            "webUrl": "https://git.example.com/acme/platform",
-        },
+        "targetProject": { "fullPath": "acme/platform" },
         "author": { "username": "jane", "bot": false },
         "reviewers": { "nodes": [
             { "username": "joe", "mergeRequestInteraction": { "reviewState": "APPROVED" } },

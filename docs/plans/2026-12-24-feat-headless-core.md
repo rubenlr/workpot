@@ -161,6 +161,7 @@ The user decided on 2026-12-26:
 
 - MRs that are assigned to the user count as well, as on GitLab's own page. An MR can have several roles at once (author, assignee, reviewer) and is still one entry.
 - MRs from dependency bots (Renovate, Dependabot) are listed separately and never cause a notification. A dependency bot is an author whose user name contains `renovate` or `dependabot`, whatever the case; the host's bot flag is not enough, because a self-hosted Renovate can be a normal user. Other bots are treated like people.
+- Without any setup, Workpot polls the hosts of the repos in the catalog where `glab` or `gh` is logged in, plus the hosts of `[[remotes]]`. It never contacts a host without a login, nor a server that is neither GitLab nor GitHub (S18).
 
 Chosen during planning; the user can still change them before the step starts:
 
@@ -168,7 +169,6 @@ Chosen during planning; the user can still change them before the step starts:
 - `workpot open` starts the editor from the CLI process, not from the service, so it keeps the user's shell environment (S6).
 - Watching covers git metadata; edits that never touch git are caught by a 60 second poll of active projects (S10).
 - The rules that turn MR facts into one of five statuses (S17).
-- Hosts to poll are the distinct hosts of the configured `[[remotes]]` (S18).
 
 ## Deferred to implementation
 
@@ -758,7 +758,7 @@ The bot flag comes from the author's `__typename` (`Bot`). Dependabot's login is
 
 As built:
 
-- One call runs four searches, each with pages of its own: `author:@me`, `assignee:@me`, `review-requested:@me` and `reviewed-by:@me`. With 50 pull requests per search it costs 4 of the 5000 points that a user has per hour, so 160 per hour when S18 polls every 90 seconds. At most 10 pages are read, which stays below the 1000 results that a search can give.
+- One call runs four searches, each with pages of its own: `author:@me`, `assignee:@me`, `review-requested:@me` and `reviewed-by:@me`. With 50 pull requests per search it costs 4 of the 5000 points that a user has per hour, so 160 per hour when S18 polls every 90 seconds. Since S17 it also reads the discussions, which makes it 6 points and 240 per hour. At most 10 pages are read, which stays below the 1000 results that a search can give.
 - Pull requests in archived repos are left out (`archived:false`), as on GitHub's own page. They are read-only there.
 - A reviewer who has reviewed drops out of `review-requested`. `reviewed-by` brings them back until the merge, as on GitLab. That search also finds pull requests on which the user only commented, asked or not; their own review is `Reviewed`, which is no approval.
 - `review-requested` includes requests to a team of the user. They count like a request in person, because GitHub shows them on the same page and drops them after one review. Both review searches leave out what the user wrote, since a team can be asked to review a pull request of one of its members.
@@ -793,6 +793,8 @@ As built:
 
 ### S17: Store MRs, match them to worktrees and derive one status
 
+status: done
+
 risk: high
 
 #### Deliverable
@@ -811,11 +813,13 @@ Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with prima
 
 **Where GitHub differs from GitLab** (`mr_parity_test.rs` compares both hosts):
 
-- GitHub does not say why a merge is blocked, unless it is the review. Failed or running checks and open discussions all give `MergeStatus::Other("BLOCKED")`. So "open discussions block the merge" cannot be derived for GitHub, and such a pull request is `waiting` instead of `needs_you`. Knowing it needs the state of every review thread, about 2 more points per poll.
+- GitHub does not say why a merge is blocked, unless it is the review. Failed or running checks and open discussions all give `MergeStatus::Other("BLOCKED")`. So Workpot reads whether the first 50 review threads are resolved. A pull request that GitHub does not want to merge and that has an unresolved thread is `needs_you`, as on GitLab. When there are more than 50 and those are resolved, it is unknown and not "none".
 - How many approvals are required or left is unknown, except that none are when `approved` is true and `required` is 0.
 - `MergeStatus::Mergeable` also comes with failed or running checks that are not required. Failing goes first in the table; checks that still run do not prevent `ready`, as on GitLab.
 - Cancelled checks count as failed on GitHub. `Canceled`, `Skipped` and `Manual` never occur there.
-- `Checking` with unknown conflicts is common: GitHub starts to check only when it is asked, and the next poll has the answer. Without care, the status goes from `ready` to `waiting` and back, with an event for each.
+- `Checking` with unknown conflicts is common: GitHub starts to check only when it is asked, and the next poll has the answer. On GitLab it can stay for longer. The rule for it is below.
+
+**A host that is still checking** does not change the status. As long as the head commit is the same, the last known merge status and conflicts stay. A new head commit resets them, so nothing is ever `ready` because of facts about another commit. When the target branch has moved on, the last known values stay as well: GitHub has the answer at the next poll, and the user finds out at the latest when they open the MR. The other way round, every push to a busy target branch would take `ready` away from all MRs for a while. Facts that are newer than the kept merge status win over it, for example a withdrawn approval or a failed pipeline.
 
 **Matching** an MR to a worktree: the normalised source project URL is one of the project's remotes (`project_remotes`, forks included), and the source branch is checked out in the location or in one of its linked worktrees. When a fork is not among the remotes, match by the target project if the checked-out commit is the MR's head commit. Reuse the URL normalisation in `domain/project_identity.rs`.
 
@@ -824,15 +828,36 @@ When an open MR is missing from a complete answer, read its final state once and
 - `Open` is not final on GitHub. The index of a search can be some seconds behind, so a new pull request can be missing from a complete answer. Take it back when a later poll finds it. A pull request in a repo that was archived also stays `Open`.
 - An answer can stay incomplete for good, for example when one organisation of the user wants a single sign-on. `Merged` and `Closed` are certain in any case, so the final state may also be read for an MR that is missing from an incomplete answer; only `Open` and `NotFound` must then change nothing.
 
+As built:
+
+- `AppState::refresh_merge_requests(host, wanted)` asks one host and stores the answer in one transaction, then looks up the missing MRs one by one, each in a transaction of its own. No lock is held during a request. The missing ones are worked out again with every answer, so a crash in between leaves nothing to repair.
+- At most 20 MRs are looked up per answer. The others keep their row, and those that wait longest come first next time. In an incomplete answer, one that was looked up less than 10 minutes ago is left out.
+- MRs that an incomplete answer does have are stored like any other, because an answer can stay incomplete for good. A fact that is `None` in an incomplete answer keeps its last value for the same head commit. In a complete answer, `None` counts, so an approval that the host no longer tells about gives no `ready`. A new open discussion ends a kept `Mergeable`.
+- `Open` and `NotFound` set `dropped`. Such a row is not listed, and is used again when the MR comes back, so that the same review request is no news twice. It is deleted after 30 days. Until then, one that the user wrote or is assigned to is looked up again, at most every 10 minutes: the host can have been behind, or another login was used for a while, and S23 has to know about the merge. After a change of the login, the assignments are forgotten, so only those that the user wrote are looked up.
+- Merged and closed MRs are kept for 180 days, which `workpot finish` (S23) needs. Their head commit is the one of the last answer that had them open. Commits pushed after that are not known.
+- When the login on a host is another one, the open MRs of the former user are dropped and all roles forgotten. The first answer for a login is marked as the baseline. What shows up in the first complete answer that a login ever gets is a change, but no news.
+- It returns the changes: the MR as it is now, the old and the new status, and what is news (approved, pipeline failed, review requested). `fetched_at` and `updated_at` alone are no change. "Approved" means that the MR has all approvals that it needs and that somebody gave one.
+- Unknown values are stored as `other:<value>`, and a name that this version does not know is read as `Other`.
+- `AppState::merge_requests()` gives every MR with its status and checkouts. It takes about 0.07 s with 1000 repos, 100,000 branches and 200 MRs. Matching follows the text above, with some additions. Ports, the case of the path, and `ssh.github.com` do not matter. The catalog does not know which remote of a clone has which URL. So when a fork and its target are both among the remotes and any clone has fetched a branch of that name, the checked out commit, or a remote-tracking branch of that name in the same clone, has to be at the head commit. An MR without a fork matches by the name alone, also in the clone of a fork, because many projects have mirrors as remotes. For a fork, the target branch in a repo of the target project never matches (`target_branch` is stored for this; the GitLab query gets the URL of the target project from the one of the MR instead, so it does not cost more), and for a fork without a remote neither does a branch that the project itself has: after a fast-forward merge they are at the head commit, and S23 must not take them for a finished worktree. One case is left: a branch of the project with the same name and the same head commit as the one of an unknown fork does match, because it looks just like the own fork behind a host alias of SSH. A project that is in no remote, because it was renamed or because of a host alias of SSH, matches by branch and head commit.
+- `AppState::catalog_remote_hosts()` lists the hosts in the remotes, for S18.
+- `mr_hosts` also has the login, why the last answer was incomplete, and the time of the last error.
+
 #### Files
 
 - `crates/workpot-core/src/infra/migrations/004_merge_requests.sql`
 - `crates/workpot-core/src/infra/migrations.rs`
 - `crates/workpot-core/src/services/merge_requests.rs`
 - `crates/workpot-core/src/services/mr_status.rs`
+- `crates/workpot-core/src/services/mr_store.rs`
+- `crates/workpot-core/src/services/mr_matching.rs`
+- `crates/workpot-core/src/domain/merge_request.rs`
+- `crates/workpot-core/src/infra/remote_provider/` (review threads of GitHub, target branch)
 - `crates/workpot-core/src/services/mod.rs`
 - `crates/workpot-core/src/lib.rs`
 - `crates/workpot-core/tests/merge_requests_test.rs`
+- `crates/workpot-core/tests/mr_status_test.rs`
+- `crates/workpot-core/tests/mr_matching_test.rs`
+- `crates/workpot-core/tests/mr_parity_test.rs`
 - `crates/workpot-core/tests/bootstrap_test.rs`
 - `docs/sync.md`
 
@@ -847,14 +872,14 @@ When an open MR is missing from a complete answer, read its final state once and
 
 #### Deliverable
 
-The service polls every distinct host of the configured `[[remotes]]` every `merge_requests.poll_seconds` (default 90, minimum 30; 0 turns polling off). `workpot mrs` lists the open MRs, those that need the user first, with status, reference, title, repo, matched worktree and age. `workpot mrs --json` follows the rules in `docs/json-output.md`, and `workpot mrs --refresh` polls at once.
+The service polls every host where `glab` or `gh` is logged in and that is the host of a repo in the catalog (`AppState::catalog_remote_hosts`) or of a configured `[[remotes]]`, every `merge_requests.poll_seconds` (default 90, minimum 30; 0 turns polling off). This needs no setup. A host without a login is never contacted, nor is a server that is neither GitLab nor GitHub: ask the CLIs which logins they have, without a request to the host. `workpot mrs` lists the open MRs, those that need the user first, with status, reference, title, repo, matched worktree and age. `workpot mrs --json` follows the rules in `docs/json-output.md`, and `workpot mrs --refresh` polls at once.
 
 - MRs from dependency bots have their own section after the others, and a field in the JSON tells them apart.
 - After a failure, a rate limit included, double the wait per host up to 15 minutes, and return to normal after a success. One host does not delay another. Log the first failure at `warn` and repeats at `debug`.
 - While a host is unreachable, show the stored MRs with their age and one line about the host, and exit with 0. The same goes for a missing CLI or login, with a hint on how to fix it.
 - Emit `mr.changed` when a stored fact that affects the status or the display changes, with the old and the new status. Do not emit it for a new `fetched_at`.
 - `workpot list` shows the MR reference and status next to a matched checkout, in text and JSON. `workpot status` shows each host's last success.
-- Without configured remotes, `workpot mrs` explains how to add one with `workpot remotes add`.
+- Without a host to poll, `workpot mrs` explains how to log in with `glab auth login` or `gh auth login`.
 - Strip control characters from titles before printing them.
 
 #### Files

@@ -45,8 +45,8 @@ pub(super) static GITLAB: ListQuery = ListQuery {
     ],
 };
 
-/// Costs 4 of the 5000 points that a user has in an hour: one for each 100 connections, and there
-/// are two for each of the 50 pull requests in the four lists.
+/// Costs 6 of the 5000 points that a user has in an hour: one for each 100 connections, and there
+/// are three for each of the 50 pull requests in the four lists.
 ///
 /// - Archived repos are left out, as on GitHub's own page. Nobody can merge or review there.
 /// - `review-requested` also finds requests to a team of the user. After a review, a pull request
@@ -58,6 +58,7 @@ pub(super) static GITHUB: ListQuery = ListQuery {
     optional_fields: &[
         "mergeStateStatus",
         "statusCheckRollup",
+        "reviewThreads",
         "viewerLatestReview",
         "authorCanPushToRepository",
     ],

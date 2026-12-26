@@ -48,6 +48,7 @@ fn merge_request_to_review_has_all_facts() {
             state: MergeRequestState::Open,
             draft: Some(false),
             source_branch: "ABC-123-cache".into(),
+            target_branch: Some("main".into()),
             source_project: Some(project),
             head_commit: Some("1".repeat(40)),
             author: Some(Author {
@@ -69,6 +70,7 @@ fn merge_request_to_review_has_all_facts() {
             pipeline: Some(PipelineState::Success),
             merge_status: Some(MergeStatus::NotApproved),
             conflicts: Some(false),
+            open_discussions: None,
             updated_at: Some(UPDATED_AT),
             merged_at: None,
         }
@@ -140,7 +142,7 @@ fn merge_request_with_several_roles_is_one_entry() {
 
 #[test]
 fn same_number_in_two_projects_is_two_merge_requests() {
-    let other = json!({ "fullPath": "acme/tools", "webUrl": null });
+    let other = json!({ "fullPath": "acme/tools" });
     let found = glab([answer(data(&[(
         AUTHORED,
         page([node(42), node_with(json!({ "targetProject": other }))]),
@@ -608,4 +610,14 @@ fn many_errors_give_a_short_reason() {
     let reason = glab([answer(body)]).read().expect("read").incomplete;
     let reason = reason.expect("incomplete");
     assert!(reason.ends_with("e0; e1; e2; and 147 more"), "{reason}");
+}
+
+#[test]
+fn url_of_the_project_is_the_one_before_the_merge_request() {
+    let url = "https://git.example.com/gitlab/acme/platform/libs/api";
+    let found = read_one(node_with(json!({
+        "targetProject": { "fullPath": "acme/platform/libs/api" },
+        "webUrl": format!("{url}/-/merge_requests/42"),
+    })));
+    assert_eq!(found.target_project.web_url.as_deref(), Some(url));
 }

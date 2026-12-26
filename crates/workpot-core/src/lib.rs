@@ -12,23 +12,23 @@ pub mod services;
 pub mod testing;
 
 use crate::domain::Config;
-use crate::domain::config::RemoteSource;
+use crate::domain::config::{RemoteHost, RemoteSource};
 use crate::infra::changes::ChangeListener;
 use crate::infra::config_doc;
 use crate::infra::config_file::{self, Content};
 use crate::infra::db::{self, DbPool};
 use crate::infra::live_config::LiveConfig;
 use crate::infra::paths;
-use crate::infra::remote_provider::{GhGlabProvider, RemoteApi};
+use crate::infra::remote_provider::{GhGlabProvider, RemoteApi, Wanted};
 use crate::infra::store;
 use crate::services::active_projects::{self, ActiveProject, ProjectSnapshot};
 use crate::services::local_catalog_sync::Trigger;
 use crate::services::{
-    branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, org,
-    remote_catalog, remotes, repo_convert, roots, sync,
+    branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, merge_requests,
+    mr_matching, org, remote_catalog, remotes, repo_convert, roots, sync,
 };
 use rusqlite::Connection;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
 
@@ -352,6 +352,43 @@ impl AppState {
         let config = self.config_snapshot()?;
         let connection = db::open_read_only(&self.db_path)?;
         catalog_status::read(&connection, &config)
+    }
+
+    /// Ask a host for the open MRs of the user, and store what it says. Holds no lock of the
+    /// catalog while it uses the network. Not twice at once for the same host.
+    ///
+    /// Fails with [`WorkpotError::Remote`] when the host gives no answer; the stored MRs stay as
+    /// they are then. Ends early when it is not `wanted` any more.
+    pub fn refresh_merge_requests(
+        &self,
+        host: &RemoteHost,
+        wanted: Wanted<'_>,
+    ) -> Result<merge_requests::HostRefresh> {
+        merge_requests::refresh(&self.db, self.remote_api.as_ref(), host, wanted)
+    }
+
+    /// Remember when to ask a host again, also over a restart. The next success forgets it.
+    pub fn plan_merge_request_attempt(&self, host: &RemoteHost, at: i64) -> Result<()> {
+        self.db
+            .with_write(|conn| merge_requests::plan_next_attempt(conn, host, at))
+    }
+
+    /// The stored MRs of the user with their status and checkouts, those that were merged or
+    /// closed lately included. Uses no network and looks at no repo, and does not wait for whoever
+    /// uses the connections of the pool.
+    pub fn merge_requests(&self) -> Result<Vec<merge_requests::MergeRequestEntry>> {
+        merge_requests::entries(&db::open_read_only(&self.db_path)?)
+    }
+
+    /// The hosts that were asked for MRs so far.
+    pub fn merge_request_hosts(&self) -> Result<Vec<merge_requests::HostRecord>> {
+        merge_requests::hosts(&db::open_read_only(&self.db_path)?)
+    }
+
+    /// Host names in the remotes of the catalog, in lower case. Not every one of them has to be a
+    /// GitLab or GitHub, or even exist.
+    pub fn catalog_remote_hosts(&self) -> Result<BTreeSet<String>> {
+        mr_matching::remote_hosts(&db::open_read_only(&self.db_path)?)
     }
 
     /// Resolve a user identifier (planned clone path, `source:full_path`, full path, or unique

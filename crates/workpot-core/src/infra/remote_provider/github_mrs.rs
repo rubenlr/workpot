@@ -48,6 +48,7 @@ impl Dialect for GitHub {
             state: state(&text(node, "state")?),
             draft: node["isDraft"].as_bool(),
             source_branch: text(node, "headRefName")?,
+            target_branch: text(node, "baseRefName"),
             source_project: repo(&node["headRepository"]),
             head_commit: text(node, "headRefOid"),
             author: text(&node["author"], "login").map(|username| Author {
@@ -61,6 +62,7 @@ impl Dialect for GitHub {
             pipeline: pipeline(node, context.is_partial),
             merge_status: merge_status(node),
             conflicts: conflicts(node),
+            open_discussions: open_discussions(node),
             updated_at: time(node, "updatedAt"),
             merged_at: time(node, "mergedAt"),
         })
@@ -130,7 +132,7 @@ fn repo(node: &Value) -> Option<ProjectRef> {
     })
 }
 
-/// A list of reviews or of review requests.
+/// A list of reviews, of review requests or of discussions.
 struct Listed<'a> {
     nodes: &'a [Value],
     is_complete: bool,
@@ -319,7 +321,7 @@ fn pipeline(node: &Value, is_partial: bool) -> Option<PipelineState> {
 }
 
 /// GitHub only says that a merge is blocked. The review is a reason that it confirms elsewhere;
-/// other reasons, such as checks or open discussions, would be guesses.
+/// other reasons, such as checks or [`open_discussions`], would be guesses.
 fn merge_status(node: &Value) -> Option<MergeStatus> {
     if node["isDraft"].as_bool() == Some(true) {
         return Some(MergeStatus::Draft);
@@ -346,6 +348,20 @@ fn conflicts(node: &Value) -> Option<bool> {
     }
 }
 
+/// "No" only when every discussion was read.
+fn open_discussions(node: &Value) -> Option<bool> {
+    let threads = listed(node, "reviewThreads")?;
+    let mut are_all_resolved = threads.is_complete;
+    for thread in threads.nodes {
+        match thread["isResolved"].as_bool() {
+            Some(false) => return Some(true),
+            Some(true) => {}
+            None => are_all_resolved = false,
+        }
+    }
+    are_all_resolved.then_some(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,7 +370,11 @@ mod tests {
     fn each_optional_field_can_be_left_out_alone() {
         mr_lists::tests::check_optional_fields(
             &mr_queries::GITHUB,
-            &[("statusCheckRollup", 2), ("viewerLatestReview", 2)],
+            &[
+                ("statusCheckRollup", 2),
+                ("viewerLatestReview", 2),
+                ("reviewThreads", 6),
+            ],
         );
     }
 }
