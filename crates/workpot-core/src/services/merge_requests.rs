@@ -195,11 +195,13 @@ pub struct News {
 
 impl News {
     /// For a login without a complete answer so far: what could not be read `before` can have been
-    /// so all the time.
-    fn leave_out_unread(&mut self, before: &StoredMergeRequest) {
+    /// so all the time. When the gaps close with this answer (`had_gaps`), that holds for the role
+    /// of a reviewer as well.
+    fn leave_out_unread(&mut self, before: &StoredMergeRequest, had_gaps: bool) {
         self.approved &= before.last_known.is_approved.is_some();
         self.pipeline_failed &= before.last_known.has_failed.is_some();
-        self.review_requested &= !before.info.roles.reviewer || before.info.own_review.is_some();
+        let was_no_reviewer = !had_gaps && !before.info.roles.reviewer;
+        self.review_requested &= was_no_reviewer || before.info.own_review.is_some();
     }
 }
 
@@ -373,7 +375,7 @@ fn apply_answer(
             match before.as_ref().filter(|before| !before.is_dropped) {
                 None if had_gaps => change.news = News::default(),
                 Some(before) if is_same_user && !was_complete => {
-                    change.news.leave_out_unread(before)
+                    change.news.leave_out_unread(before, had_gaps)
                 }
                 _ => {}
             }

@@ -1068,6 +1068,23 @@ fn what_the_first_answer_could_not_read_is_no_news() {
     assert!(next.news.pipeline_failed);
 }
 
+#[test]
+fn review_request_that_the_first_complete_answer_shows_is_no_news() {
+    let scene = Scene::empty();
+    let assigned = MergeRequestInfo {
+        roles: Roles::ASSIGNEE,
+        ..unread(1)
+    };
+    scene.poll(incomplete([assigned.clone()]));
+    let mut requested = assigned;
+    requested.roles.reviewer = true;
+    requested.own_review = Some(ReviewState::Unreviewed);
+
+    let change = only_change(scene.poll(open([requested])));
+
+    assert_eq!(change.news, News::default());
+}
+
 /// Some hosts never give a complete answer.
 #[test]
 fn what_was_known_is_news_when_it_changes_also_without_a_complete_answer() {
