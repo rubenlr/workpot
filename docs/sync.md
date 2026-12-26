@@ -260,13 +260,15 @@ A new login is found within 5 minutes, or at once with `workpot mrs --refresh`. 
 
 A token in a variable such as `GITLAB_TOKEN` or `GH_ENTERPRISE_TOKEN` counts when the service has that variable. `GITLAB_HOST` or `GH_HOST` says which server it is for, and Workpot then polls no other one with it. Without that, it counts for gitlab.com, and for a server that is in the configuration of `glab` or `gh` or is a `[[remotes]]` source. `GH_TOKEN` always counts for github.com.
 
+So with `GITLAB_TOKEN` and `GITLAB_HOST` set, `workpot mrs` says that other GitLab servers have no valid login, also after you have logged in there. `glab` would send them the token from the variable. Log in with `glab auth login` for all servers instead, and start the service without these variables.
+
 ### When a host does not answer
 
 - The MRs stay as they were told last. `workpot mrs` shows them, says from when they are, and ends with exit code 0.
-- After each failure, the service waits twice as long for this host, from 3 up to 15 minutes. After a success it is back at 90 seconds. The wait also holds over a restart. Other hosts are not affected.
+- After each failure, the service waits twice as long for this host, from 3 up to 15 minutes. After a success it is back at 90 seconds. The wait also holds over a restart, except when a host answers and limits the requests only after that. Other hosts are not affected.
 - `workpot mrs --refresh` does not wait, for example when the VPN is up again. Only when the host limits the number of requests does it leave the host alone until the wait is over, and says so.
 - The first failure is a warning in the log, and those after it are there with `RUST_LOG=workpot_service=debug`.
-- After the machine wakes up, the service waits a minute for the network and then polls each host once.
+- After the machine starts or wakes up, the service waits a minute for the network and then polls each host once.
 
 ### What is stored
 

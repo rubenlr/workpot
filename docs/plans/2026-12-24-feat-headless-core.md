@@ -893,7 +893,7 @@ As built:
 - Hosts without a login are looked at every 5 minutes. A login that the host rejects is tried again after at most 5 minutes, all other failures after at most 15. The first wait is twice the time between polls.
 - `mr_hosts.last_error_kind` (migration 005) lets a service that starts know that a host limits the requests. A limit that comes while missing MRs are looked up counts as well, but does not survive a restart.
 - `--refresh` skips every wait but that of a rate limit. It also polls when `poll_seconds` is 0.
-- After the machine was asleep, polls wait a minute for the network, as the sync does.
+- After the machine has started or was asleep, polls wait a minute for the network, as the sync does.
 - `gh` and `glab` are also looked for in the shims of `mise` and in Linuxbrew. Their telemetry is off for all calls of Workpot.
 - The order is: bots last, then needs you, failing, ready, waiting, draft, then the latest change.
 - `printable` also removes the characters that change the direction of text.

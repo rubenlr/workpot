@@ -221,7 +221,15 @@ pub(crate) fn refresh(
             Ok(change) => refresh.changes.extend(change),
             // What is stored by now has to be told, and the next refresh goes on from here.
             Err(e) => {
-                log::debug!("the final state of merge requests is not known yet: {e}");
+                let level = match e {
+                    // The host is away or limits requests, which can last for hours.
+                    WorkpotError::Remote(_) | WorkpotError::Cancelled => log::Level::Debug,
+                    _ => log::Level::Warn,
+                };
+                log::log!(
+                    level,
+                    "the final state of merge requests is not known yet: {e}"
+                );
                 if let WorkpotError::Remote(e) = e {
                     refresh.interruption = Some(e);
                 }

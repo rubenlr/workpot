@@ -401,7 +401,8 @@ pub(crate) fn run(shared: &Weak<Shared>, background: &Background) {
     // Ends only after all of its threads: whoever waits for this one waits for them, too.
     thread::scope(|scope| {
         let mut looked_at = background.clock.now();
-        let mut rested = Duration::ZERO;
+        // The clock counts from the start of the machine, which may have no network yet.
+        let mut rested = SETTLE;
         while !background.is_stopping() {
             let Some(shared) = shared.upgrade() else {
                 return;
