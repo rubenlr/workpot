@@ -140,10 +140,21 @@ fn sql_number(number: u64) -> Result<i64> {
 }
 
 /// `None` for a row of a provider that this version does not know.
-fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> {
+fn remote_host(row: &Row<'_>) -> rusqlite::Result<Option<RemoteHost>> {
     let provider: String = row.get("provider")?;
     let Some(provider) = RemoteProvider::parse(&provider) else {
-        log::warn!("skipping a stored merge request of an unknown provider");
+        log::warn!("skipping what is stored for a host of an unknown provider");
+        return Ok(None);
+    };
+    Ok(Some(RemoteHost {
+        provider,
+        host: row.get("host")?,
+    }))
+}
+
+/// `None` for a row that this version cannot read.
+fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> {
+    let Some(host) = remote_host(row)? else {
         return Ok(None);
     };
     let source_path: Option<String> = row.get("source_project_path")?;
@@ -157,10 +168,7 @@ fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> 
         return Ok(None);
     };
     let info = MergeRequestInfo {
-        host: RemoteHost {
-            provider,
-            host: row.get("host")?,
-        },
+        host,
         target_project: ProjectRef {
             path: row.get("project_path")?,
             web_url: row.get("project_url")?,
@@ -283,16 +291,11 @@ pub(super) fn list_hosts(conn: &Connection) -> Result<Vec<HostRecord>> {
 }
 
 fn host_record(row: &Row<'_>) -> rusqlite::Result<Option<HostRecord>> {
-    let provider: String = row.get("provider")?;
-    let Some(provider) = RemoteProvider::parse(&provider) else {
-        log::warn!("skipping a stored host of an unknown provider");
+    let Some(host) = remote_host(row)? else {
         return Ok(None);
     };
     Ok(Some(HostRecord {
-        host: RemoteHost {
-            provider,
-            host: row.get("host")?,
-        },
+        host,
         user: row.get("user_name")?,
         last_success_at: row.get("last_success_at")?,
         incomplete: row.get("incomplete")?,

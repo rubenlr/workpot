@@ -109,6 +109,16 @@ impl HostRecord {
             next_attempt_at: None,
         }
     }
+
+    /// Nothing about earlier attempts is left.
+    fn of_answer(host: &RemoteHost, answer: &OpenMergeRequests, asked_at: i64) -> Self {
+        Self {
+            user: Some(answer.user.clone()),
+            last_success_at: Some(asked_at),
+            incomplete: answer.incomplete.clone(),
+            ..Self::new(host)
+        }
+    }
 }
 
 /// What a user may want to be told. Each holds only in the refresh in which it becomes true.
@@ -230,8 +240,7 @@ fn apply_answer(
     asked_at: i64,
 ) -> Result<Applied> {
     let tx = conn.unchecked_transaction()?;
-    let mut record = mr_store::find_host(&tx, host)?;
-    let is_same_user = record
+    let is_same_user = mr_store::find_host(&tx, host)?
         .user
         .as_ref()
         .is_some_and(|user| user.eq_ignore_ascii_case(&answer.user));
@@ -259,13 +268,7 @@ fn apply_answer(
     left.retain(StoredMergeRequest::is_open);
 
     mr_store::purge_ended(&tx, asked_at - KEEP_FINISHED, asked_at - KEEP_DROPPED)?;
-    record.user = Some(answer.user.clone());
-    record.last_success_at = Some(asked_at);
-    record.incomplete.clone_from(&answer.incomplete);
-    record.last_error = None;
-    record.last_error_at = None;
-    record.next_attempt_at = None;
-    mr_store::save_host(&tx, &record)?;
+    mr_store::save_host(&tx, &HostRecord::of_answer(host, answer, asked_at))?;
     tx.commit()?;
     Ok(Applied {
         refresh: HostRefresh {
