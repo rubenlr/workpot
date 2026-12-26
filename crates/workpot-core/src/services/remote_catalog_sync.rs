@@ -9,7 +9,7 @@ use crate::domain::config::RemoteSource;
 use crate::domain::normalize_remote_url;
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
-use crate::infra::remote_provider::{RemoteApi, RemoteRepoInfo};
+use crate::infra::remote_provider::{RemoteApi, RemoteRepoInfo, safe_text};
 use crate::services::git_state::unix_now_secs;
 use crate::services::remote_catalog_store::{
     IndexedRepo, SourceOutcome, apply_listing, purge_gone_uncloned, purge_unconfigured_sources,
@@ -175,8 +175,9 @@ fn sync_one_source(
             log::debug!("remote sync {}: stopped", source.name);
         }
         Err(e) => {
-            log::warn!("remote sync {}: {e}", source.name);
-            let message = e.to_string();
+            // Logged, stored and sent to clients. It can have the text of a host in it.
+            let message = safe_text(&e.to_string());
+            log::warn!("remote sync {}: {message}", source.name);
             if let Err(audit) =
                 pool.with_write(|conn| record_error_run(conn, &source.name, started_at, &message))
             {

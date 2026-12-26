@@ -1,0 +1,235 @@
+//! What a host says about a merge request (GitLab) or pull request (GitHub), called MR here.
+//!
+//! These are facts, not a judgement: the status that the user sees is derived elsewhere. `None`
+//! means that the host did not say, which is never the same as "no". The `Other` variants keep a
+//! value that this version does not know.
+//!
+//! Titles, branch names and user names are written by other people. Never put them into a shell
+//! string.
+
+use crate::domain::config::RemoteHost;
+
+/// An open MR that concerns the logged-in user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRequestInfo {
+    pub host: RemoteHost,
+    /// Project that the MR merges into. It identifies the MR together with `host` and `number`.
+    pub target_project: ProjectRef,
+    /// The number that people use, `iid` on GitLab.
+    pub number: u64,
+    pub title: String,
+    pub web_url: String,
+    pub state: MergeRequestState,
+    pub draft: Option<bool>,
+    pub source_branch: String,
+    /// Project of the source branch: another one than the target for a fork. `None` when it was
+    /// deleted or is hidden from the user.
+    pub source_project: Option<ProjectRef>,
+    pub head_commit: Option<String>,
+    /// `None` when the account was deleted.
+    pub author: Option<Author>,
+    pub roles: Roles,
+    pub approval: Approval,
+    /// Whether a reviewer has asked for changes.
+    pub changes_requested: Option<bool>,
+    /// The user's own review. `None` when the user is no reviewer, or when the host did not say.
+    pub own_review: Option<ReviewState>,
+    pub pipeline: Option<PipelineState>,
+    pub merge_status: Option<MergeStatus>,
+    /// `None` also while the host has not checked the branch yet.
+    pub conflicts: Option<bool>,
+    /// Unix seconds, as all times here.
+    pub updated_at: Option<i64>,
+    pub merged_at: Option<i64>,
+}
+
+impl MergeRequestInfo {
+    /// Whether a bot that updates dependencies wrote it. Such MRs are listed apart, and never
+    /// cause a notification.
+    pub fn is_from_dependency_bot(&self) -> bool {
+        self.author
+            .as_ref()
+            .is_some_and(|author| is_dependency_bot(&author.username))
+    }
+}
+
+/// Goes by the name alone. A self-hosted Renovate is often a normal user for the host, and other
+/// bots are treated like people.
+pub fn is_dependency_bot(username: &str) -> bool {
+    const NAMES: [&str; 2] = ["renovate", "dependabot"];
+    let username = username.to_ascii_lowercase();
+    NAMES.iter().any(|name| username.contains(name))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRef {
+    /// Full path on the host, e.g. `acme/platform/api`.
+    pub path: String,
+    pub web_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    pub username: String,
+    /// What the host says. See [`is_dependency_bot`] for the question that matters.
+    pub bot: Option<bool>,
+}
+
+/// What the logged-in user has to do with an MR; several can hold at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Roles {
+    pub author: bool,
+    pub assignee: bool,
+    pub reviewer: bool,
+}
+
+impl Roles {
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            author: self.author || other.author,
+            assignee: self.assignee || other.assignee,
+            reviewer: self.reviewer || other.reviewer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Approval {
+    /// The host's own verdict. True as well when no approval is needed, and it can be true while
+    /// some are still `left`. Ask [`Approval::is_given`] whether somebody has approved.
+    pub approved: Option<bool>,
+    pub required: Option<u32>,
+    pub left: Option<u32>,
+    /// User names, not necessarily all of them.
+    pub approved_by: Option<Vec<String>>,
+}
+
+impl Approval {
+    /// Whether at least one person has approved.
+    pub fn is_given(&self) -> Option<bool> {
+        self.approved_by.as_ref().map(|people| !people.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeRequestState {
+    /// Also while the host is merging it.
+    Open,
+    Merged,
+    Closed,
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewState {
+    Unreviewed,
+    Started,
+    /// Has commented without a verdict.
+    Reviewed,
+    RequestedChanges,
+    Approved,
+    /// Has taken the approval back.
+    Unapproved,
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineState {
+    /// There is none.
+    Absent,
+    /// Waits or runs.
+    InProgress,
+    Success,
+    Failed,
+    Canceled,
+    Skipped,
+    /// Waits for somebody to start a job. Neither a success nor a failure.
+    Manual,
+    Other(String),
+}
+
+/// Whether the host would merge it now, or the reason it gives first for not doing so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeStatus {
+    Mergeable,
+    /// The host does not know yet.
+    Checking,
+    Draft,
+    NotApproved,
+    ChangesRequested,
+    OpenDiscussions,
+    /// The pipeline has to succeed and has not: it failed, or it waits for somebody.
+    PipelineMustSucceed,
+    PipelineRunning,
+    Conflicts,
+    NeedsRebase,
+    NotOpen,
+    /// Any other reason, or a value that is not known here. Never "mergeable".
+    Other(String),
+}
+
+/// The open MRs that the logged-in user wrote, is assigned to or is asked to review. One MR is one
+/// entry, whatever the number of roles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenMergeRequests {
+    /// User name of the login.
+    pub user: String,
+    pub merge_requests: Vec<MergeRequestInfo>,
+    /// Why MRs or facts can be missing. Only from a complete answer follows that an MR that is
+    /// not in it is no longer open or no longer concerns the user.
+    pub incomplete: Option<String>,
+}
+
+impl OpenMergeRequests {
+    pub fn is_complete(&self) -> bool {
+        self.incomplete.is_none()
+    }
+}
+
+/// What became of one MR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRequestOutcome {
+    pub state: MergeRequestState,
+    pub merged_at: Option<i64>,
+    pub closed_at: Option<i64>,
+    pub updated_at: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependency_bots_are_known_by_name() {
+        for name in [
+            "renovate",
+            "srv.renovate",
+            "Renovate-Bot",
+            "dependabot",
+            "dependabot[bot]",
+        ] {
+            assert!(is_dependency_bot(name), "{name}");
+        }
+        for name in ["jane", "release-bot", "project_1_bot", "renova", ""] {
+            assert!(!is_dependency_bot(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn approval_that_nobody_gave_is_not_given() {
+        let nobody = Approval {
+            approved: Some(true),
+            required: Some(0),
+            left: Some(0),
+            approved_by: Some(Vec::new()),
+        };
+        assert_eq!(nobody.is_given(), Some(false));
+        let somebody = Approval {
+            approved_by: Some(vec!["jane".into()]),
+            ..nobody
+        };
+        assert_eq!(somebody.is_given(), Some(true));
+        assert_eq!(Approval::default().is_given(), None);
+    }
+}

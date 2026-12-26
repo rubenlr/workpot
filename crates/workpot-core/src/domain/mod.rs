@@ -1,6 +1,7 @@
 pub mod change;
 pub mod config;
 pub mod git_state;
+pub mod merge_request;
 pub mod project_identity;
 pub mod repo;
 
