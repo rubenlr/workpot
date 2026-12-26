@@ -14,4 +14,5 @@ UPDATE merge_requests SET
   END,
   last_pipeline_failed = pipeline = 'failed',
   last_failed_commit = CASE WHEN pipeline = 'failed' THEN head_commit END,
-  last_review_missing = coalesce(own_review IN ('unreviewed', 'started', 'unapproved'), 0);
+  last_review_missing = coalesce(own_review IN ('unreviewed', 'started', 'unapproved'), 0)
+WHERE approved IS NOT NULL OR pipeline IS NOT NULL OR own_review IS NOT NULL;
