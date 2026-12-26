@@ -371,6 +371,49 @@ fn renamed_project_matches_by_branch_and_commit() {
     assert_eq!(scene.folders_of(&with_commit(None)), Vec::<String>::new());
 }
 
+/// Every repo has a default branch, so it proves nothing even with the same commit.
+#[test]
+fn default_branch_of_a_renamed_project_does_not_match() {
+    let old = "git@git.example.com:acme/old-name.git";
+    let scene = Scene::new();
+    let app = scene.repo("app", &[("origin", old)]);
+    let merge_request = MergeRequestInfo {
+        head_commit: head(&app),
+        ..on_branch("main")
+    };
+    assert_eq!(scene.folders_of(&merge_request), Vec::<String>::new());
+}
+
+#[test]
+fn commit_proves_nothing_about_another_repo() {
+    let old = "git@git.example.com:acme/old-name.git";
+    let name = format!("refs/remotes/origin/{BRANCH}");
+    let scene = Scene::new();
+    // It has the commit, but another branch checked out.
+    let fetched = scene.repo("fetched", &[("origin", old)]);
+    git_in(&fetched, &["update-ref", &name, "HEAD"]);
+    scene.repo_on_branch("other", &[("origin", old)]);
+    let merge_request = MergeRequestInfo {
+        head_commit: head(&fetched),
+        ..merge_request(1)
+    };
+    assert_eq!(scene.folders_of(&merge_request), Vec::<String>::new());
+}
+
+/// The commit only stands in for a remote as long as no repo has the right one.
+#[test]
+fn copy_in_another_project_does_not_match_when_the_project_is_known() {
+    let scene = Scene::new();
+    let other = "git@git.example.com:jane/copy.git";
+    let copy = scene.repo_on_branch("copy", &[("origin", other)]);
+    scene.repo("app", &[("origin", SSH)]);
+    let merge_request = MergeRequestInfo {
+        head_commit: head(&copy),
+        ..merge_request(1)
+    };
+    assert_eq!(scene.folders_of(&merge_request), Vec::<String>::new());
+}
+
 #[test]
 fn host_can_have_its_projects_in_a_folder_of_its_website() {
     let scene = Scene::new();

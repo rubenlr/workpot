@@ -244,6 +244,13 @@ fn approval_is_news_once_enough_people_have_given_one() {
 }
 
 #[test]
+fn approval_that_nobody_had_to_give_is_no_news() {
+    let scene = Scene::with([changed(1, |mr| mr.approval.approved = Some(false))]);
+    let none_needed = changed(1, |mr| mr.approval.approved_by = Some(Vec::new()));
+    assert!(!only_change(scene.poll(open([none_needed]))).news.approved);
+}
+
+#[test]
 fn pipeline_failure_is_news_once_for_each_commit() {
     let with = |pipeline: PipelineState, commit: &str| {
         changed(1, |mr| {
@@ -761,6 +768,46 @@ fn newer_facts_win_over_the_merge_status_from_before() {
 fn verdict_without_a_word_about_conflicts_ends_them() {
     let scene = Scene::with([changed(1, CONFLICTING)]);
     scene.poll(open([changed(1, |mr| mr.conflicts = None)]));
+    assert_eq!(scene.statuses(), [(1, Some(Ready))]);
+}
+
+/// Without a commit nobody can tell whether the facts are about the same one.
+#[test]
+fn nothing_is_kept_when_neither_answer_has_a_head_commit() {
+    let without_commit = changed(1, |mr| mr.head_commit = None);
+    let mut next = without_commit.clone();
+    CHECKING(&mut next);
+    let scene = Scene::with([without_commit]);
+    scene.poll(open([next]));
+    assert_eq!(scene.statuses(), [(1, Some(Waiting))]);
+}
+
+#[test]
+fn reason_that_is_known_to_be_gone_is_not_kept() {
+    let drafted: Edit = |mr| (mr.draft, mr.merge_status) = (Some(true), Some(MergeStatus::Draft));
+    let solved: Edit = |mr| mr.conflicts = Some(false);
+    for (known, news) in [(drafted, NOTHING), (CONFLICTING, solved)] {
+        let scene = Scene::with([changed(1, known)]);
+        let next = changed(1, |mr| {
+            CHECKING(mr);
+            news(mr);
+        });
+        scene.poll(open([next]));
+        assert_eq!(scene.stored().merge_status, Some(MergeStatus::Checking));
+    }
+}
+
+#[test]
+fn review_ends_with_the_role() {
+    let scene = Scene::with([to_review(1)]);
+    scene.poll(open([merge_request(1)]));
+    assert_eq!(scene.stored(), merge_request(1));
+}
+
+#[test]
+fn impossible_number_does_not_spoil_the_answer() {
+    let scene = Scene::with([]);
+    scene.poll(open([merge_request(u64::MAX), merge_request(1)]));
     assert_eq!(scene.statuses(), [(1, Some(Ready))]);
 }
 
