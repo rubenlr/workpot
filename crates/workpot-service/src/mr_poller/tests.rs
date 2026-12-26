@@ -154,8 +154,14 @@ struct Scene {
 
 impl Scene {
     fn start(poll_seconds: u32, hosts: Arc<Hosts>) -> Self {
+        Self::start_at(Duration::from_secs(60_000), poll_seconds, hosts)
+    }
+
+    /// `up` is for how long the machine has been running.
+    fn start_at(up: Duration, poll_seconds: u32, hosts: Arc<Hosts>) -> Self {
         let names = [ONE, OTHER];
         let mut env = Env::with_api(&config(poll_seconds, &names), hosts.clone());
+        env.set_clock(up);
         env.start();
         let scene = Self { env, hosts };
         scene.settle();
@@ -245,6 +251,15 @@ fn each_host_is_polled_at_the_start_and_then_regularly() {
     scene.sleep(100_000);
     scene.refresh();
     assert_eq!(scene.hosts.polls_of(ONE), 6);
+}
+
+/// There may be no network yet.
+#[test]
+fn first_poll_waits_until_the_machine_runs_for_a_minute() {
+    let up = Duration::from_secs(10);
+    let scene = Scene::start_at(up, 90, Hosts::with_logins(&[ONE, OTHER]));
+    assert_eq!(scene.hosts.polls_of(ONE), 0);
+    assert_eq!(scene.polls_within(ONE, 60), [60]);
 }
 
 #[test]

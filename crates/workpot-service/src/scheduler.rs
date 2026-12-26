@@ -1,10 +1,12 @@
 //! Starts what the service does without being asked, and stops it: looking at the active projects,
-//! see [`watch`], a full sync now and then, polling merge requests, see [`mr_poller`], and taking up
-//! edits of the configuration, see [`config_watch`].
+//! see [`watch`], a full sync now and then, polling merge requests, see [`mr_poller`], telling the
+//! user about them, see [`notify_user`], and taking up edits of the configuration, see
+//! [`config_watch`].
 
 use crate::config_watch::{self, ConfigLook, ConfigMail};
 use crate::methods;
 use crate::mr_poller::{self, MrPoller};
+use crate::notify_user::{self, Notifications};
 use crate::protocol::{Problem, error_code, problem_code};
 use crate::server::{Shared, unix_now};
 use crate::watch::{self, Mail, StartWatcher, Unwatched};
@@ -100,6 +102,7 @@ pub(crate) struct Background {
     pub(crate) is_reading: AtomicBool,
     pub(crate) unwatched: Mutex<Option<Unwatched>>,
     pub(crate) mrs: MrPoller,
+    pub(crate) notifications: Notifications,
     /// Wakes the thread that syncs.
     alarm: Mailbox<()>,
     is_stopping: AtomicBool,
@@ -113,6 +116,7 @@ pub(crate) struct Threads {
     syncing: Option<JoinHandle<()>>,
     configuring: Option<JoinHandle<()>>,
     polling: Option<JoinHandle<()>>,
+    notifying: Option<JoinHandle<()>>,
 }
 
 impl Background {
@@ -141,6 +145,7 @@ impl Background {
             is_reading: AtomicBool::new(false),
             unwatched: Mutex::default(),
             mrs: MrPoller::default(),
+            notifications: Notifications::default(),
             alarm: Mailbox::default(),
             is_stopping: AtomicBool::new(false),
             this: this.clone(),
@@ -158,6 +163,7 @@ impl Background {
             syncing: spawn("workpot-sync", shared, sync_now_and_then),
             configuring: spawn("workpot-config", shared, config_watch::run),
             polling: spawn("workpot-mrs", shared, mr_poller::run),
+            notifying: spawn("workpot-notify", shared, notify_user::run),
         }
     }
 
@@ -198,10 +204,13 @@ impl Background {
             thread.join().is_ok()
         };
         let is_reading = || self.is_reading.load(Ordering::SeqCst);
-        ends(threads.watching, &is_reading)
+        let is_done = ends(threads.watching, &is_reading)
             && ends(threads.syncing, &|| false)
             && ends(threads.configuring, &|| false)
-            && ends(threads.polling, &|| false)
+            && ends(threads.polling, &|| false);
+        // The last poll can have brought news.
+        self.notifications.close();
+        is_done && ends(threads.notifying, &|| false)
     }
 
     /// Called for every change of the catalog and the configuration, on the thread that made it.

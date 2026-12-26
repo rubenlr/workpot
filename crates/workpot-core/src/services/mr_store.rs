@@ -9,7 +9,7 @@ use crate::domain::merge_request::{
 };
 use crate::error::Result;
 use crate::infra::remote_provider::RemoteErrorKind;
-use crate::services::merge_requests::{HostRecord, StoredMergeRequest};
+use crate::services::merge_requests::{HostRecord, LastKnown, StoredMergeRequest};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -86,14 +86,16 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
            author, author_is_bot, is_author, is_assignee, is_reviewer, own_review,
            approved, approvals_required, approvals_left, approved_by, changes_requested,
            pipeline, merge_status, conflicts, open_discussions,
-           updated_at, merged_at, closed_at, fetched_at, dropped, ended_at, asked_at
+           updated_at, merged_at, closed_at, fetched_at, dropped, ended_at, asked_at,
+           last_approved, last_pipeline_failed, last_failed_commit, last_review_missing
          ) VALUES (
            :host, :project_path, :number, :provider, :project_url, :title, :web_url, :state, :draft,
            :source_branch, :target_branch, :source_project_path, :source_project_url, :head_commit,
            :author, :author_is_bot, :is_author, :is_assignee, :is_reviewer, :own_review,
            :approved, :approvals_required, :approvals_left, :approved_by, :changes_requested,
            :pipeline, :merge_status, :conflicts, :open_discussions,
-           :updated_at, :merged_at, :closed_at, :fetched_at, :dropped, :ended_at, :asked_at
+           :updated_at, :merged_at, :closed_at, :fetched_at, :dropped, :ended_at, :asked_at,
+           :last_approved, :last_pipeline_failed, :last_failed_commit, :last_review_missing
          )",
     )?
     .execute(named_params! {
@@ -133,6 +135,10 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
         ":dropped": merge_request.is_dropped,
         ":ended_at": merge_request.ended_at,
         ":asked_at": merge_request.asked_at,
+        ":last_approved": merge_request.last_known.is_approved,
+        ":last_pipeline_failed": merge_request.last_known.has_failed,
+        ":last_failed_commit": merge_request.last_known.failed_commit,
+        ":last_review_missing": merge_request.last_known.is_review_missing,
     })?;
     Ok(())
 }
@@ -218,6 +224,12 @@ fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> 
         is_dropped: row.get("dropped")?,
         ended_at: row.get("ended_at")?,
         asked_at: row.get("asked_at")?,
+        last_known: LastKnown {
+            is_approved: row.get("last_approved")?,
+            has_failed: row.get("last_pipeline_failed")?,
+            failed_commit: row.get("last_failed_commit")?,
+            is_review_missing: row.get("last_review_missing")?,
+        },
     }))
 }
 

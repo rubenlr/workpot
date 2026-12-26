@@ -2,9 +2,9 @@
 
 use crate::format_ago;
 use crate::mr_display::format_last_poll;
-use workpot_core::printable;
 use workpot_core::services::catalog_status::{RepoCounts, SyncResult};
-use workpot_service::protocol::SyncStatus;
+use workpot_core::{printable, printable_line};
+use workpot_service::protocol::{NotificationStatus, SyncStatus, notification_state};
 use workpot_service::report::{ServiceReport, ServiceState, StatusReport};
 
 pub fn format_status(report: &StatusReport, now: i64) -> String {
@@ -14,6 +14,7 @@ pub fn format_status(report: &StatusReport, now: i64) -> String {
     }
     let hosts = report.merge_request_hosts.iter().flatten();
     lines.extend(hosts.filter_map(|host| format_last_poll(host, now)));
+    lines.extend(report.notifications.as_ref().and_then(format_notifications));
     if let Some(catalog) = &report.catalog {
         lines.extend(format_catalog(catalog));
     }
@@ -81,6 +82,18 @@ fn format_sync(sync: &SyncStatus, now: i64) -> Vec<String> {
     lines
 }
 
+/// Not a problem: a server has no desktop, and nothing is wrong there.
+fn format_notifications(status: &NotificationStatus) -> Option<String> {
+    if status.state != notification_state::FAILED {
+        return None;
+    }
+    let reason = printable_line(status.error.as_deref().unwrap_or("no reason given"));
+    Some(format!(
+        "desktop notifications: the last one was not shown, {reason} (if you do not need them, \
+         set notifications.enabled = false)"
+    ))
+}
+
 fn format_result(result: SyncResult) -> &'static str {
     match result {
         SyncResult::Ok => "ok",
@@ -115,6 +128,13 @@ mod tests {
     use workpot_core::services::catalog_status::{LocalSyncRun, RemoteSyncRun, RepoGitError};
     use workpot_service::protocol::{Problem, RunningSync, problem_code};
 
+    fn notifications(state: &str, error: Option<&str>) -> NotificationStatus {
+        NotificationStatus {
+            state: state.to_string(),
+            error: error.map(String::from),
+        }
+    }
+
     fn healthy() -> StatusReport {
         StatusReport {
             service: ServiceReport {
@@ -139,6 +159,7 @@ mod tests {
                 git_errors: Vec::new(),
             }),
             merge_request_hosts: Some(Vec::new()),
+            notifications: Some(notifications(notification_state::PENDING, None)),
             problems: Vec::new(),
         }
     }
@@ -152,6 +173,26 @@ mod tests {
              last local sync: never\n\
              repos: 0 (0 dirty, 0 ahead, 0 behind, 0 with git errors)\n"
         );
+    }
+
+    #[test]
+    fn only_notifications_that_fail_are_mentioned() {
+        let with = |state, error| {
+            let mut report = healthy();
+            report.notifications = Some(notifications(state, error));
+            format_status(&report, 1000)
+        };
+        let healthy = format_status(&healthy(), 1000);
+        for state in [notification_state::OK, notification_state::OFF] {
+            assert_eq!(with(state, None), healthy);
+        }
+
+        let failed = with(notification_state::FAILED, Some("no \u{1b}[31mbus\nhere"));
+
+        assert!(!failed.contains("problems:"), "{failed}");
+        let line = "\ndesktop notifications: the last one was not shown, no bus here (if you do \
+                    not need them, set notifications.enabled = false)\n";
+        assert!(failed.contains(line), "{failed}");
     }
 
     #[test]

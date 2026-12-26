@@ -240,6 +240,25 @@ impl MergeRequestsConfig {
     }
 }
 
+fn default_notifications_enabled() -> bool {
+    true
+}
+
+/// Notifications on the desktop about the merge requests of the user.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NotificationsConfig {
+    #[serde(default = "default_notifications_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_notifications_enabled(),
+        }
+    }
+}
+
 fn default_clone_policy() -> ClonePolicy {
     ClonePolicy::Manual
 }
@@ -542,6 +561,8 @@ pub struct Config {
     #[serde(default)]
     pub merge_requests: MergeRequestsConfig,
     #[serde(default)]
+    pub notifications: NotificationsConfig,
+    #[serde(default)]
     pub migration: MigrationConfig,
     /// Remote catalog sources (`[[remotes]]`).
     #[serde(default)]
@@ -566,6 +587,7 @@ impl Default for Config {
             remote_sync_ttl_minutes: default_remote_sync_ttl_minutes(),
             service: ServiceConfig::default(),
             merge_requests: MergeRequestsConfig::default(),
+            notifications: NotificationsConfig::default(),
             migration: MigrationConfig::default(),
             remotes: Vec::new(),
         }

@@ -175,6 +175,9 @@ workpot status --json | jq -r '.problems[].message'
 | `merge_request_hosts[].next_attempt_at` | integer or null          | When it is polled next. `null` when polling is off                                                                                      |
 | `merge_request_hosts[].error`           | string or null           | Why the last poll failed                                                                                                                |
 | `merge_request_hosts[].incomplete`      | string or null           | Why MRs can be missing although the last poll went well                                                                                 |
+| `notifications`                         | object or null           | Notifications on your desktop. `null` when no service has told its status, or it is too old to know them                                |
+| `notifications.state`                   | string                   | See [notification states](#notification-states)                                                                                         |
+| `notifications.error`                   | string or null           | Why the last one was not shown                                                                                                          |
 | `problems`                              | array of objects         | What you should know about. Empty when the service knows of nothing                                                                     |
 | `problems[].code`                       | string                   | Stable name of the kind of problem; see [problem codes](#problem-codes)                                                                 |
 | `problems[].message`                    | string                   | The problem and, where there is one, the way out, for people. The wording can change                                                    |
@@ -188,6 +191,17 @@ workpot status --json | jq -r '.problems[].message'
 | `not_listening` | 3         | A service has the catalog but does not listen on the socket: it is starting or stopping, or was started with another `WORKPOT_SOCKET`. One that has been suspended for long can show this too |
 | `unresponsive`  | 3         | It gives no proper answer in time, for example because it is suspended                                                                                                                        |
 | `unreachable`   | 3         | The command cannot connect, for example because the socket belongs to another user                                                                                                            |
+
+### Notification states
+
+| State     | Meaning                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `ok`      | The system has taken the last one. It does not tell whether you saw it: that depends on its settings                      |
+| `pending` | There was none since the service has started                                                                              |
+| `off`     | `notifications.enabled` is `false`                                                                                        |
+| `failed`  | The last one could not be shown; see `error`. On a machine without a desktop, that is normal and nothing else is affected |
+
+A notification that could not be shown is not in `problems` and does not change the exit code.
 
 ### Problem codes
 

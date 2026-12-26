@@ -246,6 +246,21 @@ pub mod host_state {
     }
 }
 
+/// Stable values of [`NotificationStatus::state`](super::NotificationStatus::state). Strings, so that
+/// a client can meet a newer one.
+pub mod notification_state {
+    names! {
+        /// The system has taken the last one.
+        OK = "ok";
+        /// There was none since the service has started.
+        PENDING = "pending";
+        /// Turned off in the configuration.
+        OFF = "off";
+        /// The last one could not be shown. Normal on a machine without a desktop.
+        FAILED = "failed";
+    }
+}
+
 /// Stable values of [`Problem::code`](super::Problem::code). Strings, so that a client can meet a
 /// newer one.
 pub mod problem_code {

@@ -9,7 +9,7 @@ Workpot is a local service and a command line tool for engineers who juggle many
 - **See git state first**: branch, dirty or clean, and ahead and behind for every repo, so you know where your uncommitted work is before you switch.
 - **Stay in sync**: the service follows the repos that you work with, and scans your watch roots every 30 minutes. Bare repos and linked worktrees are included.
 - **Index remotes**: every repo of a GitHub organisation or GitLab group is in the list, and is cloned when you want it.
-- **Follow your merge requests**: open merge requests from GitLab and pull requests from GitHub in one list, those that need you first, each with the worktree that has its branch.
+- **Follow your merge requests**: open merge requests from GitLab and pull requests from GitHub in one list, those that need you first, each with the worktree that has its branch. A desktop notification tells you about approvals, failed pipelines and review requests.
 - **Act from the terminal**: open, pull, push, switch branches, tag, pin, write notes, and convert between a normal checkout and a bare repo with worktrees.
 - **Build on it**: `--json` output for scripts, and a socket with change events for your own programs.
 - **Local only**: SQLite and a TOML config on your disk. No accounts, no cloud.

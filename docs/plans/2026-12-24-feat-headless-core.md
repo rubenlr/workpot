@@ -932,6 +932,8 @@ As built:
 
 ### S19: Send desktop notifications
 
+status: done
+
 #### Deliverable
 
 The service sends a notification when one of the user's own MRs is approved, when its pipeline fails, and when a review is requested from the user. macOS uses `osascript`, Linux uses `notify-send`; no new dependency.
@@ -942,9 +944,24 @@ The service sends a notification when one of the user's own MRs is approved, whe
 - More than three notifications from one poll become one summary.
 - `notifications.enabled` (default true) turns them off. A missing or failing notifier is logged once, shown in `workpot status`, and never stops polling.
 
+As built:
+
+- `infra/desktop.rs` in the core runs `osascript` or `notify-send`, with the text as arguments after `--` and a limit of 10 seconds. `notify-send` also turns backslash escapes of the body into characters, so backslashes are doubled before the markup is escaped.
+- `notify_user.rs` in the service decides what the user is told, and shows it on a thread of its own. So a program that hangs holds up no poll and no `db.reset`. When the service stops, what is left gets half a second.
+- Only `serve` gives the server a notifier. A server in a test has none, and with `WORKPOT_CLI_DIR` the programs are looked for in that folder only, as `gh` and `glab` are.
+- "Approved" and "pipeline failed" are told about MRs that the user wrote or is assigned to, "review requested" to reviewers. The summary counts per answer of one host.
+- An attempt that fails is not repeated. After one that did not end in time, the others that wait are left out. News are lost when the service is killed between storing and showing them.
+- `workpot status` has the line only when the last attempt failed, outside of `problems`, because a server without a desktop is fine. `osascript` also succeeds when the system blocks the notification, so nobody can tell.
+- Migration 006 stores what was known last about approval, pipeline and review. An answer with gaps made the same fact news again with the next one (found in the review; the code was from S17).
+- An MR that cannot be looked up no longer keeps the ones after it from being looked up, and the first such failure is a warning.
+- Not in the core tests: the real `osascript` and `notify-send`. `workpot list` takes about 0.1 s with 1000 repos and 200 MRs, of which `mrs.list` is 0.08 s (release build, M-series Mac).
+
 #### Files
 
 - `crates/workpot-service/src/notify_user.rs`
+- `crates/workpot-core/src/infra/desktop.rs`
+- `crates/workpot-core/src/infra/migrations/006_mr_last_known.sql`
+- `crates/workpot-core/src/services/merge_requests.rs`
 - `crates/workpot-service/src/mr_poller.rs`
 - `crates/workpot-service/tests/notifications_test.rs`
 - `crates/workpot-core/src/domain/config.rs`
@@ -992,7 +1009,7 @@ A ticket is a key found in the branch name, or else in the MR title. There is no
 
 - `tickets.pattern` is a regular expression with the default `[A-Z][A-Z0-9]+-[0-9]+`. Validate it when the config loads. The first match counts, and keys are compared without case. The key is worked out when reading, so a new pattern applies at once.
 - `workpot mrs link <mr> <KEY>` and `workpot mrs unlink <mr>` set a manual key for an MR without one. A manual link wins over the branch and the title. `<mr>` is the web URL or `project/path!12` (`project/path#12` for GitHub); an ambiguous reference is an error that lists the candidates.
-- Migration `005_ticket_links.sql` stores the manual links by host, project path and number.
+- Migration `007_ticket_links.sql` stores the manual links by host, project path and number.
 - A default branch such as `main` never belongs to a ticket.
 
 #### Files
@@ -1001,7 +1018,7 @@ A ticket is a key found in the branch name, or else in the MR title. There is no
 - `crates/workpot-core/src/services/tickets.rs`
 - `crates/workpot-core/src/services/mod.rs`
 - `crates/workpot-core/src/lib.rs`
-- `crates/workpot-core/src/infra/migrations/005_ticket_links.sql`
+- `crates/workpot-core/src/infra/migrations/007_ticket_links.sql`
 - `crates/workpot-core/src/infra/migrations.rs`
 - `crates/workpot-core/src/domain/config.rs`
 - `crates/workpot-core/src/infra/config_doc.rs`

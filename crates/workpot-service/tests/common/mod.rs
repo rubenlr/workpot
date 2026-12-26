@@ -76,11 +76,12 @@ impl Workspace {
     }
 
     pub fn serve(&self, state: AppState, limits: Limits) -> Service {
+        self.serve_with(state, |server| server.with_limits(limits))
+    }
+
+    pub fn serve_with(&self, state: AppState, set_up: impl FnOnce(Server) -> Server) -> Service {
         let shutdown = Arc::new(Shutdown::new().expect("shutdown"));
-        let server = self
-            .bind_state(state, &shutdown)
-            .expect("bind")
-            .with_limits(limits);
+        let server = set_up(self.bind_state(state, &shutdown).expect("bind"));
         Service {
             socket: self.socket(),
             shutdown,

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use workpot_core::AppState;
+use workpot_core::infra::desktop::DesktopNotifier;
 use workpot_core::infra::paths;
 use workpot_core::infra::store::{self, DatabaseReset};
 
@@ -59,7 +60,8 @@ pub fn serve(when_locked: WhenLocked) -> Result<(), ServiceError> {
 
     // Listen last, so that an answer means that the catalog is open.
     let state = AppState::open()?;
-    let server = Server::bind(&socket_path, state, lock, shutdown)?;
+    let server = Server::bind(&socket_path, state, lock, shutdown)?
+        .with_notifier(Arc::new(DesktopNotifier::of_this_system()));
     log::info!(
         "workpot service {} listens on {}",
         crate::version(),

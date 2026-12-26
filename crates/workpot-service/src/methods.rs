@@ -144,6 +144,8 @@ fn status(shared: &Shared) -> Outcome {
             format!("config.toml is not in use as it is now, the values from before are: {reason}");
         problems.insert(0, Problem::new(problem_code::CONFIG_INVALID, message));
     }
+    let is_enabled = state.config().or_fail()?.notifications.enabled;
+    let notifications = shared.background.notifications.describe(is_enabled);
     reply(&Status {
         problems,
         sync: SyncStatus {
@@ -153,6 +155,7 @@ fn status(shared: &Shared) -> Outcome {
         },
         catalog: catalog.repos,
         merge_request_hosts: Some(merge_request_hosts),
+        notifications: Some(notifications),
     })
 }
 

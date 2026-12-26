@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use workpot_core::infra::store::open_connection;
 use workpot_service::ServiceLock;
-use workpot_service::protocol::{host_state, problem_code};
+use workpot_service::protocol::{host_state, notification_state, problem_code};
 
 /// `status` gives up after 3 seconds. The rest is for a busy machine.
 const NOT_LONG: Duration = Duration::from_secs(8);
@@ -419,11 +419,16 @@ fn mrs_prints_exactly_the_documented_keys() {
 }
 
 #[test]
-fn every_host_state_is_documented() {
-    let documented = documented_table("### Host states");
-    let known: BTreeSet<&str> = host_state::ALL.iter().copied().collect();
-    let documented: BTreeSet<&str> = documented.keys().map(String::as_str).collect();
-    assert_eq!(documented, known);
+fn every_state_of_hosts_and_notifications_is_documented() {
+    for (title, known) in [
+        ("### Host states", host_state::ALL),
+        ("### Notification states", notification_state::ALL),
+    ] {
+        let documented = documented_table(title);
+        let known: BTreeSet<&str> = known.iter().copied().collect();
+        let documented: BTreeSet<&str> = documented.keys().map(String::as_str).collect();
+        assert_eq!(documented, known);
+    }
 }
 
 #[test]
