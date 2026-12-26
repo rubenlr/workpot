@@ -517,7 +517,7 @@ fn ask_host(shared: &Shared, name: &str) -> Ending {
     log::debug!("polling merge requests of {name}");
     match state.refresh_merge_requests(&host, &wanted) {
         Ok(refresh) => {
-            announce(shared, &refresh);
+            announce(shared, name, &refresh);
             match refresh.interruption {
                 Some(e) if e.kind() == RemoteErrorKind::RateLimited => {
                     Ending::Failed(Some(host), Failure::of(&e.into()))
@@ -532,7 +532,7 @@ fn ask_host(shared: &Shared, name: &str) -> Ending {
 
 /// The one place that sees what each poll has changed, `is_baseline` and `news` included. Runs on
 /// the thread of the host, after everything is stored.
-fn announce(shared: &Shared, refresh: &HostRefresh) {
+fn announce(shared: &Shared, host: &str, refresh: &HostRefresh) {
     for change in &refresh.changes {
         // For example one that had left the list before it was merged. Nobody can see that.
         if change.before.is_none() && change.after.is_none() {
@@ -550,6 +550,7 @@ fn announce(shared: &Shared, refresh: &HostRefresh) {
             ..Event::new(event::MR_CHANGED)
         });
     }
+    shared.background.notifications.tell(host, refresh);
 }
 
 #[cfg(test)]

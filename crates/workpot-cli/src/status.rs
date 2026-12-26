@@ -100,6 +100,7 @@ fn told(socket: &Path, hello: &Hello, status: Status) -> StatusReport {
         sync: Some(status.sync),
         catalog: Some(status.catalog),
         merge_request_hosts: status.merge_request_hosts,
+        notifications: status.notifications,
         problems,
     }
 }
@@ -201,6 +202,7 @@ fn report(service: ServiceReport, problem: Option<Problem>) -> StatusReport {
         sync: None,
         catalog: None,
         merge_request_hosts: None,
+        notifications: None,
         problems: problem.into_iter().collect(),
     }
 }

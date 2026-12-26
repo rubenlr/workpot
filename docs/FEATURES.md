@@ -12,6 +12,7 @@ Everything is local: the catalog lives in SQLite on disk and config is a TOML fi
 - [Git awareness](#git-awareness)
 - [Finding a repo](#finding-a-repo)
 - [Merge requests](#merge-requests)
+  - [Notifications](#notifications)
 - [Launching](#launching)
 - [Organizing repos](#organizing-repos)
 - [Branches and worktrees](#branches-and-worktrees)
@@ -33,7 +34,7 @@ All of them are one binary and one catalog.
 
 A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The CLI never opens the catalog itself.
 
-- `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, when each host last answered about merge requests, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
+- `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, when each host last answered about merge requests, a desktop notification that could not be shown, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
 - While it runs, it keeps the catalog current: changes in the repos that you work with show up within seconds, and a full sync with fetch runs every 30 minutes. That one also clones where a remote source asks for it. See [docs/sync.md](sync.md#in-the-background).
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
@@ -130,6 +131,25 @@ failing    !29  api      -                3h  Update rust crate serde to v1.0.23
 - `workpot list` and `search` show the reference and status after a repo that has the branch checked out, such as `(!27 ready)`.
 - When a host cannot be reached, for example without the VPN, you see what it told last and how old that is. Without any login, the command tells how to log in. The rules are in [docs/sync.md](sync.md#merge-requests).
 - The service finds `gh` and `glab` in the Homebrew directories, `/usr/local/bin`, `~/.local/bin`, its own `PATH`, and the shims of `mise`, in this order. If yours are somewhere else, link them into `~/.local/bin`.
+
+### Notifications
+
+The service sends a notification to your desktop when
+
+- an MR that you wrote or are assigned to gets the last approval that it needs,
+- the pipeline of such an MR fails, or
+- somebody asks you for a review.
+
+It says what happened, with the reference, title and project of the MR. MRs from Renovate and Dependabot never cause one.
+
+- Each change is told once, also when the service restarts. The first answer of a host tells nothing, because nothing in it is news.
+- More than three changes in one answer of a host become one summary. So after some days without the VPN, you get one notification and not twenty.
+- To turn them off, set `enabled = false` under `[notifications]` in `config.toml`. What happens until you turn them on again is not told later.
+- A notification that cannot be shown is not tried again, and neither is one from the moment when the service is killed. `workpot mrs` always has the current state.
+
+**macOS** gets them through `osascript`, so they come from "Script Editor" and not from Workpot. If you see none, look for Script Editor in System Settings > Notifications and allow its notifications there. macOS may not ask you for that, and Workpot cannot notice that they are blocked.
+
+**Linux** gets them through `notify-send`, which is in the package `libnotify-bin` on Debian and Ubuntu, and in `libnotify` on most others. On a server without a desktop, `workpot status` says after the first attempt that the notification was not shown. Nothing else is affected, and `enabled = false` stops the attempts.
 
 ## Launching
 

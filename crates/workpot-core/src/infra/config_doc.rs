@@ -300,6 +300,20 @@ const CONFIG_FIELDS: &[ConfigFieldSpec] = &[
     },
     ConfigFieldSpec {
         section: None,
+        key: "notifications",
+        comment_path: "notifications",
+        is_section: true,
+        write: |_, _| {},
+    },
+    ConfigFieldSpec {
+        section: Some("notifications"),
+        key: "enabled",
+        comment_path: "notifications.enabled",
+        is_section: false,
+        write: |c, item| assign_bool(item, c.notifications.enabled),
+    },
+    ConfigFieldSpec {
+        section: None,
         key: "migration",
         comment_path: "migration",
         is_section: true,

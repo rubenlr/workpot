@@ -75,6 +75,11 @@ full_sync_minutes = 30
 # you run `workpot mrs --refresh`).
 poll_seconds = 90
 
+# Notifications on your desktop about your merge requests.
+[notifications]
+# Tells when one of yours is approved, when its pipeline fails, and when your review is requested.
+enabled = true
+
 # Repo layout conversion (`workpot repo convert`). Templates are global only.
 [migration]
 # Suffix appended to the original directory name during conversion.

@@ -63,6 +63,9 @@ full_sync_minutes = 30
 [merge_requests]
 poll_seconds = 90
 
+[notifications]
+enabled = true
+
 [migration]
 temp_suffix = ".temp"
 delete_original = false
@@ -127,6 +130,14 @@ The service asks your hosts for your open merge requests; see [docs/sync.md](doc
 | Key                           | Default | Description                                                                                                                                                                  |
 | ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `merge_requests.poll_seconds` | `90`    | Seconds between two polls of each host where `glab` or `gh` is logged in (30 to 3600). `0` turns polling off; `workpot mrs --refresh` still polls once each time you run it. |
+
+## Notification settings
+
+The service tells you on your desktop when something happens to your merge requests; see [docs/FEATURES.md](docs/FEATURES.md#notifications).
+
+| Key                     | Default | Description                                                                                                                                         |
+| ----------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `notifications.enabled` | `true`  | Whether to send notifications. What happens while this is `false` is not told later. A change of the file counts within seconds, without a restart. |
 
 ## Display settings
 

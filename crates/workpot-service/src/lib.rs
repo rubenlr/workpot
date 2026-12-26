@@ -14,6 +14,7 @@ mod events;
 mod lock;
 mod methods;
 mod mr_poller;
+mod notify_user;
 mod peer;
 pub mod protocol;
 pub mod report;

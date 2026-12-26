@@ -21,6 +21,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use workpot_core::AppState;
+use workpot_core::infra::desktop::Notifier;
 
 /// Pause after a failed `accept`, so that running out of file descriptors is not a busy loop.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
@@ -90,6 +91,8 @@ pub(crate) struct Shared {
     state_gate: Mutex<()>,
     /// How many wait in [`Self::state_mut`].
     state_awaited: AtomicUsize,
+    /// Without one, the user is told nothing.
+    pub(crate) notifier: Option<Arc<dyn Notifier>>,
     _lock: ServiceLock,
     shutdown_requesters: Mutex<Vec<Arc<UnixStream>>>,
 }
@@ -219,6 +222,7 @@ impl Server {
                 state: RwLock::new(state),
                 state_gate: Mutex::new(()),
                 state_awaited: AtomicUsize::new(0),
+                notifier: None,
                 _lock: lock,
                 shutdown_requesters: Mutex::default(),
             },
@@ -227,6 +231,13 @@ impl Server {
 
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.shared.limits = limits;
+        self
+    }
+
+    /// Tell the user about their MRs. Without this, a server never does, so a test cannot reach a
+    /// real desktop by accident.
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.shared.notifier = Some(notifier);
         self
     }
 
@@ -326,7 +337,9 @@ fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>, threads: Threads) {
     }
     let left = deadline.saturating_duration_since(Instant::now());
     if !shared.background.join(threads, left.max(CUT_OFF_WAIT)) {
-        log::warn!("abandoning a sync, a poll or a look at a repo that is still running");
+        log::warn!(
+            "abandoning a sync, a poll, a look at a repo or a notification that is still running"
+        );
     }
     for worker in workers {
         if worker.join().is_err() {

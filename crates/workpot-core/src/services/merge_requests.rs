@@ -187,6 +187,8 @@ struct Missing {
     fetched_at: i64,
     /// Whether it follows from the answer that the MR is not in the lists of the user any more.
     is_certain: bool,
+    /// Whether it was looked up before, without an answer that ends that.
+    is_repeated: bool,
 }
 
 struct Applied {
@@ -259,7 +261,13 @@ fn look_up(
         Err(RemoteError::NotFound(_)) => None,
         Err(_) if !wanted() => return Err(WorkpotError::Cancelled),
         Err(RemoteError::Failed(reason)) => {
-            log::warn!("cannot look up a merge request: {reason}");
+            // Can go on for as long as the MR exists, with every poll.
+            let level = if missing.is_repeated {
+                log::Level::Debug
+            } else {
+                log::Level::Warn
+            };
+            log::log!(level, "cannot look up a merge request: {reason}");
             db.with_write(|conn| postpone(conn, missing, unix_now_secs()))?;
             return Ok(None);
         }
@@ -374,6 +382,7 @@ fn to_look_up(mut left: Vec<StoredMergeRequest>, is_certain: bool, now: i64) -> 
             key: merge_request.info.key(),
             fetched_at: merge_request.fetched_at,
             is_certain,
+            is_repeated: merge_request.asked_at.is_some(),
         })
         .collect()
 }

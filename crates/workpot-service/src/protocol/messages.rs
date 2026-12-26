@@ -259,6 +259,17 @@ pub struct Status {
     /// Hosts that can have MRs of the user.
     #[serde(default)]
     pub merge_request_hosts: Option<Vec<MergeRequestHost>>,
+    #[serde(default)]
+    pub notifications: Option<NotificationStatus>,
+}
+
+/// Whether the user is told about their MRs. Printed as it is, like the fields of [`Status`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationStatus {
+    /// See [`notification_state`](super::notification_state).
+    pub state: String,
+    /// Why the last one was not shown. Safe to show.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

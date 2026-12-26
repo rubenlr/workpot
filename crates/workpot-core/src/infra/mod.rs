@@ -2,6 +2,7 @@ pub mod changes;
 pub mod config_doc;
 pub(crate) mod config_file;
 pub mod db;
+pub mod desktop;
 pub mod git;
 pub(crate) mod live_config;
 pub mod migrations;

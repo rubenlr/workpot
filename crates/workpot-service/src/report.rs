@@ -3,7 +3,9 @@
 //! A key is never left out: what is not known is `null`. Repos have types of their own here, so
 //! that a new field of the catalog does not become a part of the contract by accident.
 
-use crate::protocol::{MergeRequest, MergeRequestHost, MergeRequestList, Problem, SyncStatus};
+use crate::protocol::{
+    MergeRequest, MergeRequestHost, MergeRequestList, NotificationStatus, Problem, SyncStatus,
+};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use workpot_core::services::catalog_status::RepoCounts;
@@ -189,6 +191,7 @@ pub struct StatusReport {
     pub sync: Option<SyncStatus>,
     pub catalog: Option<RepoCounts>,
     pub merge_request_hosts: Option<Vec<MergeRequestHost>>,
+    pub notifications: Option<NotificationStatus>,
     pub problems: Vec<Problem>,
 }
 

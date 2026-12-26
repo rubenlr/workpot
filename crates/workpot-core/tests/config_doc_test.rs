@@ -160,6 +160,28 @@ fn time_between_polls_has_a_default_and_limits_and_can_be_off() {
     assert!(above.contains("# "), "{commented}");
 }
 
+#[test]
+fn notifications_are_on_until_the_user_turns_them_off() {
+    let parse = |text: &str| toml::from_str::<Config>(text).expect("parse");
+    assert!(parse("watch_roots = []").notifications.enabled);
+    assert!(parse("[notifications]").notifications.enabled);
+
+    let off = "[notifications]\nenabled = false\n";
+    let mut document = render_init_config(&Config::default())
+        .parse::<toml_edit::DocumentMut>()
+        .expect("parse");
+    apply_config_to_document(&mut document, &parse(off));
+    assert_eq!(parse(&document.to_string()), parse(off));
+
+    let mut document = off.parse::<toml_edit::DocumentMut>().expect("parse");
+    assert!(add_missing_comments(&mut document) > 0);
+    let commented = document.to_string();
+    assert!(
+        commented.contains("# Tells when one of yours"),
+        "{commented}"
+    );
+}
+
 /// The comment on the same line belongs to the element before the comma.
 #[test]
 fn comments_in_a_list_stay_with_their_elements() {

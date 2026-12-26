@@ -171,7 +171,7 @@ impl CommandRunner for SystemRunner {
 }
 
 /// A service that launchd or systemd starts has a minimal PATH; probe the usual install locations first.
-fn resolve_cli(program: &str) -> String {
+pub(crate) fn resolve_cli(program: &str) -> String {
     find_cli(program, |name| std::env::var_os(name).map(PathBuf::from))
 }
 
