@@ -88,7 +88,7 @@ impl CommandRunner for Clis {
 
     fn variable(&self, name: &str) -> Option<String> {
         let world = self.0.lock().expect("world");
-        world.variables.get(name).map(|value| value.to_string())
+        world.variables.get(name).map(ToString::to_string)
     }
 }
 
