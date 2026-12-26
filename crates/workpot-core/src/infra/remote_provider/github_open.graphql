@@ -16,6 +16,7 @@ fragment pr on PullRequest {
   mergeable
   mergeStateStatus
   statusCheckRollup { state }
+  reviewThreads(first: 50) { totalCount nodes { isResolved } }
   headRepository { nameWithOwner url }
   baseRepository { nameWithOwner url }
   author { __typename login }

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 /// Number of files in `migrations/`. Bump when adding a new `M::up`.
-pub const LATEST_SCHEMA_VERSION: i32 = 3;
+pub const LATEST_SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA_RESET_HINT: &str = "quit Workpot, run `workpot db reset`, then `workpot sync` (see docs/sync.md#database-wipe-schema-bootstrap)";
 
@@ -106,10 +106,12 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
     static MIGRATION_001: &str = include_str!("migrations/001_bootstrap.sql");
     static MIGRATION_002: &str = include_str!("migrations/002_remote_catalog.sql");
     static MIGRATION_003: &str = include_str!("migrations/003_background.sql");
+    static MIGRATION_004: &str = include_str!("migrations/004_merge_requests.sql");
     let steps = [
         M::up(MIGRATION_001),
         M::up(MIGRATION_002),
         M::up(MIGRATION_003),
+        M::up(MIGRATION_004),
     ];
     let migrations = Migrations::from_slice(&steps);
     migrations.to_latest(conn)?;
@@ -224,6 +226,7 @@ mod tests {
 
     const MIGRATION_001: &str = include_str!("migrations/001_bootstrap.sql");
     const MIGRATION_002: &str = include_str!("migrations/002_remote_catalog.sql");
+    const MIGRATION_003: &str = include_str!("migrations/003_background.sql");
 
     fn count_tables(conn: &Connection, names: &[&str]) -> usize {
         names
@@ -235,7 +238,7 @@ mod tests {
     #[test]
     fn latest_schema_version_is_pinned() {
         // Bump deliberately together with a new migration step (and its upgrade test).
-        assert_eq!(LATEST_SCHEMA_VERSION, 3);
+        assert_eq!(LATEST_SCHEMA_VERSION, 4);
     }
 
     #[test]
@@ -296,6 +299,116 @@ mod tests {
             )
             .expect("both rows");
         assert_eq!(kept, ("a".into(), None, "b".into(), None));
+    }
+
+    /// The catalog of the released 0.1.0, with everything that a user has put into it.
+    fn v3_database() -> Connection {
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.pragma_update(None, "foreign_keys", true).expect("fk");
+        let released = [MIGRATION_001, MIGRATION_002, MIGRATION_003].map(M::up);
+        Migrations::from_slice(&released)
+            .to_latest(&mut conn)
+            .expect("apply v1 to v3 only");
+        assert_eq!(user_version(&conn).expect("version"), 3);
+        conn.execute_batch(
+            "INSERT INTO projects VALUES ('p1', 'git.example.com/acme/a', 'raw', 'a', 1);
+             INSERT INTO project_remotes (project_id, url_normalized, url_raw, role, remote_name)
+             VALUES ('p1', 'git.example.com/acme/a', 'raw', 'root', 'origin');
+             INSERT INTO locations (path, name, registered_at, git_common_dir, branch, notes, pinned,
+                                    pin_order, alias, project_id, head_commit)
+             VALUES ('/p/a', 'a', 1, '/p/a/.git', 'main', 'half done', 1, 1, 'topic', 'p1', '1111');
+             INSERT INTO repo_tags VALUES ('/p/a', 'work');
+             INSERT INTO repo_hidden_branches VALUES ('/p/a', 'old');
+             INSERT INTO worktrees VALUES ('/p/a', '/p/a', 'main');
+             INSERT INTO branches (location_path, name, kind, tip_oid)
+             VALUES ('/p/a', 'main', 'local', '1111');
+             INSERT INTO local_catalog_sync_runs (started_at, status) VALUES (1, 'ok');
+             INSERT INTO local_catalog_sync_changes (run_id, path, action)
+             VALUES (1, '/p/a', 'added');
+             INSERT INTO remote_repos (source_id, full_path, name, url_normalized, clone_path,
+                                       first_seen_at, last_seen_at, clone_error)
+             VALUES ('s', 'acme/b', 'b', 'git.example.com/acme/b', '/c', 1, 1, 'no space');
+             INSERT INTO remote_sync_runs (source_id, started_at, status) VALUES ('s', 1, 'ok');",
+        )
+        .expect("seed");
+        conn
+    }
+
+    /// Every row of the tables that version 3 has.
+    fn v3_rows(conn: &Connection) -> Vec<String> {
+        let mut found = Vec::new();
+        for table in [
+            "projects",
+            "project_remotes",
+            "locations",
+            "repo_tags",
+            "repo_hidden_branches",
+            "worktrees",
+            "branches",
+            "local_catalog_sync_runs",
+            "local_catalog_sync_changes",
+            "remote_repos",
+            "remote_sync_runs",
+        ] {
+            let mut statement = conn
+                .prepare(&format!("SELECT * FROM {table}"))
+                .expect("prepare");
+            let columns = statement.column_count();
+            let mut rows = statement.query([]).expect("query");
+            let before = found.len();
+            while let Some(row) = rows.next().expect("row") {
+                let values: Vec<_> = (0..columns)
+                    .map(|i| row.get_ref(i).expect("value"))
+                    .collect();
+                found.push(format!("{table}: {values:?}"));
+            }
+            assert!(found.len() > before, "{table} has a row");
+        }
+        found
+    }
+
+    #[test]
+    fn v3_database_upgrades_and_keeps_all_its_data() {
+        let mut conn = v3_database();
+        let before = v3_rows(&conn);
+
+        for _ in 0..2 {
+            apply_migrations(&mut conn).expect("upgrade");
+            assert_eq!(user_version(&conn).expect("version"), LATEST_SCHEMA_VERSION);
+            assert_eq!(v3_rows(&conn), before);
+            assert_eq!(count_tables(&conn, &["merge_requests", "mr_hosts"]), 2);
+        }
+
+        let schema = |conn: &Connection| {
+            let mut statement = conn
+                .prepare("SELECT name, sql FROM sqlite_master ORDER BY name")
+                .expect("prepare");
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+            let rows: Vec<(String, Option<String>)> =
+                rows.expect("query").map(|row| row.expect("row")).collect();
+            rows
+        };
+        let mut fresh = Connection::open_in_memory().expect("open");
+        apply_migrations(&mut fresh).expect("migrate");
+        assert_eq!(schema(&conn), schema(&fresh));
+    }
+
+    #[test]
+    fn migration_that_fails_halfway_leaves_the_old_version() {
+        let mut conn = v3_database();
+        let before = v3_rows(&conn);
+        // In the way of the second table of migration 4.
+        conn.execute_batch("CREATE TABLE mr_hosts (x)")
+            .expect("block");
+
+        apply_migrations(&mut conn).expect_err("cannot be applied");
+
+        assert_eq!(user_version(&conn).expect("version"), 3);
+        assert_eq!(count_tables(&conn, &["merge_requests"]), 0);
+        assert_eq!(v3_rows(&conn), before);
+        conn.execute_batch("DROP TABLE mr_hosts").expect("unblock");
+        apply_migrations(&mut conn).expect("the next start");
+        assert_eq!(v3_rows(&conn), before);
     }
 
     #[test]

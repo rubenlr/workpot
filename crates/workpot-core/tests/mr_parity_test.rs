@@ -1,15 +1,17 @@
-//! The same situation on GitLab and on GitHub gives the same facts. All data is invented.
+//! The same situation on GitLab and on GitHub gives the same facts and the same status. All data is
+//! invented.
 
 #![allow(clippy::disallowed_methods)]
 
 mod mr_hosts;
 
-use mr_hosts::github::{requests, reviews};
+use mr_hosts::github::{requests, reviews, threads};
 use mr_hosts::{Cli, answer, github, gitlab, with};
 use serde_json::{Value, json};
 use workpot_core::domain::merge_request::{
-    MergeRequestInfo, MergeStatus, PipelineState, ReviewState,
+    MergeRequestInfo, MergeStatus, PipelineState, ReviewState, Roles,
 };
+use workpot_core::services::mr_status::MrStatus;
 
 /// What GitHub cannot say, applied to what GitLab says.
 type LessOnGithub = fn(&mut MergeRequestInfo);
@@ -194,15 +196,14 @@ fn situations() -> Vec<Situation> {
             no_numbers,
             |mr| mr.pipeline == Some(PipelineState::Absent),
         ),
-        // GitHub can say it only with the state of every discussion, which is not read.
         situation(
             "open discussions block the merge",
             approved(
                 json!({ "detailedMergeStatus": "DISCUSSIONS_NOT_RESOLVED" }),
-                json!({ "mergeStateStatus": "BLOCKED" }),
+                json!({ "mergeStateStatus": "BLOCKED", "reviewThreads": threads(&[true, false]) }),
             ),
             no_reason,
-            |mr| mr.approval.is_given() == Some(true),
+            |mr| mr.open_discussions == Some(true),
         ),
         situation(
             "conflict",
@@ -269,15 +270,25 @@ fn situations() -> Vec<Situation> {
 }
 
 #[test]
-fn same_situation_gives_the_same_facts_on_both_hosts() {
+fn same_situation_gives_the_same_facts_and_status_on_both_hosts() {
     for situation in situations() {
         let name = situation.name;
         let mut gitlab = read_gitlab(situation.gitlab);
-        let github = read_github(situation.github_search, situation.github);
+        let mut github = read_github(situation.github_search, situation.github);
         assert!((situation.holds)(&gitlab), "GitLab, {name}: {gitlab:#?}");
         assert!((situation.holds)(&github), "GitHub, {name}: {github:#?}");
 
+        for roles in [Roles::AUTHOR, Roles::ASSIGNEE, gitlab.roles] {
+            (gitlab.roles, github.roles) = (roles, roles);
+            let status = MrStatus::of(&gitlab);
+            assert_eq!(status, MrStatus::of(&github), "{name}, {roles:?}");
+        }
+
         (situation.less_on_github)(&mut gitlab);
+        if gitlab.open_discussions.is_none() {
+            // GitLab only says so when they are the reason.
+            github.open_discussions = None;
+        }
         gitlab.host = github.host.clone();
         gitlab.web_url = github.web_url.clone();
         gitlab.target_project = github.target_project.clone();

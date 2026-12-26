@@ -241,6 +241,57 @@ Any check that cannot be completed (for example an unreadable linked worktree en
 
 Git-ignored files (build output, a local `.env`) are deleted together with the clone. Repos that were _moved_ upstream appear as a new not-cloned repo, and the old clone is pruned only if it passes the checks above.
 
+## Merge requests
+
+Workpot can store the open merge requests (GitLab) and pull requests (GitHub) that you wrote, are assigned to or are asked to review. Both are called MR here. No command shows them yet.
+
+Like the remote catalog, this uses the logins of `glab` and `gh`, one request per host. Workpot only reads. When a host cannot be reached, the MRs stay as they were told last.
+
+### What is stored
+
+| Table            | Role                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| `merge_requests` | One row per host, project and number, with what the host said and when (`fetched_at`)           |
+| `mr_hosts`       | Per host: your user name there, the last success, the last error, and when to ask the next time |
+
+MRs belong to a project on a host, not to a folder. So there are also MRs of repos that you have not cloned, and removing a repo from the catalog removes no MR. `workpot db reset` deletes all of them; the open ones come back with the next answer, the merged ones do not.
+
+A fact that the host did not tell stays unknown and never counts as "no". There is one exception: hosts check only now and then whether a branch has conflicts, and answer "still checking" until then. For the same head commit, Workpot keeps what the host said last, or the status would go back and forth. After a new commit, it waits for the new answer. When somebody pushes to the target branch, the last answer counts until the host has checked again, so for that long `ready` can be out of date. Approvals, pipeline and requested changes are always from the last answer.
+
+When an open MR is missing in an answer, Workpot looks it up, at most 20 per answer:
+
+- Merged or closed: it is kept for 180 days, so that Workpot still knows what became of a branch.
+- Being merged: it is looked up again next time.
+- Still open: it no longer concerns you, for example because a review request was withdrawn. It is not listed any more, but comes back when the host lists it again. The same goes for an MR that the host does not find. The row is deleted after 30 days.
+
+A host can say that its answer has gaps, for example when an organisation wants a single sign-on first. An MR that is missing there is still looked up, but at most every 10 minutes, and only "merged" and "closed" count.
+
+With another login on the same host, the open MRs of the former user are no longer listed.
+
+### Status
+
+Each open MR has one status. It is worked out from the stored facts and not stored. The first line that fits counts:
+
+| Status      | You wrote it or are assigned to it                           | You are only a reviewer                     |
+| ----------- | ------------------------------------------------------------ | ------------------------------------------- |
+| `draft`     | It is a draft                                                | It is a draft                               |
+| `failing`   | The pipeline failed, or the branch has conflicts             | (not used)                                  |
+| `needs_you` | Changes were requested, or open discussions block the merge  | Your review is missing                      |
+| `ready`     | It has the approvals that it needs, and the host would merge | (not used)                                  |
+| `waiting`   | Everything else, also when a fact is not known               | Everything else, also after your own review |
+
+- GitHub does not say why it blocks a merge. When it does and there are open discussions, the status is `needs_you`. Of more than 50 discussions, Workpot reads the first 50.
+- `ready` is what the host says. Checks that still run or were cancelled do not prevent it when the host would merge anyway.
+- MRs from dependency bots (Renovate, Dependabot) follow the same rules.
+
+### Which checkout belongs to an MR
+
+An MR belongs to every checkout and linked worktree that has its branch checked out, if the project of the branch is one of the remotes of the repo. It does not matter whether the remote uses SSH or HTTPS. There are three special cases:
+
+- **The branch is from a fork, and both the fork and the project have a branch of that name** (always assumed for `main`, `master`, `develop` and `trunk`): the checked out commit has to be the head commit of the MR.
+- **The branch is from a fork that is not a remote:** a checkout of the project at the head commit of the MR counts, whatever its branch is called.
+- **No remote has the URL of the project,** because it was renamed or because the remote uses a host name from your SSH configuration: the branch has to have the same name, and it or its remote-tracking branch the head commit of the MR. `git remote set-url` helps when a match comes and goes.
+
 ## Related commands
 
 - `workpot roots add|remove` — roots decide what a local sync scans. Add syncs as part of the operation. Remove also drops the repos that a scan found only because of that root, including outside worktrees of its bare repositories (unless you pass `--skip-prune`). It works for a root whose folder is gone too.

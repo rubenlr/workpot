@@ -69,6 +69,7 @@ fn merge_request_to_review_has_all_facts() {
             pipeline: Some(PipelineState::Success),
             merge_status: Some(MergeStatus::NotApproved),
             conflicts: Some(false),
+            open_discussions: None,
             updated_at: Some(UPDATED_AT),
             merged_at: None,
         }

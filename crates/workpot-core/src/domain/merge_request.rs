@@ -39,12 +39,33 @@ pub struct MergeRequestInfo {
     pub merge_status: Option<MergeStatus>,
     /// `None` also while the host has not checked the branch yet.
     pub conflicts: Option<bool>,
+    /// Whether a discussion is not resolved. GitLab only says so when that is the reason that it
+    /// gives for not merging. On GitHub it is known for every MR with up to 50 discussions.
+    pub open_discussions: Option<bool>,
     /// Unix seconds, as all times here.
     pub updated_at: Option<i64>,
     pub merged_at: Option<i64>,
 }
 
+/// What identifies an MR. No host speaks two APIs, so the provider is not a part of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MergeRequestKey {
+    /// In lower case.
+    pub host: String,
+    /// Path of the project that the MR merges into.
+    pub project: String,
+    pub number: u64,
+}
+
 impl MergeRequestInfo {
+    pub fn key(&self) -> MergeRequestKey {
+        MergeRequestKey {
+            host: self.host.host.to_ascii_lowercase(),
+            project: self.target_project.path.clone(),
+            number: self.number,
+        }
+    }
+
     /// Whether a bot that updates dependencies wrote it. Such MRs are listed apart, and never
     /// cause a notification.
     pub fn is_from_dependency_bot(&self) -> bool {
@@ -151,6 +172,13 @@ pub enum ReviewState {
     /// The approval was taken back, or a verdict was dismissed. The review is missing again.
     Unapproved,
     Other(String),
+}
+
+impl ReviewState {
+    /// Whether the user has yet to give a verdict or a comment.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Unreviewed | Self::Started | Self::Unapproved)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

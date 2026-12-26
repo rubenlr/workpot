@@ -59,6 +59,7 @@ impl Dialect for GitLab<'_> {
             own_review: own_review(node, context.user),
             pipeline: pipeline(node, context.is_partial),
             conflicts: conflicts(node, merge_status.as_ref()),
+            open_discussions: (merge_status == Some(MergeStatus::OpenDiscussions)).then_some(true),
             merge_status,
             updated_at: time(node, "updatedAt"),
             merged_at: time(node, "mergedAt"),

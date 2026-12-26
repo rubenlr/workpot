@@ -36,6 +36,7 @@ pub fn node(number: u64) -> Value {
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "BLOCKED",
         "statusCheckRollup": { "state": "SUCCESS" },
+        "reviewThreads": threads(&[true]),
         "headRepository": repo,
         "baseRepository": repo,
         "author": { "__typename": "User", "login": "jane" },
@@ -51,6 +52,12 @@ pub fn requests(people: &[&str]) -> Value {
         .map(|login| json!({ "requestedReviewer": { "__typename": "User", "login": login } }))
         .collect();
     list(nodes)
+}
+
+/// Discussions, by whether each is resolved.
+pub fn threads(resolved: &[bool]) -> Value {
+    let nodes = resolved.iter();
+    list(nodes.map(|is| json!({ "isResolved": is })).collect())
 }
 
 /// A request to a team, which has no login.
