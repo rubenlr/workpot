@@ -3,7 +3,16 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 /// Number of files in `migrations/`. Bump when adding a new `M::up`.
-pub const LATEST_SCHEMA_VERSION: i32 = 5;
+pub const LATEST_SCHEMA_VERSION: i32 = 6;
+
+const STEPS: &[M<'static>] = &[
+    M::up(include_str!("migrations/001_bootstrap.sql")),
+    M::up(include_str!("migrations/002_remote_catalog.sql")),
+    M::up(include_str!("migrations/003_background.sql")),
+    M::up(include_str!("migrations/004_merge_requests.sql")),
+    M::up(include_str!("migrations/005_mr_host_failure.sql")),
+    M::up(include_str!("migrations/006_mr_last_known.sql")),
+];
 
 const SCHEMA_RESET_HINT: &str = "quit Workpot, run `workpot db reset`, then `workpot sync` (see docs/sync.md#database-wipe-schema-bootstrap)";
 
@@ -103,19 +112,7 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
     }
     reject_newer_schema(conn)?;
 
-    static MIGRATION_001: &str = include_str!("migrations/001_bootstrap.sql");
-    static MIGRATION_002: &str = include_str!("migrations/002_remote_catalog.sql");
-    static MIGRATION_003: &str = include_str!("migrations/003_background.sql");
-    static MIGRATION_004: &str = include_str!("migrations/004_merge_requests.sql");
-    static MIGRATION_005: &str = include_str!("migrations/005_mr_host_failure.sql");
-    let steps = [
-        M::up(MIGRATION_001),
-        M::up(MIGRATION_002),
-        M::up(MIGRATION_003),
-        M::up(MIGRATION_004),
-        M::up(MIGRATION_005),
-    ];
-    let migrations = Migrations::from_slice(&steps);
+    let migrations = Migrations::from_slice(STEPS);
     migrations.to_latest(conn)?;
     Ok(())
 }
@@ -240,7 +237,55 @@ mod tests {
     #[test]
     fn latest_schema_version_is_pinned() {
         // Bump deliberately together with a new migration step (and its upgrade test).
-        assert_eq!(LATEST_SCHEMA_VERSION, 5);
+        assert_eq!(LATEST_SCHEMA_VERSION, 6);
+    }
+
+    #[test]
+    fn upgrade_knows_what_the_stored_merge_requests_were() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        Migrations::from_slice(STEPS)
+            .to_version(&mut conn, 5)
+            .expect("apply v5");
+        let known = [
+            (
+                "1, '[\"jane\"]', 'failed', 'c1', 'started'",
+                (Some(true), Some("c1"), true),
+            ),
+            (
+                "1, '[]', 'success', 'c1', 'approved'",
+                (Some(false), None, false),
+            ),
+            (
+                "0, NULL, 'failed', NULL, NULL",
+                (Some(false), Some(""), false),
+            ),
+            ("1, NULL, NULL, 'c1', NULL", (None, None, false)),
+        ];
+        for (number, (values, _)) in known.iter().enumerate() {
+            conn.execute_batch(&format!(
+                "INSERT INTO merge_requests (host, project_path, number, provider, title, web_url,
+                   state, source_branch, is_author, is_assignee, is_reviewer, fetched_at,
+                   approved, approved_by, pipeline, head_commit, own_review)
+                 VALUES ('h', 'p', {number}, 'gitlab', '', '', 'open', '', 1, 0, 0, 1, {values})"
+            ))
+            .expect("seed");
+        }
+
+        apply_migrations(&mut conn).expect("upgrade");
+
+        for (number, (values, expected)) in known.iter().enumerate() {
+            let query = "SELECT last_approved, last_failed_commit, last_review_missing
+                         FROM merge_requests WHERE number = ?1";
+            let found = conn.query_row(query, [i64::try_from(number).expect("small")], |row| {
+                Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?))
+            });
+            let (approved, failed, missing) = found.expect("row");
+            assert_eq!(
+                (approved, failed.as_deref(), missing),
+                *expected,
+                "{values}"
+            );
+        }
     }
 
     #[test]

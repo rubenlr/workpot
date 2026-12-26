@@ -279,7 +279,9 @@ fn log_names_a_host_that_stays_away_once() {
 
 #[test]
 fn review_request_reaches_the_notifier_and_one_that_is_missing_is_no_problem() {
-    let scene = Scene::start();
+    let mut scene = Scene::start();
+    scene.succeed(&["serve", "--stop"]);
+    scene.service.wait();
     let to_review = |numbers: &[u64]| {
         let nodes = numbers.iter().map(|number| {
             let title = format!("-e \"{number}\" <b>\\074");
@@ -298,6 +300,7 @@ fn review_request_reaches_the_notifier_and_one_that_is_missing_is_no_problem() {
 
     to_review(&[1]);
     wait_for("the attempt", || notifications()["state"] == "failed");
+    to_review(&[1, 3]);
     let program = if cfg!(target_os = "macos") {
         "osascript"
     } else {
@@ -315,7 +318,7 @@ fn review_request_reaches_the_notifier_and_one_that_is_missing_is_no_problem() {
         shown.display()
     );
     write_script(&scene.home.path().join("cli").join(program), &script);
-    to_review(&[1, 2]);
+    to_review(&[1, 3, 2]);
     wait_for("the notification", || notifications()["state"] == "ok");
     let body = if cfg!(target_os = "macos") {
         "-e \"2\" <b>\\074 (acme/platform)"
@@ -324,4 +327,10 @@ fn review_request_reaches_the_notifier_and_one_that_is_missing_is_no_problem() {
     };
     assert_eq!(fs::read_to_string(shown).expect("shown"), body);
     assert_eq!(notifications()["error"], Value::Null);
+    let log = scene.home.service_log();
+    assert_eq!(
+        log.matches("cannot show a notification").count(),
+        1,
+        "{log}"
+    );
 }

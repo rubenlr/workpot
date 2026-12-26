@@ -233,6 +233,11 @@ impl Env {
         Client::connect(&self.path("s.sock")).expect("connect")
     }
 
+    /// The clock of a machine that has started this long ago.
+    pub(crate) fn set_clock(&self, time: Duration) {
+        *self.clock.0.lock().expect("clock") = time;
+    }
+
     /// As if the machine had slept: no timer has run meanwhile.
     pub(crate) fn pass(&self, time: Duration) {
         *self.clock.0.lock().expect("clock") += time;

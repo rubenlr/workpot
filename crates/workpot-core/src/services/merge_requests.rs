@@ -47,6 +47,41 @@ pub struct StoredMergeRequest {
     pub(super) is_dropped: bool,
     pub(super) ended_at: Option<i64>,
     pub(super) asked_at: Option<i64>,
+    pub(super) last_known: LastKnown,
+}
+
+/// What an MR was when the host told that last. The facts in [`MergeRequestInfo`] go away when an
+/// answer does not have them; these stay, so that nothing is news twice.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct LastKnown {
+    /// `None` when that was never known.
+    pub(super) is_approved: Option<bool>,
+    /// Commit whose pipeline has failed, empty when the host did not tell which. `None` when the
+    /// last pipeline that is known has not failed.
+    pub(super) failed_commit: Option<String>,
+    /// The review of the user.
+    pub(super) is_review_missing: bool,
+}
+
+impl LastKnown {
+    /// With `info`, which can lack facts, from an answer that can have gaps.
+    fn update(&mut self, info: &MergeRequestInfo, is_complete: bool) {
+        self.is_approved = is_approved(info).or(self.is_approved);
+        match &info.pipeline {
+            None => {}
+            Some(PipelineState::Failed) => {
+                let commit = info.head_commit.as_ref();
+                let commit = commit.or(self.failed_commit.as_ref());
+                self.failed_commit = Some(commit.cloned().unwrap_or_default());
+            }
+            Some(_) => self.failed_commit = None,
+        }
+        match &info.own_review {
+            Some(review) => self.is_review_missing = review.is_missing(),
+            None if is_complete && !info.roles.reviewer => self.is_review_missing = false,
+            None => {}
+        }
+    }
 }
 
 impl StoredMergeRequest {
@@ -153,6 +188,16 @@ pub struct News {
     pub review_requested: bool,
 }
 
+impl News {
+    /// For a login without a complete answer so far: what could not be read `before` can have been
+    /// so all the time.
+    fn leave_out_unread(&mut self, before: &MergeRequestInfo) {
+        self.approved &= is_approved(before).is_some();
+        self.pipeline_failed &= before.pipeline.is_some();
+        self.review_requested &= before.own_review.is_some();
+    }
+}
+
 /// A stored fact that is shown, or that the status depends on, has changed. The times of the host
 /// and `fetched_at` are no such facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +232,7 @@ struct Missing {
     fetched_at: i64,
     /// Whether it follows from the answer that the MR is not in the lists of the user any more.
     is_certain: bool,
-    /// Whether it was looked up before, without an answer that ends that.
+    /// Whether it was looked up since the host had it last, whatever came of that.
     is_repeated: bool,
 }
 
@@ -256,22 +301,30 @@ fn look_up(
     if !wanted() {
         return Err(WorkpotError::Cancelled);
     }
+    // Can go on for as long as the MR exists, with every poll.
+    let level = if missing.is_repeated {
+        log::Level::Debug
+    } else {
+        log::Level::Warn
+    };
     let outcome = match api.merge_request_outcome(host, project, *number, wanted) {
         Ok(outcome) => Some(outcome),
         Err(RemoteError::NotFound(_)) => None,
         Err(_) if !wanted() => return Err(WorkpotError::Cancelled),
         Err(RemoteError::Failed(reason)) => {
-            // Can go on for as long as the MR exists, with every poll.
-            let level = if missing.is_repeated {
-                log::Level::Debug
-            } else {
-                log::Level::Warn
-            };
             log::log!(level, "cannot look up a merge request: {reason}");
             db.with_write(|conn| postpone(conn, missing, unix_now_secs()))?;
             return Ok(None);
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            // The host answers other requests, or this one would not have been made. It must not
+            // hold up the others for good.
+            if e.kind() != RemoteErrorKind::RateLimited {
+                log::log!(level, "cannot look up a merge request: {e}");
+                db.with_write(|conn| postpone(conn, missing, unix_now_secs()))?;
+            }
+            return Err(e.into());
+        }
     };
     db.with_write(|conn| apply_outcome(conn, missing, outcome.as_ref(), unix_now_secs()))
 }
@@ -311,8 +364,14 @@ fn apply_answer(
         let after = listed(info, before.as_ref(), answer.is_complete(), asked_at);
         mr_store::save(&tx, &after)?;
         let mut change = change(before.as_ref(), &after);
-        if let Some(change) = change.as_mut().filter(|_| had_gaps && before.is_none()) {
-            change.news = News::default();
+        if let Some(change) = &mut change {
+            match &before {
+                None if had_gaps => change.news = News::default(),
+                Some(before) if is_same_user && !was_complete => {
+                    change.news.leave_out_unread(&before.info)
+                }
+                _ => {}
+            }
         }
         changes.extend(change);
     }
@@ -353,6 +412,7 @@ fn forget_user(
         let before = merge_request.clone();
         merge_request.info.roles = Roles::default();
         merge_request.info.own_review = None;
+        merge_request.last_known.is_review_missing = false;
         if listed.contains(key) {
             continue;
         }
@@ -515,8 +575,11 @@ fn listed(
         }
         keep_known_facts(&mut info, &before.info);
     }
+    let mut last_known = before.map_or_else(LastKnown::default, |known| known.last_known.clone());
+    last_known.update(&info, is_complete);
     StoredMergeRequest {
         info,
+        last_known,
         closed_at: None,
         fetched_at: asked_at,
         is_dropped: false,
@@ -614,7 +677,7 @@ fn change(
         merge_request: after.info.clone(),
         before: was_listed.and_then(StoredMergeRequest::status),
         after: after.status(),
-        news: news(before.map(|before| &before.info), after),
+        news: news(before, after),
     })
 }
 
@@ -628,31 +691,32 @@ fn has_same_facts(before: &MergeRequestInfo, after: &MergeRequestInfo) -> bool {
     *before == without_times
 }
 
-fn news(before: Option<&MergeRequestInfo>, after: &StoredMergeRequest) -> News {
+fn news(before: Option<&StoredMergeRequest>, after: &StoredMergeRequest) -> News {
     if !after.is_open() {
         return News::default();
     }
-    let after = &after.info;
-    let had = |fact: fn(&MergeRequestInfo) -> bool| before.is_some_and(fact);
-    let is_same_commit = before.is_some_and(|before| before.head_commit == after.head_commit);
+    let unknown = LastKnown::default();
+    let before = before.map_or(&unknown, |before| &before.last_known);
+    let (info, now) = (&after.info, &after.last_known);
+    let is_same_failure = |commit: &String| {
+        let known = before.failed_commit.as_ref();
+        known.is_some_and(|known| known.is_empty() || commit.is_empty() || known == commit)
+    };
     News {
-        approved: is_approved(after) && !had(is_approved),
-        pipeline_failed: has_failed(after) && !(is_same_commit && had(has_failed)),
-        review_requested: after.own_review == Some(ReviewState::Unreviewed)
-            && !had(is_review_missing),
+        approved: now.is_approved == Some(true) && before.is_approved != Some(true),
+        pipeline_failed: now
+            .failed_commit
+            .as_ref()
+            .is_some_and(|c| !is_same_failure(c)),
+        review_requested: info.own_review == Some(ReviewState::Unreviewed)
+            && !before.is_review_missing,
     }
 }
 
-fn is_approved(info: &MergeRequestInfo) -> bool {
-    info.approval.approved == Some(true) && info.approval.is_given() == Some(true)
-}
-
-fn has_failed(info: &MergeRequestInfo) -> bool {
-    info.pipeline == Some(PipelineState::Failed)
-}
-
-fn is_review_missing(info: &MergeRequestInfo) -> bool {
-    info.own_review
-        .as_ref()
-        .is_some_and(ReviewState::is_missing)
+/// Whether it has all approvals that it needs and somebody gave one. `None` when it is not known.
+fn is_approved(info: &MergeRequestInfo) -> Option<bool> {
+    match info.approval.approved {
+        Some(true) => info.approval.is_given(),
+        other => other,
+    }
 }

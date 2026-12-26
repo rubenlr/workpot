@@ -115,7 +115,7 @@ impl Notifications {
                 Last::Shown
             }
             Err(e) => {
-                let level = if had_failed {
+                let level = if had_failed || self.is_closed() {
                     log::Level::Debug
                 } else {
                     log::Level::Warn

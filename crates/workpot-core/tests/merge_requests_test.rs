@@ -633,7 +633,7 @@ fn merge_requests_of_another_login_are_not_those_of_the_user() {
         .iter()
         .map(|change| change.news.review_requested)
         .collect();
-    assert_eq!(news, [true, true]);
+    assert_eq!(news, [false, false], "can have been there all the time");
     // The case of a login has no meaning.
     let same = OpenMergeRequests {
         user: "Ann".into(),
@@ -963,6 +963,108 @@ fn review_that_was_not_read_is_no_news_after_a_push() {
             .changes,
         []
     );
+}
+
+/// Lacks what the host could not read.
+fn unread(number: u64) -> MergeRequestInfo {
+    changed(number, |mr| {
+        mr.head_commit = None;
+        mr.approval = Approval::default();
+        mr.pipeline = None;
+    })
+}
+
+fn approved_and_failed(head: &str) -> MergeRequestInfo {
+    changed(1, |mr| {
+        mr.head_commit = Some(head.repeat(40));
+        mr.pipeline = Some(PipelineState::Failed);
+    })
+}
+
+#[test]
+fn facts_that_an_answer_lacks_are_not_news_again_with_the_next_one() {
+    let pushed_unread = MergeRequestInfo {
+        head_commit: Some("2".repeat(40)),
+        ..unread(1)
+    };
+    let head_unread = MergeRequestInfo {
+        head_commit: None,
+        ..approved_and_failed("1")
+    };
+    let fresh_failure = News {
+        pipeline_failed: true,
+        ..News::default()
+    };
+    for (gap, next_head, expected) in [
+        (unread(1), "1", News::default()),
+        (pushed_unread, "2", fresh_failure),
+        (head_unread, "1", News::default()),
+    ] {
+        for gap_answer in [incomplete([gap.clone()]), open([gap])] {
+            let scene = Scene::with([approved_and_failed("1")]);
+            for change in scene.poll(gap_answer).changes {
+                assert_eq!(change.news, News::default());
+            }
+            let next = only_change(scene.poll(open([approved_and_failed(next_head)])));
+            assert_eq!(next.news, expected, "{next:?}");
+        }
+    }
+}
+
+#[test]
+fn review_request_is_no_news_again_after_an_answer_without_the_reviews() {
+    let both = |own_review: Option<ReviewState>| {
+        changed(1, |mr| {
+            mr.roles = Roles::ASSIGNEE;
+            mr.roles.reviewer = own_review.is_some();
+            mr.own_review = own_review;
+        })
+    };
+    let requested = || open([both(Some(ReviewState::Unreviewed))]);
+    let scene = Scene::with([both(None)]);
+    assert!(only_change(scene.poll(requested())).news.review_requested);
+
+    scene.poll(incomplete([both(None)]));
+    assert!(!only_change(scene.poll(requested())).news.review_requested);
+
+    // The request was withdrawn for certain, and is another one now.
+    scene.poll(open([both(None)]));
+    assert!(only_change(scene.poll(requested())).news.review_requested);
+}
+
+#[test]
+fn what_the_former_login_had_to_review_is_news_for_the_next_one() {
+    let as_ann = |merge_requests: Vec<MergeRequestInfo>| OpenMergeRequests {
+        user: "ann".into(),
+        ..open(merge_requests)
+    };
+    let scene = Scene::with([to_review(1)]);
+    assert!(scene.poll(as_ann(vec![])).is_baseline);
+    let requested = only_change(scene.poll(as_ann(vec![to_review(1)])));
+    assert!(requested.news.review_requested);
+}
+
+#[test]
+fn what_the_first_answer_could_not_read_is_no_news() {
+    let scene = Scene::empty();
+    assert!(scene.poll(incomplete([unread(1)])).is_baseline);
+    let read = only_change(scene.poll(open([approved_and_failed("1")])));
+    assert_eq!(read.news, News::default());
+    let next = only_change(scene.poll(open([approved_and_failed("2")])));
+    assert!(next.news.pipeline_failed);
+}
+
+#[test]
+fn one_that_cannot_be_looked_up_does_not_hold_up_the_others() {
+    let scene = Scene::with([merge_request(1), merge_request(2)]);
+    scene.api.has(1, Err(unreachable()));
+    scene.api.has(2, Ok(outcome(MergeRequestState::Merged)));
+    assert_eq!(scene.poll(open([])).interruption, Some(unreachable()));
+
+    scene.poll(open([]));
+
+    assert_eq!(scene.api.take_looked_up(), [1, 2, 1]);
+    assert_eq!(scene.statuses(), [(1, Some(Ready)), (2, None)]);
 }
 
 #[test]

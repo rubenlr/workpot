@@ -268,7 +268,7 @@ So with `GITLAB_TOKEN` and `GITLAB_HOST` set, `workpot mrs` says that other GitL
 - After each failure, the service waits twice as long for this host, from 3 up to 15 minutes. After a success it is back at 90 seconds. The wait also holds over a restart, except when a host answers and limits the requests only after that. Other hosts are not affected.
 - `workpot mrs --refresh` does not wait, for example when the VPN is up again. Only when the host limits the number of requests does it leave the host alone until the wait is over, and says so.
 - The first failure is a warning in the log, and those after it are there with `RUST_LOG=workpot_service=debug`.
-- After the machine starts or wakes up, the service waits a minute for the network and then polls each host once.
+- After the machine starts or wakes up, the service waits a minute for the network and then polls each host once. `next_attempt_at` in the JSON output does not include that minute.
 
 ### What is stored
 
