@@ -38,15 +38,54 @@ The first helpers are one library and three git commands:
 
 ## How to run this plan
 
-- Each step has a task for `rr-builder`, with the same number: `.ai/tasks/git-helpers/0001.md` to `0010.md`. The task says what to do in which order and when it is done; the rules stay in this file, and the task cites them. Git ignores `.ai/`, so the tasks exist only on the machine that planned them.
-- Run one task at a time and in order, for example `rr-builder --feature --task 1`. Start the next one from an up-to-date `master`, after the pull request of the previous one has merged.
-- **A merge publishes.** Every pull request that is merged to `master` is released without another approval (`docs/releasing.md`). Do not pass `--merge` or `--smerge` without a clear yes of the maintainer. S5 needs a yes of its own, because it adds a formula to the tap.
-- Commit this file with the pull request of S1.
-- **Check by the maintainer after S7:** compare the answers of `git base` with a few real repos, read-only. Do not start S8 before that. Real use of `git leftovers` may also change S6 to S10.
+Give an agent this file and ask it to implement the plan. That request authorizes it to push, open pull requests and merge **its own** pull requests of these steps, without asking again. **A merge publishes** (`docs/releasing.md`), so a run of the whole plan makes releases without any stop for approval.
+
+### Orchestration
+
+The main agent does not implement. It runs the steps in order, one subagent per step, and waits for each one before it starts the next.
+
+1. Fetch, and read the `status:` lines on `origin/master`. The next step is the first one that is not `done`. If an argument names a step, start there.
+2. Read the progress log. An unfinished entry for the step is resumed at its `stopped-phase`.
+3. Start one foreground subagent on the most capable model, at high effort for a step with `risk: high`. Its prompt holds the step's whole section, **Conventions**, **Verify**, **Caps**, the phases below and the phase to resume at. It works in this repo and returns one block: step, phase reached, branch, commits, pull request, merge commit, verdict, and decisions left for the maintainer.
+4. Append the block to the progress log. On success, check that `origin/master` shows the step as `done`. Then wait until the release of the merge has finished (release pull request merged, `release.yml` green) before the next step.
+5. At the end, report all blocks and all decisions left for the maintainer.
+
+### Phases of one step
+
+Skills come from the `rrraw` plugin. `s-git`, `s-coder` and `s-tester` are loaded with the Skill tool. `s-refactor`, `s-review` and `s-gh` do not allow that: read `skills/<name>/SKILL.md` in the installed plugin and follow it. Use no other coding, testing, review or shipping skills.
+
+| Phase       | Skill        | What happens                                                                                                    | Goes on when |
+| ----------- | ------------ | --------------------------------------------------------------------------------------------------------------- | ------------ |
+| `branch`    | `s-git`      | Clean tree; new branch `<type>/git-helpers-s<n>-<slug>` from the fetched `origin/master`                        | The branch exists |
+| `implement` | `s-coder`    | Build the **Deliverable**. Load the Rust rules. Commit                                                          | **Verify** passes |
+| `refactor`  | `s-refactor` | Changed files only (scope `MR`), epoch limit `refactor_cap`. Behaviour does not change. Commit                  | Status `complete`, **Verify** passes |
+| `tests`     | `s-tester`   | A test for every case under **Done when**; then look for untested changed code. At most `tests_cap` epochs      | No gap is left, **Verify** passes |
+| `review`    | `s-review`   | `--review --all --fix` against `origin/master`. Commit the fixes                                                | Decision `pass` or `warnings`, **Verify** passes |
+| `ship`      | `s-git`, `s-gh` | Set the step to `status: validating` and commit; push; open the pull request with the repo's template          | The pull request exists |
+| `fix`       | `s-gh`       | Wait for the checks; fix failing checks and review threads (`--fix --pr`). Never weaken a test or skip a hook   | Checks green, no open thread that blocks |
+| `merge`     | `s-gh`       | Commit `status: done` as the last commit, push, wait for the checks again, then `--smerge`. No `--admin`        | Merged |
+
+`s-gh` uses commands and templates of `s-ci` in the same plugin; load what it points to. In a subagent nobody can answer a question: where a skill would ask, take its documented safe default, or return a stop.
+
+### Stops
+
+The main agent resumes these by itself, at most three times per step: the network or GitHub is unreachable (poll `git ls-remote origin HEAD` for up to 60 minutes), checks that are still running, and a refactor that only lacks its confirming epoch.
+
+Everything else ends the step: **Verify** still red after its fix attempts, a cap reached with work left, a blocked merge, a failed release, a dirty tree, or a finding about security. The main agent then asks: continue after I intervene, abort, or skip this step. A skipped step leaves the later ones without its code; say so.
+
+## Progress log
+
+`.ai/implement-plan/2026-12-26-feat-git-helpers/ledger.md`
+
+## Caps
+
+refactor_cap: 10
+tests_cap: 10
 
 ## Conventions
 
 - Read `AGENTS.md` first; it applies to every step. A later step may rely on code that earlier steps have merged.
+- Production code follows the `rrraw:s-coder` skill, tests follow `rrraw:s-tester`, local git follows `rrraw:s-git`.
 - **Public repo.** No company names, hosts, group paths, real branch names, ticket keys or e-mail addresses in code, tests, docs, commits or pull requests. Use `git.example.com`, `acme/platform` and `ABC-123`.
 - **Crates:** all logic is in the library `crates/workpot-git`. The commands in `crates/workpot-git-cli` parse arguments, ask and print. `workpot-core` uses `workpot-git`, never the other way round. The library knows nothing about the catalog, the service, `gh` or `glab`.
 - **Git access:** reads use `git2` where it can; everything that writes uses the user's `git`. Branch names never go into a shell string.
@@ -79,7 +118,8 @@ Tests and pull requests:
 
 - Integration tests in `crates/<crate>/tests/*_test.rs` with real temporary repos and invented names. No network; a remote is a bare repo on disk. The tests do not read the config of the user or the system. Wait on conditions with a deadline, not on fixed sleeps.
 - Every case under **Done when** has a test. A branch that must be kept is tested for being kept.
-- Conventional Commits. Fill in `.github/pull_request_template.md`. Never edit the version or `CHANGELOG.md`.
+- Conventional Commits. Fill in `.github/pull_request_template.md`; the pull request is squashed, so its title and description become the commit on `master`. Never edit the version or `CHANGELOG.md`.
+- CI does not test pull requests on macOS, so run **Verify** on a Mac.
 - A change of behaviour updates the matching page in the same pull request. The git commands are described in `docs/git-commands.md`.
 
 ## Verify
@@ -119,6 +159,7 @@ Ideas only, no copied code. MIT allows copying if its notice is kept, but this r
 
 ### S1: Move the command runner into the new library workpot-git
 
+status: active
 
 #### Deliverable
 
@@ -154,6 +195,7 @@ The crate `workpot-git` exists and holds the runner for commands, moved from `in
 
 ### S2: List local branches with git leftovers
 
+status: active
 risk: high
 
 #### Deliverable
@@ -215,6 +257,7 @@ The library gets what all commands need:
 
 ### S3: Find branches that landed by squash or rebase
 
+status: active
 risk: high
 
 #### Deliverable
@@ -265,6 +308,7 @@ The comparison and the simulated merges follow "User config must not change resu
 
 ### S4: Delete finished branches with git leftovers --delete
 
+status: active
 risk: high
 
 #### Deliverable
@@ -304,6 +348,8 @@ Only `merged`, `squashed` and `stacked` can be deleted. `gone`, `new`, `local` a
 
 ### S5: Release the git commands as their own archive and Homebrew formula
 
+status: active
+risk: high
 
 #### Deliverable
 
@@ -334,6 +380,7 @@ Each release has a second archive per platform with the git commands, and the ex
 - `release_scripts_test.rs` packs and checks both archives, and updates both formulas in a temporary tap, also when only one of them is out of date.
 - The contract tests name both archives for both platforms, and the binary checks (glibc, platform) run for the new binaries as well.
 - `INSTALL.md` shows both installs.
+- Before the merge, `release.yml` passes when started by hand on the branch with `dry_run` and the tag `v0.0.0-smoke`.
 
 #### Out of scope
 
@@ -341,6 +388,7 @@ Each release has a second archive per platform with the git commands, and the ex
 
 ### S6: Find the base of a ref in the library
 
+status: active
 risk: high
 
 #### Deliverable
@@ -395,6 +443,7 @@ The library finds the base of a branch or commit R. The answer holds the base br
 
 ### S7: Show the base with the command git base
 
+status: active
 
 #### Deliverable
 
@@ -429,6 +478,7 @@ The command is part of the archive and the formula `workpot-git`, with a man pag
 
 ### S8: Update the current branch with git catchup
 
+status: active
 risk: high
 
 #### Deliverable
@@ -515,6 +565,7 @@ The command is part of the archive and the formula `workpot-git`, with a man pag
 
 ### S9: Rebase with git catchup --rebase
 
+status: active
 risk: high
 
 #### Deliverable
@@ -574,6 +625,7 @@ The output always lists the commits that were left out.
 
 ### S10: Catch up all open branches with git catchup --all
 
+status: active
 risk: high
 
 #### Deliverable
