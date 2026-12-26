@@ -12,7 +12,7 @@ Workpot is a local service and a command line tool for engineers who juggle many
 - **Follow your merge requests**: open merge requests from GitLab and pull requests from GitHub in one list, those that need you first, each with the worktree that has its branch. A desktop notification tells you about approvals, failed pipelines and review requests.
 - **Act from the terminal**: open, pull, push, switch branches, tag, pin, write notes, and convert between a normal checkout and a bare repo with worktrees.
 - **Build on it**: `--json` output for scripts, and a socket with change events for your own programs.
-- **Local only**: SQLite and a TOML config on your disk. No accounts, no cloud.
+- **Local only**: SQLite and a TOML config on your disk. No accounts, no cloud. Only `git` and your own `gh` and `glab` use the network.
 
 ```bash
 brew install rubenlr/workpot/workpot
