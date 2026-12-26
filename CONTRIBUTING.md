@@ -64,7 +64,6 @@ CI enforces the jobs in `.github/workflows/ci.yml`:
 | `test`          | `cargo test --workspace --all-targets` on Ubuntu                                                                      |
 | `coverage`      | Test coverage of all crates                                                                                           |
 | `sonarcloud`    | SonarCloud scan with that coverage. Fails when the quality gate fails                                                 |
-| `release-check` | Version and changelog, only for [release pull requests](#pull-requests-and-releases)                                  |
 
 There is no formatter for Markdown, YAML and TOML. Keep the style of the file that you edit.
 
@@ -112,15 +111,15 @@ Until the first successful PR analysis, SonarCloud shows no quality gate; after 
 - **PR title + description → squash commit** on `master` (repo setting, not ruleset). An admin sets it once: **Settings → General → Pull requests** → _Allow squash merging_ → **Default to pull request title and description**.
 
 - Write the **PR title** in [Conventional Commits](https://www.conventionalcommits.org/) form (`feat:`, `fix:`, `feat!:`, …) for readable squash commit messages.
-- **Feature PRs:** do not bump `version` or edit `CHANGELOG.md` — no release gate.
-- **Release PRs:** bump repo-root `version`, add a `## [X.Y.Z]` section to `CHANGELOG.md`, run `just version`, merge when **release-check** passes. Push to `master` tags and publishes when `version` exceeds the latest release.
+- **Version label:** add `v::minor` or `v::major` when the change needs more than a patch release. The PR title does not affect the version.
+- **Do not edit** the version or `CHANGELOG.md`. [tagpr](https://github.com/Songmu/tagpr) keeps a release PR open that does both; merging that PR publishes the release.
 
 See [docs/releasing.md](docs/releasing.md).
 
 ## Versioning and deprecation policy
 
-The workspace ships **one version** across all crates. Source of truth: repo-root `version` file, synced via `just version`.
+The workspace ships **one version** across all crates. The `version` file and `Cargo.toml` in the repo root hold it, and tagpr changes both.
 
-Releases are manual: you choose the semver in the shipping PR. It must be strictly greater than the latest `v*` tag. Conventional PR titles help you group changelog bullets; they do not auto-bump the version.
+A release is a patch unless a merged PR has the label `v::minor` or `v::major`. You decide when to release by merging the release PR.
 
 Breaking changes: document in the PR body and changelog; use `feat!:` / `BREAKING CHANGE:` per [SemVer](https://semver.org/) when you intentionally ship a breaking release.

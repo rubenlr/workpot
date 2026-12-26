@@ -1,0 +1,66 @@
+name: tagpr
+
+# On push to master: opens or updates the release pull request (.tagpr). When that pull request was
+# merged, creates the tag and the GitHub Release, then calls release.yml to build and publish.
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  tagpr:
+    name: release pull request or tag
+    runs-on: ubuntu-latest
+    # Every push gets its turn: a push that is dropped could be the merge of a release.
+    concurrency:
+      group: tagpr
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    outputs:
+      tag: ${{ steps.tagpr.outputs.tag }}
+      published: ${{ steps.assets.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: tagpr
+        uses: Songmu/tagpr@73186501bab29a71f1a712b7b2268ee84ba29ed4 # v1.22.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # tagpr reports the tag again when this run is repeated. A second build has other checksums
+      # than the formula in the tap.
+      - name: Look for published artifacts
+        id: assets
+        if: steps.tagpr.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tagpr.outputs.tag }}
+          EXPECTED: 4 # two tarballs and two checksum files
+        run: |
+          set -euo pipefail
+          count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
+          if [ "$count" -ge "$EXPECTED" ]; then
+            echo "$TAG already has $count files; not building it again"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build and publish artifacts
+    needs: tagpr
+    if: needs.tagpr.outputs.tag != '' && needs.tagpr.outputs.published == 'false'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tagpr.outputs.tag }}
+    secrets: inherit

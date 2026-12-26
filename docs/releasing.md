@@ -1,60 +1,46 @@
 # Releasing Workpot
 
-Manual version control — no Release Please, no separate release PR. Bump the version in the **same PR** you use to ship.
+[tagpr](https://github.com/Songmu/tagpr) keeps one **release PR** open with everything merged since the last release. Merge it to release; leave it open to wait.
 
-## Source of truth
+## Ship a release
 
-Repo-root [`version`](../version) holds the workspace semver (no `v` prefix), e.g. `0.0.2`.
+1. Merge feature PRs as usual. Each push to `master` updates the release PR, `chore(release): vX.Y.Z`.
+2. In the release PR, approve the workflows (**Approve workflows to run**). GitHub asks for this after every update, because the PR comes from the default token.
+3. Read the diff. You may edit `CHANGELOG.md` on the PR branch, for example to add upgrade notes. Do it last: later merges rebuild the branch, and tagpr carries your commits over only as far as possible.
+4. Merge it when CI is green.
 
-One command syncs every manifest and `Cargo.lock`:
+[`tagpr.yml`](../.github/workflows/tagpr.yml) then creates the tag and the GitHub Release, and calls [`release.yml`](../.github/workflows/release.yml) to build and upload the tarballs and update the Homebrew tap.
 
-```bash
-just version          # write/sync
-just version-check    # verify only (CI uses this via release-check)
-```
+## Choosing the version
 
-Updates: `crates/workpot-core/Cargo.toml`, `crates/workpot-service/Cargo.toml`, `crates/workpot-cli/Cargo.toml` (including the path dependencies between them), and `Cargo.lock`. In `Cargo.lock` only the workspace's own versions change; other crates are not upgraded.
+| Merged since the last release      | Next version |
+| ---------------------------------- | ------------ |
+| Any PR with the label `v::major`   | major        |
+| Else any PR with `v::minor`        | minor        |
+| Else                               | patch        |
 
-## Ship checklist
+PR titles and commit messages do not count, and neither do labels on Dependabot PRs. To choose more later, put the label `tagpr:minor` or `tagpr:major` on the release PR; the next push to `master` applies it. To set an exact version, edit `version` on the release PR, and `Cargo.toml` and `Cargo.lock` with it.
 
-1. Edit [`version`](../version) — must be **strictly greater** than the latest `v*` tag and than `master`'s current `version`.
-2. Add a `## [X.Y.Z]` section to [`CHANGELOG.md`](../CHANGELOG.md) with at least one `- ` bullet.
-3. Run `just version` and commit `version`, `CHANGELOG.md`, and all synced files.
-4. Merge when CI is green (including **release-check**).
+## Where the version lives
 
-On push to `master`, [`release-publish.yml`](../.github/workflows/release-publish.yml) compares `version` to the latest tag. If it increased, it creates tag `vX.Y.Z`, a GitHub Release from the changelog section, then chains [`release.yml`](../.github/workflows/release.yml) to build and upload the tarballs and update the Homebrew tap.
+| File         | Changed by                                                            |
+| ------------ | --------------------------------------------------------------------- |
+| `version`    | tagpr. Decides the tag                                                |
+| `Cargo.toml` | tagpr, in `[workspace.package]`. All crates inherit it                |
+| `Cargo.lock` | `cargo update --workspace`, which changes only the workspace's crates |
 
-**Feature PRs** that do not touch `version` or `CHANGELOG.md`: `release-check` skips — no bump required.
+[`.tagpr`](../.tagpr) lists them. tagpr replaces only the **first** match in a file, so no crate manifest may repeat the version. A test in `crates/workpot-cli/tests/distribution_contract.rs` checks that, and that `version` and `Cargo.toml` agree.
 
 ## Flow
 
 ```mermaid
 flowchart LR
-  subgraph pr [Release PR]
-    V[Edit version]
-    C[Edit CHANGELOG]
-    J[just version]
-    V --> J
-    C --> J
-    J --> CI[release-check]
-  end
-  CI --> Merge[Merge to master]
-  Merge --> Pub[release-publish]
-  Pub -->|"version gt latest tag"| Tag["tag vX.Y.Z + GitHub Release"]
+  F[Merge feature PRs] --> T[tagpr.yml]
+  T --> P["release PR: version, Cargo.toml, Cargo.lock, CHANGELOG"]
+  P -->|you merge it| T2[tagpr.yml]
+  T2 --> Tag["tag vX.Y.Z + GitHub Release"]
   Tag --> Bin[release.yml: 2 tarballs + checksums + tap-update]
 ```
-
-## PR gate: release-check
-
-When a PR changes `version` or `CHANGELOG.md`, CI runs `scripts/check-release-pr.sh`:
-
-| Check                 | Rule                                                                  |
-| --------------------- | --------------------------------------------------------------------- |
-| Skip                  | No `version` or `CHANGELOG.md` in PR diff                             |
-| Not below any release | `version` > latest `v*` tag (if any)                                  |
-| Ahead of master       | `version` > `origin/master:version`                                   |
-| Sync drift            | All manifests and `Cargo.lock` match `version` (`just version-check`) |
-| Release notes         | `## [version]` with at least one `- ` bullet before the next `## [`   |
 
 ## Artifacts per release
 
@@ -97,8 +83,7 @@ If any of these three disagree on tag or artifact names, treat the release as fa
 | Phase        | Trigger                                                                         | Proves                                                                                      | Does not create                 |
 | ------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------- |
 | **Smoke**    | [release.yml](../.github/workflows/release.yml), started by hand with `dry_run` | Both targets build, the four files are right, and the tap update works on a copy of the tap | Tag, GitHub Release, tap commit |
-| **PR**       | `release-check` (when bumping version)                                          | Version sync + changelog                                                                    | Tag                             |
-| **master**   | [release-publish.yml](../.github/workflows/release-publish.yml) on version bump | Tag + GitHub Release + artifact upload + tap update                                         | —                               |
+| **Release**  | [tagpr.yml](../.github/workflows/tagpr.yml) after the release PR is merged      | Tag + GitHub Release + artifact upload + tap update                                         | —                               |
 | **Recovery** | `workflow_dispatch` on `release.yml`                                            | Re-upload artifacts for existing tag                                                        | New version                     |
 
 ### Smoke build (`dry_run`)
@@ -117,6 +102,7 @@ gh workflow run release.yml --ref <branch> -f tag=v0.0.0-smoke -f dry_run=true
 | Tag + GitHub Release exist, but re-running does not help | **Actions → release → Run workflow** — set `tag` to `vX.Y.Z`, `dry_run` false               |
 | Only the tap update failed                               | Re-run the failed job. It changes nothing if the tap already has the release or a newer one |
 | A release script or the formula template has a bug       | Fix it and release a new patch version, because both are taken from the tag                 |
+| The whole tagpr run is started again after a release     | It skips the build when the release has all four files                                      |
 | Wrong tag vs `version` file                              | The `ensure-master` job fails (expected)                                                    |
 | Re-test the build from a branch                          | Start the smoke build by hand (see above)                                                   |
 
@@ -128,15 +114,15 @@ Do **not** push `v*` tags manually for routine releases.
 
 | Workflow                                                        | Role                                                                                     |
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [release-publish.yml](../.github/workflows/release-publish.yml) | Push to `master` → tag + GitHub Release + chain `release.yml` when `version` increases   |
+| [tagpr.yml](../.github/workflows/tagpr.yml)                     | Push to `master` → release PR; after its merge, tag + GitHub Release + `release.yml`     |
 | [release.yml](../.github/workflows/release.yml)                 | Smoke build (`dry_run`), macOS and Linux build, `gh release upload`, Homebrew tap update |
-| [ci.yml](../.github/workflows/ci.yml)                           | PR tests, coverage, SonarCloud, release-check. Push to `master` → SonarCloud scan        |
+| [ci.yml](../.github/workflows/ci.yml)                           | PR tests, coverage, SonarCloud. Push to `master` → SonarCloud scan                       |
 
 ## Squash commit = PR title + description
 
 An admin sets this once: **Settings → General → Pull requests** → _Allow squash merging_ → **Default to pull request title and description**.
 
-Conventional **PR titles** (`feat:`, `fix:`, …) group changelog entries you write manually; they do not auto-bump the version.
+PR titles become the changelog entries, so write them for readers of the changelog.
 
 ## Distribution: Homebrew formula
 

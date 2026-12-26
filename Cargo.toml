@@ -3,6 +3,9 @@ members = ["crates/workpot-core", "crates/workpot-service", "crates/workpot-cli"
 resolver = "2"
 
 [workspace.package]
+# tagpr bumps the first match in this file, so the version stays above everything else.
+version = "0.2.0"
+publish = false
 edition = "2024"
 rust-version = "1.100"
 license = "Unlicense"

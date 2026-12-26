@@ -33,6 +33,8 @@ exceptions = []
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# The crates depend on each other by path only, and are not published.
+allow-wildcard-paths = true
 deny = []
 
 [sources]

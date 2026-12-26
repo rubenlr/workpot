@@ -1,0 +1,5 @@
+# Which pull requests the generated release notes and CHANGELOG.md leave out.
+changelog:
+  exclude:
+    labels:
+      - tagpr

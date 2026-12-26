@@ -1,0 +1,8 @@
+[tagpr]
+	releaseBranch = master
+	versionFile = version,Cargo.toml
+	vPrefix = true
+	majorLabels = v::major
+	minorLabels = v::minor
+	postVersionCommand = cargo update --workspace
+	template = .github/tagpr-template.md

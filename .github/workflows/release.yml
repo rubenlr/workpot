@@ -2,7 +2,7 @@ name: release
 
 # Builds the `workpot` CLI for macOS (arm64) and Linux (x86_64) as tarballs with checksums,
 # then uploads them to an existing GitHub Release and updates the Homebrew tap.
-# Invoked by: release-publish.yml (after tagging) or workflow_dispatch (dry_run for a smoke build).
+# Invoked by: tagpr.yml (after tagging) or workflow_dispatch (dry_run for a smoke build).
 # Not run on pull requests: they do not use macOS runners.
 
 on:
