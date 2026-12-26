@@ -159,7 +159,7 @@ Ideas only, no copied code. MIT allows copying if its notice is kept, but this r
 
 ### S1: Move the command runner into the new library workpot-git
 
-status: active
+status: validating
 
 #### Deliverable
 
