@@ -1,7 +1,7 @@
 //! Merge requests from the GraphQL API of GitLab.
 
 use super::graphql::{Answer, Variable};
-use super::mr_lists::{Ask, Context, Dialect, ListSpec, MAX_PEOPLE, text, time};
+use super::mr_lists::{Ask, Context, Dialect, ListQuery, ListSpec, MAX_PEOPLE, text, time};
 use super::{RemoteError, mr_lists};
 use crate::domain::config::RemoteHost;
 use crate::domain::merge_request::{
@@ -72,21 +72,10 @@ query($project: ID!, $number: String!) {
   }
 }";
 
-struct GitLab<'a> {
-    host: &'a RemoteHost,
-}
-
-pub(super) fn open_merge_requests(
-    host: &RemoteHost,
-    ask: Ask<'_>,
-) -> Result<OpenMergeRequests, RemoteError> {
-    mr_lists::open_merge_requests(&GitLab { host }, host, ask)
-}
-
-impl Dialect for GitLab<'_> {
-    const QUERY: &'static str = OPEN_QUERY;
-    const OPTIONAL_FIELDS: &'static [&'static str] = &OPTIONAL_FIELDS;
-    const LISTS: &'static [ListSpec] = &[
+static LIST_QUERY: ListQuery = ListQuery {
+    text: OPEN_QUERY,
+    optional_fields: &OPTIONAL_FIELDS,
+    lists: &[
         ListSpec {
             field: "authoredMergeRequests",
             include_variable: "withAuthored",
@@ -105,7 +94,24 @@ impl Dialect for GitLab<'_> {
             cursor_variable: "review",
             roles: Roles::REVIEWER,
         },
-    ];
+    ],
+};
+
+struct GitLab<'a> {
+    host: &'a RemoteHost,
+}
+
+pub(super) fn open_merge_requests(
+    host: &RemoteHost,
+    ask: Ask<'_>,
+) -> Result<OpenMergeRequests, RemoteError> {
+    mr_lists::open_merge_requests(&GitLab { host }, host, ask)
+}
+
+impl Dialect for GitLab<'_> {
+    fn query(&self) -> &'static ListQuery {
+        &LIST_QUERY
+    }
 
     fn logged_in_user(&self, answer: &Answer) -> Result<String, RemoteError> {
         logged_in_user(self.host, answer)
@@ -341,11 +347,14 @@ mod tests {
 
     #[test]
     fn each_optional_field_can_be_left_out_alone() {
-        mr_lists::tests::check_optional_fields::<GitLab>(&[
-            ("headPipeline", 2),
-            ("mergeRequestInteraction", 2),
-            ("reviewState", 2),
-        ]);
+        mr_lists::tests::check_optional_fields(
+            &LIST_QUERY,
+            &[
+                ("headPipeline", 2),
+                ("mergeRequestInteraction", 2),
+                ("reviewState", 2),
+            ],
+        );
     }
 
     #[test]

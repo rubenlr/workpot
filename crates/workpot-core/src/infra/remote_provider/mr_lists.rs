@@ -23,13 +23,7 @@ pub(super) type Ask<'a> = &'a dyn Fn(&str, &[Variable<'_>]) -> Result<Answer, Re
 
 /// What a host calls things.
 pub(super) trait Dialect {
-    /// Every one of the optional fields has a line of its own, see [`without_fields`]. The
-    /// variables are `$first`, `$people` and the two of each list.
-    const QUERY: &'static str;
-    /// Fields that not every version and edition of the host has. It rejects the whole query for
-    /// one that it does not know, so the query is repeated without it.
-    const OPTIONAL_FIELDS: &'static [&'static str];
-    const LISTS: &'static [ListSpec];
+    fn query(&self) -> &'static ListQuery;
 
     fn logged_in_user(&self, answer: &Answer) -> Result<String, RemoteError>;
 
@@ -38,6 +32,16 @@ pub(super) trait Dialect {
 
     /// `None` when something is missing that every merge request has.
     fn read(&self, node: &Value, context: &Context<'_>) -> Option<MergeRequestInfo>;
+}
+
+pub(super) struct ListQuery {
+    /// Every one of the optional fields has a line of its own, see [`without_fields`]. The
+    /// variables are `$first`, `$people` and the two of each list.
+    pub text: &'static str,
+    /// Fields that not every version and edition of the host has. It rejects the whole query for
+    /// one that it does not know, so the query is repeated without it.
+    pub optional_fields: &'static [&'static str],
+    pub lists: &'static [ListSpec],
 }
 
 /// One of the lists of a query, each with pages of its own.
@@ -112,12 +116,13 @@ pub(super) fn open_merge_requests<D: Dialect>(
     host: &RemoteHost,
     ask: Ask<'_>,
 ) -> Result<OpenMergeRequests, RemoteError> {
-    let mut lists: Vec<List> = D::LISTS.iter().map(List::new).collect();
+    let query = dialect.query();
+    let mut lists: Vec<List> = query.lists.iter().map(List::new).collect();
     let mut found = Found::default();
     let mut omitted = Vec::new();
     let mut user = String::new();
     for _ in 0..MAX_PAGES {
-        let answer = ask_for_page::<D>(ask, &lists, &mut omitted)?;
+        let answer = ask_for_page(query, ask, &lists, &mut omitted)?;
         user = dialect.logged_in_user(&answer)?;
         if !answer.errors.is_empty() {
             found.is_missing(format!("the host reported errors: {}", answer.reason()));
@@ -171,7 +176,8 @@ fn read_nodes<'a, D: Dialect>(
 
 /// Ask for the next page of every list that has one. Adds fields that the host does not know to
 /// `omitted`, for the pages to come.
-fn ask_for_page<D: Dialect>(
+fn ask_for_page(
+    query: &ListQuery,
     ask: Ask<'_>,
     lists: &[List],
     omitted: &mut Vec<String>,
@@ -187,13 +193,13 @@ fn ask_for_page<D: Dialect>(
         }
     }
     loop {
-        let answer = ask(&without_fields(D::QUERY, omitted), &variables)?;
+        let answer = ask(&without_fields(query.text, omitted), &variables)?;
         if answer.unknown_fields.is_empty() {
             return Ok(answer);
         }
         let known = omitted.len();
         for field in &answer.unknown_fields {
-            if D::OPTIONAL_FIELDS.contains(&field.as_str()) && !omitted.contains(field) {
+            if query.optional_fields.contains(&field.as_str()) && !omitted.contains(field) {
                 omitted.push(field.clone());
             }
         }
@@ -271,22 +277,21 @@ pub(super) mod tests {
     use super::*;
 
     /// `more_words` has the fields whose line has more than one word.
-    pub(in super::super) fn check_optional_fields<D: Dialect>(more_words: &[(&str, usize)]) {
-        let count_words = |query: &str| {
-            query
-                .split(|c: char| !c.is_ascii_alphanumeric())
+    pub(in super::super) fn check_optional_fields(query: &ListQuery, more_words: &[(&str, usize)]) {
+        let count_words = |text: &str| {
+            text.split(|c: char| !c.is_ascii_alphanumeric())
                 .filter(|word| !word.is_empty())
                 .count()
         };
-        for field in D::OPTIONAL_FIELDS {
-            let query = without_fields(D::QUERY, &[field.to_string()]);
+        for field in query.optional_fields {
+            let shorter = without_fields(query.text, &[field.to_string()]);
             let expected = more_words.iter().find(|(name, _)| name == field);
             assert_eq!(
-                count_words(D::QUERY) - count_words(&query),
+                count_words(query.text) - count_words(&shorter),
                 expected.map_or(1, |(_, words)| *words),
                 "{field}"
             );
-            let count = |c| query.matches(c).count();
+            let count = |c| shorter.matches(c).count();
             assert_eq!(count('{'), count('}'), "{field}");
         }
     }

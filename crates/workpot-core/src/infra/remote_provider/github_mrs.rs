@@ -1,7 +1,7 @@
 //! Pull requests from the GraphQL API of GitHub.
 
 use super::graphql::{Answer, Variable};
-use super::mr_lists::{Ask, Context, Dialect, ListSpec, text, time};
+use super::mr_lists::{Ask, Context, Dialect, ListQuery, ListSpec, text, time};
 use super::{RemoteError, mr_lists};
 use crate::domain::config::RemoteHost;
 use crate::domain::merge_request::{
@@ -74,19 +74,10 @@ query($owner: String!, $name: String!, $number: Int!) {
 /// The only list that tells that a team of the user was asked.
 const REVIEW_REQUESTED: &str = "review";
 
-struct GitHub;
-
-pub(super) fn open_merge_requests(
-    host: &RemoteHost,
-    ask: Ask<'_>,
-) -> Result<OpenMergeRequests, RemoteError> {
-    mr_lists::open_merge_requests(&GitHub, host, ask)
-}
-
-impl Dialect for GitHub {
-    const QUERY: &'static str = OPEN_QUERY;
-    const OPTIONAL_FIELDS: &'static [&'static str] = &OPTIONAL_FIELDS;
-    const LISTS: &'static [ListSpec] = &[
+static LIST_QUERY: ListQuery = ListQuery {
+    text: OPEN_QUERY,
+    optional_fields: &OPTIONAL_FIELDS,
+    lists: &[
         ListSpec {
             field: "authored",
             include_variable: "withAuthored",
@@ -111,7 +102,22 @@ impl Dialect for GitHub {
             cursor_variable: "reviewed",
             roles: Roles::REVIEWER,
         },
-    ];
+    ],
+};
+
+struct GitHub;
+
+pub(super) fn open_merge_requests(
+    host: &RemoteHost,
+    ask: Ask<'_>,
+) -> Result<OpenMergeRequests, RemoteError> {
+    mr_lists::open_merge_requests(&GitHub, host, ask)
+}
+
+impl Dialect for GitHub {
+    fn query(&self) -> &'static ListQuery {
+        &LIST_QUERY
+    }
 
     fn logged_in_user(&self, answer: &Answer) -> Result<String, RemoteError> {
         match text(&answer.data["viewer"], "login") {
@@ -439,9 +445,9 @@ mod tests {
 
     #[test]
     fn each_optional_field_can_be_left_out_alone() {
-        mr_lists::tests::check_optional_fields::<GitHub>(&[
-            ("statusCheckRollup", 2),
-            ("viewerLatestReview", 2),
-        ]);
+        mr_lists::tests::check_optional_fields(
+            &LIST_QUERY,
+            &[("statusCheckRollup", 2), ("viewerLatestReview", 2)],
+        );
     }
 }
