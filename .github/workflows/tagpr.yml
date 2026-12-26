@@ -1,7 +1,11 @@
 name: tagpr
 
-# On push to master: opens or updates the release pull request (.tagpr). When that pull request was
-# merged, creates the tag and the GitHub Release, then calls release.yml to build and publish.
+# On push to master: opens or updates the release pull request (.tagpr) and lets GitHub merge it once
+# its checks pass. When that pull request was merged, creates the tag and the GitHub Release, then
+# calls release.yml to build and publish.
+#
+# RELEASE_TOKEN is a personal access token: a pull request or a merge made with GITHUB_TOKEN starts
+# no workflow, so CI would wait for an approval and the merge would tag nothing.
 
 on:
   push:
@@ -33,7 +37,14 @@ jobs:
       - id: tagpr
         uses: Songmu/tagpr@73186501bab29a71f1a712b7b2268ee84ba29ed4 # v1.22.1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Merge the release pull request when its checks pass
+        if: steps.tagpr.outputs.pull_request != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          PR: ${{ fromJSON(steps.tagpr.outputs.pull_request || '{}').number }}
+        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --auto
 
       # tagpr reports the tag again when this run is repeated. A second build has other checksums
       # than the formula in the tap.

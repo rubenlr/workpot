@@ -1,15 +1,20 @@
 # Releasing Workpot
 
-[tagpr](https://github.com/Songmu/tagpr) keeps one **release PR** open with everything merged since the last release. Merge it to release; leave it open to wait.
+Every PR merged to `master` is released. [tagpr](https://github.com/Songmu/tagpr) opens a **release PR**, `chore(release): vX.Y.Z`, and GitHub merges it when its checks pass. Nobody approves it.
 
 ## Ship a release
 
-1. Merge feature PRs as usual. Each push to `master` updates the release PR, `chore(release): vX.Y.Z`.
-2. In the release PR, approve the workflows (**Approve workflows to run**). GitHub asks for this after every update, because the PR comes from the default token.
-3. Read the diff. You may edit `CHANGELOG.md` on the PR branch, for example to add upgrade notes. Do it last: later merges rebuild the branch, and tagpr carries your commits over only as far as possible.
-4. Merge it when CI is green.
+Merge a feature PR. [`tagpr.yml`](../.github/workflows/tagpr.yml) opens the release PR and turns on auto-merge. After that merge it creates the tag and the GitHub Release, and calls [`release.yml`](../.github/workflows/release.yml) to build and upload the tarballs and update the Homebrew tap. PRs merged while a release PR is still open go into the same release.
 
-[`tagpr.yml`](../.github/workflows/tagpr.yml) then creates the tag and the GitHub Release, and calls [`release.yml`](../.github/workflows/release.yml) to build and upload the tarballs and update the Homebrew tap.
+To hold a release, turn off auto-merge on the release PR. The next push to `master` turns it on again.
+
+## Setup
+
+An admin does this once:
+
+- **Secret `RELEASE_TOKEN`:** a fine-grained personal access token for this repository with _Contents_ and _Pull requests_ read and write, and _Issues_ read. Renew it before it expires.
+- **Settings → General → Pull requests** → _Allow auto-merge_.
+- **Branch ruleset of `master`:** require the status checks `code-quality (ubuntu-latest)`, `test (ubuntu-latest)`, `coverage` and `sonarcloud`. Auto-merge waits only for what the ruleset requires.
 
 ## Choosing the version
 
@@ -19,7 +24,7 @@
 | Else any PR with `v::minor`        | minor        |
 | Else                               | patch        |
 
-PR titles and commit messages do not count, and neither do labels on Dependabot PRs. To choose more later, put the label `tagpr:minor` or `tagpr:major` on the release PR; the next push to `master` applies it. To set an exact version, edit `version` on the release PR, and `Cargo.toml` and `Cargo.lock` with it.
+PR titles and commit messages do not count, and neither do labels on Dependabot PRs. Label the feature PR before you merge it: the release PR does not wait for you.
 
 ## Where the version lives
 
@@ -37,7 +42,7 @@ PR titles and commit messages do not count, and neither do labels on Dependabot 
 flowchart LR
   F[Merge feature PRs] --> T[tagpr.yml]
   T --> P["release PR: version, Cargo.toml, Cargo.lock, CHANGELOG"]
-  P -->|you merge it| T2[tagpr.yml]
+  P -->|checks pass, auto-merge| T2[tagpr.yml]
   T2 --> Tag["tag vX.Y.Z + GitHub Release"]
   Tag --> Bin[release.yml: 2 tarballs + checksums + tap-update]
 ```

@@ -326,6 +326,15 @@ fn tagpr_yml_calls_the_release_workflow_for_a_new_tag() {
     assert_path_missing(".github/workflows/release-artifacts.yml");
 }
 
+/// With GITHUB_TOKEN the release pull request would get no CI, and its merge would tag nothing.
+#[test]
+fn tagpr_yml_merges_the_release_pull_request_with_the_release_token() {
+    let text = workflow_text("tagpr.yml");
+    assert!(text.contains("GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}"));
+    assert!(text.contains("GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}"));
+    assert!(text.contains("gh pr merge \"$PR\" --repo \"$GITHUB_REPOSITORY\" --squash --auto\n"));
+}
+
 /// Cargo reads the version from `Cargo.toml`, and the release takes its tag from `version`.
 #[test]
 fn version_file_and_cargo_agree() {
