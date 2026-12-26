@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.package]
 # tagpr bumps the first match in this file, so the version stays above everything else.
-version = "0.2.1"
+version = "0.2.2"
 publish = false
 edition = "2024"
 rust-version = "1.100"
