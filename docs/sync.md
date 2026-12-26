@@ -170,7 +170,7 @@ The remote catalog runs first (so fresh clones are picked up), then the local ca
 
 Point Workpot at a GitHub org/user or a GitLab group and every repo under it appears in the catalog **without being cloned**. GitLab groups are indexed recursively, subgroups included.
 
-Workpot never handles credentials: it shells out to the `gh` / `glab` CLIs you already have, so you must be logged in for the host (`gh auth login`, `glab auth login --hostname <host>`). A missing CLI or login is reported as a soft per-source error. The service looks for the CLIs in `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` as well as `PATH`.
+Workpot never handles credentials: it shells out to the `gh` / `glab` CLIs you already have, so you must be logged in for the host (`gh auth login`, `glab auth login --hostname <host>`). A missing CLI or login is reported as a soft per-source error. [FEATURES.md](FEATURES.md#merge-requests) says where the service looks for the CLIs.
 
 ```bash
 workpot remotes add acme/platform --provider gitlab --host gitlab.example.com \

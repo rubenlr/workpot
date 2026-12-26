@@ -32,6 +32,8 @@ You can edit `config.toml` at any time, with any editor. It may be a symbolic li
 
 ## Configuration file structure
 
+A key that is not in your file has its default, so a new version needs no change of the file. Only `watch_roots` has to be there.
+
 Inline comments in generated `config.toml` files are sourced from [`crates/workpot-core/src/infra/settings.template.toml`](crates/workpot-core/src/infra/settings.template.toml).
 
 ```toml

@@ -978,6 +978,8 @@ As built:
 
 ### S20: Release 0.2.0 with MR tracking
 
+status: done
+
 #### Deliverable
 
 A release pull request for 0.2.0 with MR status, `workpot mrs` and notifications.

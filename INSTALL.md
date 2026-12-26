@@ -22,6 +22,8 @@ The second command keeps the service running and starts it again at login. You c
 
 If such a service is already running, the one from Homebrew waits for it to end. Hand over with `workpot serve --stop`. `workpot status` shows what is running.
 
+For merge requests and remote sources, log in to your hosts with `glab auth login --hostname <host>` or `gh auth login`. The service then asks these hosts for your open merge requests every 90 seconds, and shows [notifications](docs/FEATURES.md#notifications) about them. On macOS you may have to allow these first. Both can be [turned off](SETTINGS.md#merge-request-settings).
+
 The service writes to `$(brew --prefix)/var/log/workpot.log`. Its `PATH` holds the Homebrew and system directories only, not the ones from your shell profile; see [docs/FEATURES.md](docs/FEATURES.md#service) for what that means for git hooks.
 
 ## Switch from the menu-bar app (0.0.9 or older)
@@ -47,6 +49,8 @@ brew services restart workpot
 ```
 
 `brew upgrade` replaces the binary but does not restart the service, so the old version keeps running until the second command. If you do not use `brew services`, run `workpot serve --stop` instead; the next command starts the new version.
+
+The first start of a new version can change the catalog. It keeps your data, but an older version may refuse to open the catalog after that. The [changelog](CHANGELOG.md) says when this is so.
 
 ## Stop
 

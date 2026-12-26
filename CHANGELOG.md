@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+Workpot now follows your merge requests on GitLab and pull requests on GitHub, both called MR here. `workpot mrs` lists them, and the service tells you on your desktop when something happens to them.
+
+### Upgrade from 0.1.0
+
+```bash
+brew upgrade workpot
+brew services restart workpot
+```
+
+If you do not use `brew services`, run `workpot serve --stop` instead of the second command. Until then, the old service keeps running, and `workpot mrs` fails with a hint to restart it.
+
+The first start of 0.2.0 changes the catalog (from version 3 to 6) and keeps your repos, tags, pins, notes and aliases. **0.1.0 cannot open the catalog after that.**
+
+Coming from 0.0.9 or older? Follow [these steps](https://github.com/rubenlr/workpot/blob/v0.2.0/INSTALL.md#switch-from-the-menu-bar-app-009-or-older) instead, and read the [notes of 0.1.0](https://github.com/rubenlr/workpot/releases/tag/v0.1.0).
+
+### Workpot now contacts your hosts by itself
+
+Every 90 seconds, the service asks each host of a repo in your catalog, or of a `[[remotes]]` source, for your open MRs, if you are logged in there with `gh` or `glab`. It needs no setup and only reads. To turn it off, add this to `config.toml`, also before the upgrade:
+
+```toml
+[merge_requests]
+poll_seconds = 0
+```
+
+### Added
+
+- **`workpot mrs`** — the open MRs that you wrote, are assigned to or are asked to review, those that need you first. Each has one status (`needs you`, `failing`, `ready`, `waiting` or `draft`) and the checkout or worktree that has its branch. MRs from Renovate and Dependabot have a section of their own. `--refresh` asks the hosts at once, and `--json` is for scripts. It needs a login: `glab auth login --hostname <host>` or `gh auth login`.
+- **Offline** — when a host cannot be reached, `workpot mrs` shows what it told last and how old that is, and still exits with 0. The service then waits longer before it asks that host again, up to 15 minutes.
+- **MRs in other commands** — `workpot list` and `search` show them after a repo that has the branch checked out, such as `(!27 ready)`, and `workpot status` shows when each host last answered. With `--json`, the new keys are `merge_requests` for each repo, and `merge_request_hosts` and `notifications` in `status`.
+- **Desktop notifications** — when an MR of yours gets the last approval that it needs, when its pipeline fails, and when somebody asks for your review. More than three from one answer of a host become one, and MRs from Renovate and Dependabot never cause any. On macOS they come from "Script Editor": if you see none, allow its notifications in System Settings > Notifications. Linux needs `notify-send`. `workpot status` says when the last one could not be shown, but cannot tell when macOS blocks them.
+- **Settings** — `poll_seconds` under `[merge_requests]` (30 to 3600, 0 turns polling off), and `enabled = false` under `[notifications]` turns notifications off. Both count within seconds, without a restart.
+- **API** — the methods `mrs.list` and `mrs.refresh`, and the event `mr.changed`. The protocol number is still 1. See [docs/api.md](https://github.com/rubenlr/workpot/blob/v0.2.0/docs/api.md).
+
+### Changed
+
+- **`gh` and `glab` are found in more places** — Linuxbrew and the shims of `mise` as well, also when the service has a short `PATH`.
+- **No telemetry from `gh` and `glab`** when Workpot runs them.
+
+### Fixed
+
+- **`--prune-local` could delete the clone of a repo that still exists.** When `glab` got a 404 while it renewed its login, and its next request worked, Workpot took the 404 as "the repo does not exist". If the repo was also missing from the list of its group, `workpot sync --prune-local` or `workpot sync remote --prune-local` could delete a clean, fully pushed clone, with the files in it that git ignores. Such a 404 now keeps the clone.
+- **A missing connection or a rate limit** is reported as such. A proxy that wants a login, and the rate limit of GitHub, were reported as a missing login before.
+
+### Security
+
+- **Passwords and tokens in error messages of `gh` and `glab`** are replaced with `***` where Workpot recognises them. Before, a failed sync of a remote source could write them unchanged to the log and to the catalog, and `workpot sync` printed them. The upgrade does not remove old messages: if you find a token in one, revoke it.
+
 ## [0.1.0] - 2026-12-26
 
 Workpot is now a local service with the `workpot` command as its client, on macOS and Linux. The tray app is gone.

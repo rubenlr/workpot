@@ -1,6 +1,6 @@
 [package]
 name = "workpot-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -22,8 +22,8 @@ log = "0.4"
 rustix = { version = "1.1", features = ["process", "termios"] }
 serde = { version = "1.0.228", features = ["derive"] }
 unicode-width = "0.2"
-workpot-core = { path = "../workpot-core", version = "0.1.0" }
-workpot-service = { path = "../workpot-service", version = "0.1.0" }
+workpot-core = { path = "../workpot-core", version = "0.2.0" }
+workpot-service = { path = "../workpot-service", version = "0.2.0" }
 
 [dev-dependencies]
 assert_cmd = "2"
