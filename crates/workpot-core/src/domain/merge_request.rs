@@ -22,6 +22,7 @@ pub struct MergeRequestInfo {
     pub state: MergeRequestState,
     pub draft: Option<bool>,
     pub source_branch: String,
+    pub target_branch: Option<String>,
     /// Project of the source branch: another one than the target for a fork. `None` when it was
     /// deleted or is hidden from the user.
     pub source_project: Option<ProjectRef>,

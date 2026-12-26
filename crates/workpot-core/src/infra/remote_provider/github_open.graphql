@@ -11,7 +11,7 @@ fragment page on SearchResultItemConnection {
   nodes { ...pr }
 }
 fragment pr on PullRequest {
-  number title url state isDraft headRefName headRefOid updatedAt mergedAt
+  number title url state isDraft headRefName headRefOid baseRefName updatedAt mergedAt
   reviewDecision
   mergeable
   mergeStateStatus

@@ -15,6 +15,7 @@ CREATE TABLE merge_requests (
   state TEXT NOT NULL,
   draft INTEGER,
   source_branch TEXT NOT NULL,
+  target_branch TEXT,
   source_project_path TEXT,
   source_project_url TEXT,
   head_commit TEXT,

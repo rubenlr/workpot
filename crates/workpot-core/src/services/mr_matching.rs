@@ -133,8 +133,8 @@ impl Head {
         }
     }
 
-    fn is_on_default_branch(&self) -> bool {
-        self.branch.as_deref().is_some_and(is_default_branch)
+    fn is_on(&self, branch: Option<&str>) -> bool {
+        branch.is_some() && self.branch.as_deref() == branch
     }
 }
 
@@ -146,7 +146,6 @@ fn is_default_branch(name: &str) -> bool {
 struct RemoteBranch {
     git_common_dir: PathBuf,
     project: Option<String>,
-    remote: String,
     tip: Option<String>,
 }
 
@@ -190,16 +189,19 @@ impl Catalog {
         for (name, id) in remote_names(conn)? {
             projects.entry(name).or_default().insert(id);
         }
+        let checked_out = heads.iter().filter_map(|head| head.branch.as_deref());
         let branches: BTreeSet<&str> = merge_requests
             .iter()
             .map(|merge_request| merge_request.source_branch.as_str())
+            .chain(checked_out.filter(|name| !is_default_branch(name)))
             .collect();
+        let remote_branches = remote_branches(conn, &branches)?;
         Ok(Self {
             heads,
             heads_by_branch,
             projects,
             projects_by_repo: projects_by_repo(conn)?,
-            remote_branches: remote_branches(conn, &branches)?,
+            remote_branches,
         })
     }
 
@@ -210,11 +212,11 @@ impl Catalog {
             .on_branch(&merge_request.source_branch)
             .filter(|head| {
                 self.is_in(head, &source.projects)
-                    && (head.is_at(commit) || !self.is_ambiguous(head, merge_request, &source))
+                    && !self.can_be_of_target(head, merge_request, &source)
             })
             .collect();
         if source.is_other_project {
-            found.extend(self.at_commit_of_unknown_fork(commit, &source));
+            found.extend(self.at_commit_of_unknown_fork(merge_request, &source));
         }
         if found.is_empty() && source.projects.is_empty() {
             found.extend(self.with_same_branch_and_commit(merge_request));
@@ -241,35 +243,66 @@ impl Catalog {
             .is_some_and(|own| !own.is_disjoint(projects))
     }
 
-    /// A project has the remotes of all its clones. So when a fork and the project itself are both
-    /// among them, the same name can mean a branch of either. This is not asked for an MR without
+    /// Whether `head`, on the branch of an MR from a fork, can be on the branch of that name in the
+    /// target project.
+    ///
+    /// The catalog does not know which remote of a clone has which URL. So when any clone has
+    /// fetched a branch of that name, the commit has to decide. This is not asked for an MR without
     /// a fork, because a project often has mirrors, or remotes that nobody uses.
-    fn is_ambiguous(&self, head: &Head, merge_request: &MergeRequestInfo, source: &Source) -> bool {
+    fn can_be_of_target(
+        &self,
+        head: &Head,
+        merge_request: &MergeRequestInfo,
+        source: &Source,
+    ) -> bool {
         if !source.is_other_project || !self.is_in(head, &source.target_projects) {
             return false;
         }
-        if is_default_branch(&merge_request.source_branch) {
+        let name = merge_request.source_branch.as_str();
+        // After the merge, the target branch can have the same commit.
+        if head.is_on(merge_request.target_branch.as_deref()) {
             return true;
         }
-        let remotes: HashSet<&str> = self
-            .remote_branches_named(&merge_request.source_branch)
-            .filter(|branch| {
-                let project = branch.project.as_ref();
-                project.is_some_and(|project| source.projects.contains(project))
-            })
-            .map(|branch| branch.remote.as_str())
-            .collect();
-        remotes.len() > 1
+        let commit = merge_request.head_commit.as_deref();
+        if head.is_at(commit) {
+            return false;
+        }
+        is_default_branch(name)
+            || (self.is_fetched_in_any(name, &source.projects)
+                && !self.was_fetched_here(head, name, commit))
+    }
+
+    fn is_fetched_in_any(&self, name: &str, projects: &HashSet<String>) -> bool {
+        self.remote_branches_named(name).any(|branch| {
+            let project = branch.project.as_ref();
+            project.is_some_and(|project| projects.contains(project))
+        })
+    }
+
+    /// Whether the clone of `head` has a remote-tracking branch with this name and commit.
+    fn was_fetched_here(&self, head: &Head, name: &str, commit: Option<&str>) -> bool {
+        self.remote_branches_named(name).any(|branch| {
+            branch.git_common_dir == head.checkout.git_common_dir
+                && branch.tip.is_some()
+                && branch.tip.as_deref() == commit
+        })
+    }
+
+    fn has_remote_branch(&self, head: &Head) -> bool {
+        let name = head.branch.as_deref().unwrap_or_default();
+        self.remote_branches_named(name)
+            .any(|branch| branch.git_common_dir == head.checkout.git_common_dir)
     }
 
     fn remote_branches_named(&self, name: &str) -> impl Iterator<Item = &RemoteBranch> {
         self.remote_branches.get(name).into_iter().flatten()
     }
 
-    /// Whoever looks at an MR from a fork often has no remote for it, and the branch any name.
+    /// Whoever looks at an MR from a fork often has no remote for it, and the branch any name. But
+    /// branches of the target project have the same commit once the MR is merged.
     fn at_commit_of_unknown_fork<'a>(
         &'a self,
-        commit: Option<&'a str>,
+        merge_request: &'a MergeRequestInfo,
         source: &Source,
     ) -> impl Iterator<Item = &'a Head> {
         let projects: HashSet<String> = source
@@ -278,8 +311,12 @@ impl Catalog {
             .cloned()
             .collect();
         self.heads.iter().filter(move |head| {
-            // The target branch has the same commit once the MR is merged.
-            head.is_at(commit) && !head.is_on_default_branch() && self.is_in(head, &projects)
+            let is_long_lived = head.branch.as_deref().is_some_and(is_default_branch)
+                || head.is_on(merge_request.target_branch.as_deref());
+            head.is_at(merge_request.head_commit.as_deref())
+                && !is_long_lived
+                && self.is_in(head, &projects)
+                && !self.has_remote_branch(head)
         })
     }
 
@@ -292,14 +329,9 @@ impl Catalog {
         let name = merge_request.source_branch.as_str();
         let commit = merge_request.head_commit.as_deref();
         self.on_branch(name).filter(move |head| {
-            let was_fetched = || {
-                self.remote_branches_named(name).any(|branch| {
-                    branch.git_common_dir == head.checkout.git_common_dir
-                        && branch.tip.is_some()
-                        && branch.tip.as_deref() == commit
-                })
-            };
-            !is_default_branch(name) && (head.is_at(commit) || was_fetched())
+            !is_default_branch(name)
+                && !head.is_on(merge_request.target_branch.as_deref())
+                && (head.is_at(commit) || self.was_fetched_here(head, name, commit))
         })
     }
 }
@@ -381,7 +413,7 @@ fn remote_branches(
 ) -> Result<HashMap<String, Vec<RemoteBranch>>> {
     let mut statement = conn.prepare_cached(
         "SELECT branch.name, COALESCE(NULLIF(repo.git_common_dir, ''), repo.path),
-                repo.project_id, branch.remote_name, branch.tip_oid
+                repo.project_id, branch.tip_oid
          FROM json_each(?1) AS wanted
          CROSS JOIN branches AS branch ON branch.name = wanted.value AND branch.kind = 'remote'
          JOIN locations AS repo ON repo.path = branch.location_path",
@@ -393,8 +425,7 @@ fn remote_branches(
         branches.entry(row.get(0)?).or_default().push(RemoteBranch {
             git_common_dir: PathBuf::from(row.get::<_, String>(1)?),
             project: row.get(2)?,
-            remote: row.get(3)?,
-            tip: row.get(4)?,
+            tip: row.get(3)?,
         });
     }
     Ok(branches)

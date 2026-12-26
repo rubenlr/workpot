@@ -26,7 +26,7 @@ const DAY: i64 = 24 * 60 * MINUTE;
 /// MRs that are looked up after one answer. The others keep their row and come first next time.
 pub const MAX_LOOKUPS: usize = 20;
 
-/// An answer can stay incomplete for good. An MR that is missing in it is not looked up each time.
+/// An answer can stay incomplete for good, and an own MR dropped. These are not looked up each time.
 const LOOKUP_PAUSE: i64 = 10 * MINUTE;
 
 /// Longer than a worktree usually outlives its MR: `finish` has to know that it was merged.
@@ -67,8 +67,22 @@ impl StoredMergeRequest {
     }
 
     fn drop_it(&mut self, now: i64) {
-        self.is_dropped = true;
-        self.end(now);
+        if !self.is_dropped {
+            self.is_dropped = true;
+            self.end(now);
+        }
+    }
+
+    /// Whether it still has to be found out what becomes of it. An own MR is of interest also when
+    /// it was dropped: the lists of the host can be behind, or another login was used for a while.
+    fn is_pending(&self, user: &str) -> bool {
+        let author = self.info.author.as_ref();
+        let is_own = || author.is_some_and(|author| author.username.eq_ignore_ascii_case(user));
+        self.is_open() || (!self.is_finished() && is_own())
+    }
+
+    fn is_finished(&self) -> bool {
+        MrStatus::of(&self.info).is_none()
     }
 }
 
@@ -240,7 +254,8 @@ fn apply_answer(
     asked_at: i64,
 ) -> Result<Applied> {
     let tx = conn.unchecked_transaction()?;
-    let is_same_user = mr_store::find_host(&tx, host)?
+    let last = mr_store::find_host(&tx, host)?;
+    let is_same_user = last
         .user
         .as_ref()
         .is_some_and(|user| user.eq_ignore_ascii_case(&answer.user));
@@ -249,6 +264,9 @@ fn apply_answer(
             .into_iter()
             .map(|known| (known.info.key(), known))
             .collect();
+
+    // What shows up once the gaps are gone can have been there all the time.
+    let had_gaps = last.incomplete.is_some() && answer.is_complete();
 
     let mut changes = Vec::new();
     if !is_same_user {
@@ -260,12 +278,16 @@ fn apply_answer(
             continue;
         }
         let before = stored.remove(&info.key());
-        let after = listed(info, before.as_ref(), asked_at);
+        let after = listed(info, before.as_ref(), answer.is_complete(), asked_at);
         mr_store::save(&tx, &after)?;
-        changes.extend(change(before.as_ref(), &after));
+        let mut change = change(before.as_ref(), &after);
+        if let Some(change) = change.as_mut().filter(|_| had_gaps && before.is_none()) {
+            change.news = News::default();
+        }
+        changes.extend(change);
     }
     let mut left: Vec<StoredMergeRequest> = stored.into_values().collect();
-    left.retain(StoredMergeRequest::is_open);
+    left.retain(|merge_request| merge_request.is_pending(&answer.user));
 
     mr_store::purge_ended(&tx, asked_at - KEEP_FINISHED, asked_at - KEEP_DROPPED)?;
     mr_store::save_host(&tx, &HostRecord::of_answer(host, answer, asked_at))?;
@@ -317,7 +339,9 @@ fn to_look_up(mut left: Vec<StoredMergeRequest>, is_certain: bool, now: i64) -> 
             .asked_at
             .is_some_and(|at| (now - LOOKUP_PAUSE..=now).contains(&at))
     };
-    left.retain(|merge_request| is_certain || !was_just_asked(merge_request));
+    left.retain(|merge_request| {
+        (is_certain && !merge_request.is_dropped) || !was_just_asked(merge_request)
+    });
     left.sort_by_key(|merge_request| merge_request.asked_at);
     left.truncate(MAX_LOOKUPS);
     left.into_iter()
@@ -352,6 +376,11 @@ fn apply_outcome(
             MergeRequestState::Merged | MergeRequestState::Closed => {
                 info.merged_at = outcome.merged_at;
                 merge_request.closed_at = outcome.closed_at;
+                if merge_request.is_dropped {
+                    // Only own ones are looked up then, and the role can have been forgotten.
+                    merge_request.is_dropped = false;
+                    merge_request.info.roles.author = true;
+                }
                 merge_request.end(now);
             }
             // When merging has failed, the next answer has it again.
@@ -379,7 +408,7 @@ fn change_missing(
 ) -> Result<Option<MergeRequestChange>> {
     let tx = conn.unchecked_transaction()?;
     let Some(before) = mr_store::find(&tx, &missing.key)?
-        .filter(|row| row.is_open() && row.fetched_at == missing.fetched_at)
+        .filter(|row| !row.is_finished() && row.fetched_at == missing.fetched_at)
     else {
         return Ok(None);
     };
@@ -435,6 +464,7 @@ pub(crate) fn entries(conn: &Connection) -> Result<Vec<MergeRequestEntry>> {
 fn listed(
     info: &MergeRequestInfo,
     before: Option<&StoredMergeRequest>,
+    is_complete: bool,
     asked_at: i64,
 ) -> StoredMergeRequest {
     let mut info = info.clone();
@@ -444,6 +474,9 @@ fn listed(
         people.sort();
     }
     if let Some(before) = before {
+        if !is_complete {
+            keep_unread_facts(&mut info, &before.info);
+        }
         keep_known_facts(&mut info, &before.info);
     }
     StoredMergeRequest {
@@ -456,7 +489,33 @@ fn listed(
     }
 }
 
-/// Fill in what the host did not say this time, as long as the MR has the same head commit.
+/// Fill in what is missing because of an error of the host.
+fn keep_unread_facts(new: &mut MergeRequestInfo, old: &MergeRequestInfo) {
+    if new.own_review.is_none() && new.roles.reviewer {
+        new.own_review.clone_from(&old.own_review);
+    }
+    if !is_same_commit(new, old) {
+        return;
+    }
+    new.draft = new.draft.or(old.draft);
+    new.changes_requested = new.changes_requested.or(old.changes_requested);
+    if new.pipeline.is_none() {
+        new.pipeline.clone_from(&old.pipeline);
+    }
+    if new.merge_status.is_none() && old.merge_status.is_some() {
+        // The old one is looked at below.
+        new.merge_status = Some(MergeStatus::Checking);
+    }
+    keep_approval(&mut new.approval, &old.approval);
+}
+
+/// `false` when it is not known.
+fn is_same_commit(new: &MergeRequestInfo, old: &MergeRequestInfo) -> bool {
+    new.head_commit.is_some() && new.head_commit == old.head_commit
+}
+
+/// Keep the verdict of the host while it is checking again, as long as the MR has the same head
+/// commit.
 ///
 /// Hosts check conflicts only now and then, for example after a push to the target branch. Until
 /// then they say that they do not know, and the status would go back and forth. So what they said
@@ -466,19 +525,9 @@ fn keep_known_facts(new: &mut MergeRequestInfo, old: &MergeRequestInfo) {
     if new.author.is_none() {
         new.author.clone_from(&old.author);
     }
-    if new.head_commit.is_none() || new.head_commit != old.head_commit {
-        return;
+    if is_same_commit(new, old) {
+        keep_merge_status(new, old);
     }
-    new.draft = new.draft.or(old.draft);
-    new.changes_requested = new.changes_requested.or(old.changes_requested);
-    if new.pipeline.is_none() {
-        new.pipeline.clone_from(&old.pipeline);
-    }
-    if new.own_review.is_none() && new.roles.reviewer {
-        new.own_review.clone_from(&old.own_review);
-    }
-    keep_approval(&mut new.approval, &old.approval);
-    keep_merge_status(new, old);
 }
 
 /// The numbers have a meaning only together with the verdict.
@@ -494,12 +543,16 @@ fn keep_merge_status(new: &mut MergeRequestInfo, old: &MergeRequestInfo) {
     if new.merge_status != Some(MergeStatus::Mergeable) {
         new.conflicts = new.conflicts.or(old.conflicts);
     }
-    if !matches!(new.merge_status, None | Some(MergeStatus::Checking)) {
+    if new.merge_status != Some(MergeStatus::Checking) {
         return;
     }
+    let has_new_discussion =
+        new.open_discussions == Some(true) && old.open_discussions != Some(true);
     new.open_discussions = new.open_discussions.or(old.open_discussions);
     let is_over = match old.merge_status {
         None | Some(MergeStatus::NotOpen) => true,
+        // It can block the merge.
+        Some(MergeStatus::Mergeable) => has_new_discussion,
         Some(MergeStatus::Draft) => new.draft == Some(false),
         Some(MergeStatus::Conflicts) => new.conflicts == Some(false),
         _ => false,
@@ -517,7 +570,8 @@ fn change(
     let is_same = was_listed.is_some_and(|before| {
         before.status() == after.status() && has_same_facts(&before.info, &after.info)
     });
-    if is_same {
+    let was_and_is_dropped = after.is_dropped && before.is_some_and(|before| before.is_dropped);
+    if is_same || was_and_is_dropped {
         return None;
     }
     Some(MergeRequestChange {

@@ -102,6 +102,12 @@ fn head(repo: &Path) -> Option<String> {
     Some(git_out(repo, &["rev-parse", "HEAD"]))
 }
 
+/// As if the remote had `branch` at the commit that is checked out.
+fn fetched(repo: &Path, remote: &str, branch: &str) {
+    let name = format!("refs/remotes/{remote}/{branch}");
+    git_in(repo, &["update-ref", &name, "HEAD"]);
+}
+
 fn worktree(repo: &Path, path: &Path, branch: &str) {
     let path = path.to_str().expect("utf-8");
     git_in(repo, &["worktree", "add", "-q", "-b", branch, path, "main"]);
@@ -294,18 +300,71 @@ fn branch_that_the_project_and_the_fork_both_have_needs_the_commit() {
     let app = scene.repo("app", &remotes);
     let not_ours = from_fork("main", Some("2".repeat(40)));
     assert_eq!(scene.folders_of(&not_ours), Vec::<String>::new());
-    assert_eq!(scene.folders_of(&from_fork("main", head(&app))), ["app"]);
+    // Merged by now, or `main` of the project itself.
+    let into_main = from_fork("main", head(&app));
+    assert_eq!(scene.folders_of(&into_main), Vec::<String>::new());
+    let elsewhere = MergeRequestInfo {
+        target_branch: Some("next".into()),
+        ..into_main
+    };
+    assert_eq!(scene.folders_of(&elsewhere), ["app"]);
 
     git_in(&app, &["switch", "-q", "-c", "topic"]);
     for remote in ["origin", "jane"] {
-        let name = format!("refs/remotes/{remote}/topic");
-        git_in(&app, &["update-ref", &name, "HEAD"]);
+        fetched(&app, remote, "topic");
     }
     let not_ours = from_fork("topic", Some("2".repeat(40)));
     assert_eq!(scene.folders_of(&not_ours), Vec::<String>::new());
     assert_eq!(scene.folders_of(&from_fork("topic", head(&app))), ["app"]);
     // Without a fork, the name is enough.
     assert_eq!(scene.folders_of(&on_branch("topic")), ["app"]);
+}
+
+/// Which remote is the fork is not known. Two clones can call another one `origin`.
+#[test]
+fn branch_of_the_project_is_not_taken_for_the_one_of_a_fork() {
+    let of_fork = |commit| from_fork(BRANCH, commit);
+    let elsewhere = || of_fork(Some("2".repeat(40)));
+    let two_clones = Scene::new();
+    let app = two_clones.repo_on_branch("app", &[("origin", SSH)]);
+    fetched(&app, "origin", BRANCH);
+    let fork = two_clones.repo("fork", &[("origin", FORK), ("upstream", SSH)]);
+    fetched(&fork, "origin", BRANCH);
+    assert_eq!(two_clones.folders_of(&elsewhere()), Vec::<String>::new());
+
+    // The branch of the fork was never fetched, or is deleted.
+    let scene = Scene::new();
+    let app = scene.repo_on_branch("app", &[("origin", SSH), ("jane", FORK)]);
+    fetched(&app, "origin", BRANCH);
+    assert_eq!(scene.folders_of(&elsewhere()), Vec::<String>::new());
+
+    // Ahead of what was pushed to the fork.
+    let pushed = head(&app);
+    commit(&app, "not pushed");
+    assert_eq!(scene.folders_of(&of_fork(pushed)), ["app"]);
+}
+
+/// They have the same commit after a fast-forward merge.
+#[test]
+fn long_lived_branches_are_no_checkout_of_a_fork() {
+    let scene = Scene::new();
+    let app = scene.repo("app", &[("origin", SSH)]);
+    worktree(&app, &scene.root.join("release"), "release-1.0");
+    worktree(&app, &scene.root.join("next"), "next");
+    worktree(&app, &scene.root.join("review"), "review-jane");
+    let merged = MergeRequestInfo {
+        target_branch: Some("release-1.0".into()),
+        ..from_fork(BRANCH, head(&app))
+    };
+    fetched(&app, "origin", "next");
+    assert_eq!(scene.folders_of(&merged), ["review"]);
+
+    // Of the same name in the fork.
+    let named_like_target = MergeRequestInfo {
+        source_branch: "release-1.0".into(),
+        ..merged
+    };
+    assert_eq!(scene.folders_of(&named_like_target), ["review"]);
 }
 
 #[test]
@@ -364,8 +423,7 @@ fn renamed_project_matches_by_branch_and_commit() {
     assert_eq!(scene.folders_of(&other), Vec::<String>::new());
 
     // Ahead of what was pushed.
-    let name = format!("refs/remotes/origin/{BRANCH}");
-    git_in(&app, &["update-ref", &name, "HEAD"]);
+    fetched(&app, "origin", BRANCH);
     commit(&app, "not pushed");
     assert_eq!(scene.folders_of(&with_commit(pushed)), ["app"]);
     assert_eq!(scene.folders_of(&with_commit(None)), Vec::<String>::new());
@@ -387,14 +445,13 @@ fn default_branch_of_a_renamed_project_does_not_match() {
 #[test]
 fn commit_proves_nothing_about_another_repo() {
     let old = "git@git.example.com:acme/old-name.git";
-    let name = format!("refs/remotes/origin/{BRANCH}");
     let scene = Scene::new();
     // It has the commit, but another branch checked out.
-    let fetched = scene.repo("fetched", &[("origin", old)]);
-    git_in(&fetched, &["update-ref", &name, "HEAD"]);
+    let other_branch = scene.repo("fetched", &[("origin", old)]);
+    fetched(&other_branch, "origin", BRANCH);
     scene.repo_on_branch("other", &[("origin", old)]);
     let merge_request = MergeRequestInfo {
-        head_commit: head(&fetched),
+        head_commit: head(&other_branch),
         ..merge_request(1)
     };
     assert_eq!(scene.folders_of(&merge_request), Vec::<String>::new());

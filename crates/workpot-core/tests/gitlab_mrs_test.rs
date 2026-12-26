@@ -48,6 +48,7 @@ fn merge_request_to_review_has_all_facts() {
             state: MergeRequestState::Open,
             draft: Some(false),
             source_branch: "ABC-123-cache".into(),
+            target_branch: Some("main".into()),
             source_project: Some(project),
             head_commit: Some("1".repeat(40)),
             author: Some(Author {

@@ -23,6 +23,7 @@ pub fn node(number: u64) -> Value {
         "state": "opened",
         "draft": false,
         "sourceBranch": "ABC-123-cache",
+        "targetBranch": "main",
         "diffHeadSha": "1111111111111111111111111111111111111111",
         "updatedAt": "2026-01-02T03:04:05Z",
         "mergedAt": null,

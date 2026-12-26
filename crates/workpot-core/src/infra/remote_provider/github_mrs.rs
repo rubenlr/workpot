@@ -48,6 +48,7 @@ impl Dialect for GitHub {
             state: state(&text(node, "state")?),
             draft: node["isDraft"].as_bool(),
             source_branch: text(node, "headRefName")?,
+            target_branch: text(node, "baseRefName"),
             source_project: repo(&node["headRepository"]),
             head_commit: text(node, "headRefOid"),
             author: text(&node["author"], "login").map(|username| Author {

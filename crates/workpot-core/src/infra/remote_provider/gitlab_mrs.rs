@@ -47,6 +47,7 @@ impl Dialect for GitLab<'_> {
             state: merge_request_state(&text(node, "state")?),
             draft: node["draft"].as_bool(),
             source_branch: text(node, "sourceBranch")?,
+            target_branch: text(node, "targetBranch"),
             source_project: project(&node["sourceProject"]),
             head_commit: text(node, "diffHeadSha"),
             author: text(&node["author"], "username").map(|username| Author {

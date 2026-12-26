@@ -228,7 +228,7 @@ fn only_an_open_one_has_a_status() {
     for (state, expected) in [
         (MergeRequestState::Open, Some(Ready)),
         (MergeRequestState::Merging, Some(Waiting)),
-        (MergeRequestState::Other("NEW".into()), Some(Ready)),
+        (MergeRequestState::Other("NEW".into()), Some(Waiting)),
         (MergeRequestState::Merged, None),
         (MergeRequestState::Closed, None),
     ] {

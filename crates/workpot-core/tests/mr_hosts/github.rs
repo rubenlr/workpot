@@ -29,6 +29,7 @@ pub fn node(number: u64) -> Value {
         "state": "OPEN",
         "isDraft": false,
         "headRefName": "ABC-123-cache",
+        "baseRefName": "main",
         "headRefOid": "1111111111111111111111111111111111111111",
         "updatedAt": "2026-01-02T03:04:05Z",
         "mergedAt": null,

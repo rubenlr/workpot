@@ -29,11 +29,9 @@ impl MrStatus {
     pub fn of(merge_request: &MergeRequestInfo) -> Option<Self> {
         match merge_request.state {
             MergeRequestState::Merged | MergeRequestState::Closed => None,
-            // Nothing is left to do for anybody.
-            MergeRequestState::Merging => Some(Self::Waiting),
-            MergeRequestState::Open | MergeRequestState::Other(_) => {
-                Some(of_open(&Facts(merge_request)))
-            }
+            // Nothing is left to do for anybody, or nobody knows what.
+            MergeRequestState::Merging | MergeRequestState::Other(_) => Some(Self::Waiting),
+            MergeRequestState::Open => Some(of_open(&Facts(merge_request))),
         }
     }
 }

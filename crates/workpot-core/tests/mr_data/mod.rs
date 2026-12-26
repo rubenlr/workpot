@@ -40,6 +40,7 @@ pub fn merge_request(number: u64) -> MergeRequestInfo {
         state: MergeRequestState::Open,
         draft: Some(false),
         source_branch: format!("ABC-{number}-cache"),
+        target_branch: Some("main".into()),
         source_project: Some(project("acme/platform")),
         head_commit: Some("1".repeat(40)),
         author: Some(Author {

@@ -81,14 +81,14 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
     conn.prepare_cached(
         "INSERT OR REPLACE INTO merge_requests (
            host, project_path, number, provider, project_url, title, web_url, state, draft,
-           source_branch, source_project_path, source_project_url, head_commit,
+           source_branch, target_branch, source_project_path, source_project_url, head_commit,
            author, author_is_bot, is_author, is_assignee, is_reviewer, own_review,
            approved, approvals_required, approvals_left, approved_by, changes_requested,
            pipeline, merge_status, conflicts, open_discussions,
            updated_at, merged_at, closed_at, fetched_at, dropped, ended_at, asked_at
          ) VALUES (
            :host, :project_path, :number, :provider, :project_url, :title, :web_url, :state, :draft,
-           :source_branch, :source_project_path, :source_project_url, :head_commit,
+           :source_branch, :target_branch, :source_project_path, :source_project_url, :head_commit,
            :author, :author_is_bot, :is_author, :is_assignee, :is_reviewer, :own_review,
            :approved, :approvals_required, :approvals_left, :approved_by, :changes_requested,
            :pipeline, :merge_status, :conflicts, :open_discussions,
@@ -106,6 +106,7 @@ pub(super) fn save(conn: &Connection, merge_request: &StoredMergeRequest) -> Res
         ":state": info.state.name(),
         ":draft": info.draft,
         ":source_branch": info.source_branch,
+        ":target_branch": info.target_branch,
         ":source_project_path": source.map(|project| &project.path),
         ":source_project_url": source.and_then(|project| project.web_url.as_ref()),
         ":head_commit": info.head_commit,
@@ -179,6 +180,7 @@ fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> 
         state: MergeRequestState::from_name(&state),
         draft: row.get("draft")?,
         source_branch: row.get("source_branch")?,
+        target_branch: row.get("target_branch")?,
         source_project: source_path.map(|path| ProjectRef {
             path,
             web_url: source_url,

@@ -256,13 +256,13 @@ Like the remote catalog, this uses the logins of `glab` and `gh`, one request pe
 
 MRs belong to a project on a host, not to a folder. So there are also MRs of repos that you have not cloned, and removing a repo from the catalog removes no MR. `workpot db reset` deletes all of them; the open ones come back with the next answer, the merged ones do not.
 
-A fact that the host did not tell stays unknown and never counts as "no". There is one exception: hosts check only now and then whether a branch has conflicts, and answer "still checking" until then. For the same head commit, Workpot keeps what the host said last, or the status would go back and forth. After a new commit, it waits for the new answer. When somebody pushes to the target branch, the last answer counts until the host has checked again, so for that long `ready` can be out of date. Approvals, pipeline and requested changes are always from the last answer.
+A fact that the host did not tell stays unknown and never counts as "no". There is one exception: hosts check only now and then whether a branch has conflicts, and answer "still checking" until then. For the same head commit, Workpot keeps what the host said last, or the status would go back and forth. After a new commit, it waits for the new answer. When somebody pushes to the target branch, the last answer counts until the host has checked again, so for that long `ready` can be out of date. Approvals, pipeline and requested changes are always from the last answer, unless the host reported an error and left them out: then the last known ones count for the same head commit.
 
 When an open MR is missing in an answer, Workpot looks it up, at most 20 per answer:
 
 - Merged or closed: it is kept for 180 days, so that Workpot still knows what became of a branch.
 - Being merged: it is looked up again next time.
-- Still open: it no longer concerns you, for example because a review request was withdrawn. It is not listed any more, but comes back when the host lists it again. The same goes for an MR that the host does not find. The row is deleted after 30 days.
+- Still open: it no longer concerns you, for example because a review request was withdrawn. It is not listed any more, but comes back when the host lists it again. The same goes for an MR that the host does not find. The row is deleted after 30 days. Until then, an MR that you wrote is looked up again, at most every 10 minutes, so that Workpot learns when it was merged.
 
 A host can say that its answer has gaps, for example when an organisation wants a single sign-on first. An MR that is missing there is still looked up, but at most every 10 minutes, and only "merged" and "closed" count.
 
@@ -288,9 +288,11 @@ Each open MR has one status. It is worked out from the stored facts and not stor
 
 An MR belongs to every checkout and linked worktree that has its branch checked out, if the project of the branch is one of the remotes of the repo. It does not matter whether the remote uses SSH or HTTPS. There are three special cases:
 
-- **The branch is from a fork, and both the fork and the project have a branch of that name** (always assumed for `main`, `master`, `develop` and `trunk`): the checked out commit has to be the head commit of the MR.
-- **The branch is from a fork that is not a remote:** a checkout of the project at the head commit of the MR counts, whatever its branch is called.
+- **The branch is from a fork, and the repo has remotes for both the fork and the project:** when a branch of that name was fetched from any remote, or it is called `main`, `master`, `develop` or `trunk`, the checked out commit has to be the head commit of the MR. A remote-tracking branch of that name at the head commit does as well, except for those four names. So a match can be missing until the next fetch.
+- **The branch is from a fork that is not a remote:** a checkout of the project at the head commit of the MR counts, whatever its branch is called. Branches that the project itself has do not count, because they have the same commit after some merges.
 - **No remote has the URL of the project,** because it was renamed or because the remote uses a host name from your SSH configuration: the branch has to have the same name, and it or its remote-tracking branch the head commit of the MR. `git remote set-url` helps when a match comes and goes.
+
+The target branch of an MR from a fork is never its checkout, not even when the branch in the fork has the same name.
 
 ## Related commands
 

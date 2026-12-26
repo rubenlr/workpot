@@ -837,7 +837,109 @@ fn facts_that_were_not_read_stay_for_the_same_commit() {
     next.head_commit = Some("2".repeat(40));
     scene.poll(incomplete([next.clone()]));
     next.author = known.author;
+    next.own_review = known.own_review;
     assert_eq!(scene.stored(), next);
+}
+
+#[test]
+fn complete_answer_has_the_last_word_on_unknown_facts() {
+    let unknown: [Edit; 3] = [
+        |mr| mr.approval = Approval::default(),
+        |mr| mr.merge_status = None,
+        |mr| (mr.approval, mr.pipeline) = (Approval::default(), None),
+    ];
+    for edit in unknown {
+        let scene = Scene::with([merge_request(1)]);
+        scene.poll(open([changed(1, edit)]));
+        assert_eq!(scene.stored(), changed(1, edit));
+        assert_eq!(scene.statuses(), [(1, Some(Waiting))]);
+    }
+}
+
+#[test]
+fn new_discussion_wins_over_the_merge_status_from_before() {
+    let with = |open_discussions, edit: Edit| {
+        changed(1, |mr| {
+            mr.open_discussions = Some(open_discussions);
+            edit(mr);
+        })
+    };
+    for (before, expected) in [(false, Waiting), (true, Ready)] {
+        let scene = Scene::with([with(before, NOTHING)]);
+        scene.poll(open([with(true, CHECKING)]));
+        assert_eq!(scene.statuses(), [(1, Some(expected))]);
+    }
+}
+
+#[test]
+fn own_one_that_was_dropped_is_still_found_to_be_merged() {
+    let behind = Scene::with([merge_request(1)]);
+    behind.api.has(1, Ok(outcome(MergeRequestState::Open)));
+    behind.poll(open([]));
+
+    let other_login = Scene::with([merge_request(1)]);
+    other_login.poll(OpenMergeRequests {
+        user: "other".into(),
+        ..open([])
+    });
+    // It is not theirs.
+    other_login.poll(OpenMergeRequests {
+        user: "other".into(),
+        ..open([])
+    });
+    assert_eq!(other_login.api.take_looked_up(), NOTHING_ASKED);
+
+    for scene in [behind, other_login] {
+        assert_eq!(scene.statuses(), []);
+        scene.api.has(1, Ok(outcome(MergeRequestState::Open)));
+        scene.sql("UPDATE merge_requests SET asked_at = asked_at - 601, ended_at = 7000000000");
+        assert_eq!(scene.poll(open([])).changes, []);
+        // Not each time, and it does not live longer because of it.
+        scene.api.take_looked_up();
+        scene.poll(open([]));
+        assert_eq!(scene.api.take_looked_up(), NOTHING_ASKED);
+        assert_eq!(
+            scene.sql("UPDATE merge_requests SET asked_at = 0 WHERE ended_at = 7000000000"),
+            1
+        );
+
+        scene.api.has(1, Ok(outcome(MergeRequestState::Merged)));
+        let merged = only_change(scene.poll(open([]))).merge_request;
+        assert_eq!(
+            (merged.merged_at, merged.roles),
+            (Some(2_000), Roles::AUTHOR)
+        );
+        assert_eq!(scene.statuses(), [(1, None)]);
+        assert_eq!(scene.poll(open([])).changes, []);
+    }
+}
+
+#[test]
+fn what_was_hidden_by_gaps_is_no_news() {
+    let scene = Scene::empty();
+    assert!(scene.poll(incomplete([to_review(1)])).is_baseline);
+    let shown = scene.poll(open([to_review(1), to_review(2)]));
+    assert_eq!(only_change(shown).news, News::default());
+    let requested = scene.poll(open([to_review(1), to_review(2), to_review(3)]));
+    assert!(only_change(requested).news.review_requested);
+}
+
+#[test]
+fn review_that_was_not_read_is_no_news_after_a_push() {
+    let scene = Scene::with([to_review(1)]);
+    let pushed = |own_review| {
+        let mut info = to_review(1);
+        info.head_commit = Some("2".repeat(40));
+        info.own_review = own_review;
+        info
+    };
+    scene.poll(incomplete([pushed(None)]));
+    assert_eq!(
+        scene
+            .poll(open([pushed(Some(ReviewState::Unreviewed))]))
+            .changes,
+        []
+    );
 }
 
 #[test]
@@ -863,7 +965,7 @@ fn approvals_are_not_mixed_from_two_answers() {
         ..Approval::default()
     };
     let scene = Scene::with([merge_request(1)]);
-    scene.poll(open([with(&hidden)]));
+    scene.poll(incomplete([with(&hidden)]));
     let approved_by = scene.stored().approval.approved_by;
     assert_eq!(approved_by, Some(vec!["jane".into()]));
 }
