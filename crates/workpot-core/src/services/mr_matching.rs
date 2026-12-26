@@ -219,7 +219,7 @@ impl Catalog {
             found.extend(self.at_commit_of_unknown_fork(merge_request, &source));
         }
         if found.is_empty() && source.projects.is_empty() {
-            found.extend(self.with_same_branch_and_commit(merge_request, &source));
+            found.extend(self.with_same_branch_and_commit(merge_request));
         }
         found.sort_by_key(|head| (!head.is_at(commit), &head.checkout));
         found.dedup_by_key(|head| &head.checkout);
@@ -325,15 +325,11 @@ impl Catalog {
     fn with_same_branch_and_commit(
         &self,
         merge_request: &MergeRequestInfo,
-        source: &Source,
     ) -> impl Iterator<Item = &Head> {
         let name = merge_request.source_branch.as_str();
         let commit = merge_request.head_commit.as_deref();
         self.on_branch(name).filter(move |head| {
-            // Those of the target project were looked at as an unknown fork.
-            let is_of_target = source.is_other_project && self.is_in(head, &source.target_projects);
             !is_default_branch(name)
-                && !is_of_target
                 && !head.is_on(merge_request.target_branch.as_deref())
                 && (head.is_at(commit) || self.was_fetched_here(head, name, commit))
         })

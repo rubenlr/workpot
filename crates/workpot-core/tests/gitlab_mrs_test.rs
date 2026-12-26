@@ -611,3 +611,13 @@ fn many_errors_give_a_short_reason() {
     let reason = reason.expect("incomplete");
     assert!(reason.ends_with("e0; e1; e2; and 147 more"), "{reason}");
 }
+
+#[test]
+fn url_of_the_project_is_the_one_before_the_merge_request() {
+    let url = "https://git.example.com/gitlab/acme/platform/libs/api";
+    let found = read_one(node_with(json!({
+        "targetProject": { "fullPath": "acme/platform/libs/api" },
+        "webUrl": format!("{url}/-/merge_requests/42"),
+    })));
+    assert_eq!(found.target_project.web_url.as_deref(), Some(url));
+}

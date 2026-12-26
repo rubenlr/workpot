@@ -365,11 +365,23 @@ fn long_lived_branches_are_no_checkout_of_a_fork() {
         ..merged
     };
     assert_eq!(scene.folders_of(&named_like_target), ["review"]);
-    let named_like_other = MergeRequestInfo {
-        source_branch: "next".into(),
-        ..named_like_target
-    };
-    assert_eq!(scene.folders_of(&named_like_other), ["review"]);
+}
+
+/// The own fork was renamed, or its remote goes by a name from the configuration of SSH.
+#[test]
+fn fork_with_another_url_matches_by_branch_and_commit() {
+    for url in [
+        "git@work:jane/platform.git",
+        "git@git.example.com:jane/old-name.git",
+    ] {
+        let scene = Scene::new();
+        let app = scene.repo_on_branch("app", &[("origin", url), ("upstream", SSH)]);
+        fetched(&app, "origin", BRANCH);
+        let pushed = from_fork(BRANCH, head(&app));
+        assert_eq!(scene.folders_of(&pushed), ["app"], "{url}");
+        commit(&app, "not pushed");
+        assert_eq!(scene.folders_of(&pushed), ["app"], "{url}");
+    }
 }
 
 #[test]

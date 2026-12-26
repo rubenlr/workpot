@@ -289,7 +289,7 @@ Each open MR has one status. It is worked out from the stored facts and not stor
 An MR belongs to every checkout and linked worktree that has its branch checked out, if the project of the branch is one of the remotes of the repo. It does not matter whether the remote uses SSH or HTTPS. There are three special cases:
 
 - **The branch is from a fork, and the repo has remotes for both the fork and the project:** when a branch of that name was fetched from any remote, or it is called `main`, `master`, `develop` or `trunk`, the checked out commit has to be the head commit of the MR. A remote-tracking branch of that name at the head commit does as well, except for those four names. So a match can be missing until the next fetch.
-- **The branch is from a fork that is not a remote:** a checkout of the project at the head commit of the MR counts, whatever its branch is called. Branches that the project itself has do not count, because they have the same commit after some merges.
+- **The branch is from a fork that is not a remote:** a checkout of the project at the head commit of the MR counts, whatever its branch is called. Branches that the project itself has do not count, because they have the same commit after some merges, unless the name is the one in the fork as well.
 - **No remote has the URL of the project,** because it was renamed or because the remote uses a host name from your SSH configuration: the branch has to have the same name, and it or its remote-tracking branch the head commit of the MR. `git remote set-url` helps when a match comes and goes.
 
 In a repo that has a remote for the project, the target branch of an MR from a fork is never its checkout, not even when the branch in the fork has the same name.
