@@ -71,10 +71,6 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 - A change of behaviour updates the matching page in the same pull request: `README.md`, `INSTALL.md`, `SETTINGS.md`, `docs/FEATURES.md`, `docs/sync.md`, `docs/api.md`, `docs/json-output.md`.
 - There is no formatter for Markdown and YAML. Keep the style of the file.
 
-## Project Skills
-
-`.claude/skills/recipe-github`: merges Dependabot branches in a batch, with the scripts in `scripts/recipe-github/`.
-
 ## rr-test Project Testing Context
 
 ### Stack

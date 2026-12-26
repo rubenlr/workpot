@@ -11,7 +11,6 @@ lockfile_platforms = ["linux-x64", "macos-arm64"]
 just = "1.60"
 lefthook = "2.3"
 gh = "2"
-python = "3.14" # scripts/recipe-github
 "aqua:taiki-e/cargo-llvm-cov" = "0.9"
 # Clippy results for GitHub code scanning (CI)
 "aqua:psastras/sarif-rs/clippy-sarif" = "0.8"
