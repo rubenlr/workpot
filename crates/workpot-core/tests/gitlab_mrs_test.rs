@@ -742,3 +742,27 @@ fn github_is_not_supported_yet() {
     let outcome = provider.merge_request_outcome(&host, "acme/web", 1, &|| true);
     assert_eq!(outcome, Err(unsupported));
 }
+
+#[test]
+fn answer_without_a_readable_user_is_an_error() {
+    let error = json!([{ "path": ["currentUser"] }]);
+    for body in [
+        json!({ "data": {} }),
+        json!({ "data": { "currentUser": {} } }),
+        json!({ "data": { "currentUser": null }, "errors": error }),
+    ] {
+        let error = Glab::new([answer(body)]).read().expect_err("nobody");
+        assert!(matches!(error, RemoteError::Failed(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn numbers_and_times_that_cannot_be_read() {
+    let odd = read_one(node_with(json!({ "iid": 7, "updatedAt": "yesterday" })));
+    assert_eq!((odd.number, odd.updated_at), (7, None));
+
+    let unnumbered = page([node_with(json!({ "iid": "x" }))]);
+    let found = Glab::new([answer(data(&[(REVIEW, unnumbered)]))]).read();
+    let found = found.expect("read");
+    assert!(found.merge_requests.is_empty() && !found.is_complete());
+}

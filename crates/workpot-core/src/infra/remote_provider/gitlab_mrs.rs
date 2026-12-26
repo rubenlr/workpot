@@ -169,38 +169,47 @@ pub(super) fn open_merge_requests(
     let mut user = String::new();
     for _ in 0..MAX_PAGES {
         let answer = ask_for_page(ask, &lists, &mut omitted)?;
-        let is_partial = !answer.errors.is_empty();
-        if is_partial {
-            found.is_missing(format!(
-                "the host reported errors: {}",
-                answer.errors.join("; ")
-            ));
-        }
         user = logged_in_user(host, &answer)?;
-        let current_user = &answer.data["currentUser"];
-        for list in lists.iter_mut().filter(|list| list.has_more) {
-            let reader = Reader {
-                host,
-                user: &user,
-                roles: list.roles,
-                is_partial,
-            };
-            reader.read_nodes(&current_user[list.field], &mut found);
-            list.go_to_next_page(&current_user[list.field], &mut found);
-        }
+        read_page(host, &user, &answer, &mut lists, &mut found);
         if lists.iter().all(|list| !list.has_more) {
             break;
         }
     }
     if lists.iter().any(|list| list.has_more) {
         let most = MAX_PAGES * PAGE_SIZE as usize;
-        found.is_missing(format!("there are more than {most} merge requests"));
+        found.is_missing(format!("a list has more than {most} merge requests"));
     }
     Ok(OpenMergeRequests {
         user,
         merge_requests: found.by_project_and_number.into_values().collect(),
         incomplete: found.incomplete,
     })
+}
+
+/// Add what `answer` has of every list that was asked for.
+fn read_page(
+    host: &RemoteHost,
+    user: &str,
+    answer: &Answer,
+    lists: &mut [List],
+    found: &mut Found,
+) {
+    let is_partial = !answer.errors.is_empty();
+    if is_partial {
+        let errors = answer.errors.join("; ");
+        found.is_missing(format!("the host reported errors: {errors}"));
+    }
+    for list in lists.iter_mut().filter(|list| list.has_more) {
+        let page = &answer.data["currentUser"][list.field];
+        let reader = Reader {
+            host,
+            user,
+            roles: list.roles,
+            is_partial,
+        };
+        reader.read_nodes(page, found);
+        list.go_to_next_page(page, found);
+    }
 }
 
 pub(super) fn merge_request_outcome(
