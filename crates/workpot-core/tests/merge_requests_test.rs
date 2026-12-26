@@ -998,7 +998,8 @@ fn facts_that_an_answer_lacks_are_not_news_again_with_the_next_one() {
     for (gap, next_head, expected) in [
         (unread(1), "1", News::default()),
         (pushed_unread, "2", fresh_failure),
-        (head_unread, "1", News::default()),
+        (head_unread.clone(), "1", News::default()),
+        (head_unread, "2", fresh_failure),
     ] {
         for gap_answer in [incomplete([gap.clone()]), open([gap])] {
             let scene = Scene::with([approved_and_failed("1")]);
@@ -1009,6 +1010,19 @@ fn facts_that_an_answer_lacks_are_not_news_again_with_the_next_one() {
             assert_eq!(next.news, expected, "{next:?}");
         }
     }
+}
+
+#[test]
+fn failure_of_a_commit_that_is_named_later_is_told_once() {
+    let scene = Scene::with([merge_request(1)]);
+    let unnamed = MergeRequestInfo {
+        head_commit: None,
+        ..approved_and_failed("1")
+    };
+    let told = only_change(scene.poll(incomplete([unnamed])));
+    assert!(told.news.pipeline_failed);
+    let named = only_change(scene.poll(open([approved_and_failed("1")])));
+    assert!(!named.news.pipeline_failed);
 }
 
 #[test]
