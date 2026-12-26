@@ -4,12 +4,12 @@ use crate::AppState;
 use crate::domain::Config;
 use crate::error::{Result, WorkpotError};
 use crate::infra::git::{self, checked_out_branch};
-use crate::infra::unattended;
 use crate::services::sync_cmd::build_sync_command;
 use git2::{BranchType, Repository};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
+use workpot_git::unattended;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncDirection {

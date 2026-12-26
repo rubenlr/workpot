@@ -5,7 +5,6 @@ use crate::domain::config::{ClonePolicy, GitProtocol, RemoteSource};
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::remote_provider::RemoteApi;
-use crate::infra::unattended::{self, Patience};
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
 use crate::services::remote_catalog_store::{clear_clone_error, replace_clone_errors};
 use crate::services::sync::CurrentConfig;
@@ -17,6 +16,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use workpot_git::unattended::{self, Patience};
 
 /// Synthetic path segment appended to a candidate path when testing exclude globs.
 const EXCLUDE_PROBE_SEGMENT: &str = "_";

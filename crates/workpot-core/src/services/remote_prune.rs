@@ -26,7 +26,6 @@ use crate::infra::db::DbPool;
 use crate::infra::git;
 use crate::infra::remote_provider::RemoteApi;
 use crate::infra::repo_turn::RepoTurn;
-use crate::infra::unattended::printable;
 use crate::services::catalog;
 use crate::services::remote_catalog::{self, RemoteRepoRecord};
 use crate::services::remote_catalog_store::mark_present;
@@ -35,6 +34,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
+use workpot_git::unattended::printable;
 
 /// Every clone of a repo that its host does not list any more.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

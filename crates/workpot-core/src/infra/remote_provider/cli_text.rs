@@ -1,6 +1,6 @@
 //! Error texts of `gh` and `glab`, made safe for the log, the catalog and API answers.
 
-use crate::infra::unattended::printable;
+use workpot_git::unattended::printable;
 
 const MASK: &str = "***";
 

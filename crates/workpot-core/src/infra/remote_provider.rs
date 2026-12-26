@@ -11,13 +11,13 @@ pub(crate) use cli_text::safe_text;
 
 use crate::domain::config::{GitProtocol, RemoteHost, RemoteProvider, RemoteSource};
 use crate::domain::merge_request::{MergeRequestOutcome, OpenMergeRequests};
-use crate::infra::unattended::{self, Patience};
 use serde_json::Value;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 use thiserror::Error;
+use workpot_git::unattended::{self, Patience};
 
 /// Longer than listing thousands of repos takes. Ends a call whose connection is dead.
 const TIME_LIMIT: Duration = Duration::from_secs(5 * 60);

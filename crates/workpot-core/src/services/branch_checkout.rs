@@ -5,9 +5,9 @@
 
 use crate::error::{Result, WorkpotError};
 use crate::infra::git::{self, unfinished_operation_or_conflicts};
-use crate::infra::unattended;
 use git2::{BranchType, Commit, ObjectType, Repository};
 use std::path::Path;
+use workpot_git::unattended;
 
 /// Where the branch to switch to comes from.
 enum Target<'repo> {

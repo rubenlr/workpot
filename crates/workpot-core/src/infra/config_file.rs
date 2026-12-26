@@ -6,7 +6,6 @@
 use crate::domain::Config;
 use crate::error::{Result, WorkpotError};
 use crate::infra::config_doc;
-use crate::infra::unattended::printable;
 use crate::services::discovery;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -15,6 +14,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
+use workpot_git::unattended::printable;
 
 /// Without it, an empty or cut-off file would mean that there are no watch roots.
 const WATCH_ROOTS_KEY: &str = "watch_roots";

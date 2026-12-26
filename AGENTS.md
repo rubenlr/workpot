@@ -4,6 +4,8 @@
 
 Workpot is a local service and a CLI for engineers who juggle many git repositories. It syncs a local catalog of repos, keeps their git state current, and makes it fast to find the right project and open it in an editor. It has no graphical interface: other programs build on `--json` output and on the socket of the service.
 
+Build tools that are useful to the maintainer first, and package them so that the community can reuse each one without Workpot.
+
 **Core Value:** You always know which repo you need and can open it in seconds, with git context visible before you switch.
 
 ### Constraints
@@ -17,10 +19,11 @@ Workpot is a local service and a CLI for engineers who juggle many git repositor
 
 ## Architecture
 
-One binary, `workpot`, built from three crates:
+One binary, `workpot`, built from four crates:
 
 | Crate             | Holds                                                                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workpot-git`     | Git helpers without knowledge of Workpot, for any program to use: the runner for commands. `workpot-core` depends on it, never the other way round                                               |
 | `workpot-core`    | Everything about repos. `domain` (types, config, no I/O), `infra` (SQLite, git, `gh` / `glab`, files), `services` (sync, clone, convert, branches, …). `AppState` in `lib.rs` is the entry point |
 | `workpot-service` | Protocol types, server, client, folder watcher, scheduler. One service runs per catalog (`workpot.lock`)                                                                                         |
 | `workpot-cli`     | Commands and their output. Asks the service for everything, and starts it when none runs                                                                                                         |
@@ -52,7 +55,7 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 
 ### Observability
 
-- **Logging:** `log` + `env_logger`; filter with `RUST_LOG` (e.g. `workpot_service=debug,workpot_core=debug`). A service that the CLI has started writes to `service.log` beside the database.
+- **Logging:** `log` + `env_logger`; filter with `RUST_LOG` (e.g. `workpot_service=debug,workpot_core=debug,workpot_git=debug`). A service that the CLI has started writes to `service.log` beside the database.
 - **No silent failures:** Every error path returns the error or logs it at `warn` or `error`. Never discard a `Result` with `let _ =` without logging.
 - **Secrets:** Never log or print passwords or tokens. Text from git and from hosts goes through `printable`.
 
@@ -76,7 +79,7 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 ### Stack
 
 - **Language:** Rust 1.100 (edition 2024)
-- **Crates:** `workpot-core`, `workpot-service`, `workpot-cli`
+- **Crates:** `workpot-git`, `workpot-core`, `workpot-service`, `workpot-cli`
 - **Test runner:** `cargo test`; coverage with `cargo-llvm-cov`
 - **Build tools:** Cargo workspace, `just` recipes, `lefthook` git hooks (`lefthook.yml`), tools pinned by `mise` (`mise.toml`; Rust in `rust-toolchain.toml`)
 

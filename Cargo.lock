@@ -1462,7 +1462,6 @@ dependencies = [
  "rayon",
  "rusqlite",
  "rusqlite_migration",
- "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -1471,6 +1470,16 @@ dependencies = [
  "thiserror",
  "toml",
  "toml_edit",
+ "workpot-git",
+]
+
+[[package]]
+name = "workpot-git"
+version = "0.2.4"
+dependencies = [
+ "log",
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]
