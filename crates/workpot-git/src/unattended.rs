@@ -61,8 +61,8 @@ fn program_is_git(program: &str) -> bool {
 /// Scrub hook `GIT_*` and, for `git`, allow bare repos under `safe.bareRepository=explicit`.
 ///
 /// Newer git may set `safe.bareRepository=explicit`, which rejects even `git -C <bare> …`
-/// unless `--git-dir` is used. Workpot routinely targets bare repos; `-c safe.bareRepository=all`
-/// keeps fetch/convert/sync working. Git takes no lock that it can do without.
+/// unless `--git-dir` is used. Callers can target bare repos; `-c safe.bareRepository=all` keeps git
+/// working in them. Git takes no lock that it can do without.
 pub fn prepare_git_command(cmd: &mut Command, program: &str) {
     scrub_git_env(cmd);
     if program_is_git(program) {
