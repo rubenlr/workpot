@@ -703,7 +703,7 @@ status: done
 
 #### Deliverable
 
-`RemoteApi::open_merge_requests` returns the open MRs that the logged-in user wrote, is assigned to or is asked to review on a host, and `RemoteApi::merge_request_outcome` the final state of one MR. Both take a `RemoteHost` (provider and host name), which `RemoteSource::remote_host` gives. This step implements GitLab through `glab api graphql --hostname <host>`; GitHub returns `RemoteError::Unsupported`.
+`RemoteApi::open_merge_requests` returns the open MRs that the logged-in user wrote, is assigned to or is asked to review on a host, and `RemoteApi::merge_request_outcome` the final state of one MR. Both take a `RemoteHost` (provider and host name), which `RemoteSource::remote_host` gives. This step implements GitLab through `glab api graphql --hostname <host>`; GitHub follows in S16.
 
 `MergeRequestInfo` holds: host with provider, target project path and URL, number (`iid`), title, web URL, state, draft, source branch, source project (differs from the target for forks, missing when deleted), head commit, author with the host's bot flag, roles, approval, whether changes were requested, own review state, pipeline state, merge status, conflicts, `updated_at` and `merged_at`. `None` means that the host did not say; an unknown value is kept in an `Other` variant.
 
@@ -746,6 +746,8 @@ As built:
 
 ### S16: Read pull requests from GitHub
 
+status: done
+
 #### Deliverable
 
 The same trait methods work for GitHub through `gh api graphql --hostname <host>`, and fill the same `MergeRequestInfo` type: host, project, number, title, URL, state, draft, source branch and repo, head commit, role, approval state, own review state, pipeline state, merge blockers and times. Search for open pull requests with `author:@me`, `assignee:@me` and `review-requested:@me`.
@@ -754,11 +756,32 @@ Useful `PullRequest` fields are `isDraft`, `reviewDecision` (`APPROVED`, `CHANGE
 
 The bot flag comes from the author's `__typename` (`Bot`). Dependabot's login is `dependabot` or `dependabot[bot]`; the name rule of S15 matches both. `infra/remote_provider/graphql.rs` from S15 sends the query and reads the answer.
 
+As built:
+
+- One call runs four searches, each with pages of its own: `author:@me`, `assignee:@me`, `review-requested:@me` and `reviewed-by:@me`. With 50 pull requests per search it costs 4 of the 5000 points that a user has per hour, so 160 per hour when S18 polls every 90 seconds. At most 10 pages are read, which stays below the 1000 results that a search can give.
+- Pull requests in archived repos are left out (`archived:false`), as on GitHub's own page. They are read-only there.
+- A reviewer who has reviewed drops out of `review-requested`. `reviewed-by` brings them back until the merge, as on GitLab. That search also finds pull requests on which the user only commented, asked or not; their own review is `Reviewed`, which is no approval.
+- `review-requested` includes requests to a team of the user. They count like a request in person, because GitHub shows them on the same page and drops them after one review. Both review searches leave out what the user wrote, since a team can be asked to review a pull request of one of its members.
+- The own review is the user's last approval, request for changes or dismissed verdict; a later comment does not change it. While a review is requested it is `Unreviewed`, or `Started`, whatever came before. A dismissed verdict is `Unapproved`.
+- `approved_by` and `changes_requested` count only people who may push, because in a public repo everybody can approve. A null `reviewDecision` means that no approval is required, also when somebody has approved.
+- A request for changes ends when the same person is asked for a new review, unless `reviewDecision` still says `CHANGES_REQUESTED`.
+- `OpenMergeRequests::incomplete` is set as well when a search counted more than it gave, and when GitHub hides pull requests, for example of an organisation with single sign-on that the login has not passed.
+- The index of a search can be behind. A pull request that is merged or closed by now is left out.
+- GitHub reports a used up rate limit with HTTP 200 as well; that is `RateLimited`.
+- GitLab and GitHub share the reading of pages in `mr_lists.rs`.
+
 #### Files
 
+- `crates/workpot-core/src/domain/merge_request.rs`
 - `crates/workpot-core/src/infra/remote_provider.rs`
 - `crates/workpot-core/src/infra/remote_provider/github_mrs.rs`
+- `crates/workpot-core/src/infra/remote_provider/gitlab_mrs.rs`
+- `crates/workpot-core/src/infra/remote_provider/graphql.rs`
+- `crates/workpot-core/src/infra/remote_provider/mr_lists.rs`
 - `crates/workpot-core/tests/github_mrs_test.rs`
+- `crates/workpot-core/tests/gitlab_mrs_test.rs`
+- `crates/workpot-core/tests/mr_parity_test.rs`
+- `crates/workpot-core/tests/mr_hosts/`
 
 #### Done when
 
@@ -783,9 +806,20 @@ Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with prima
 | `ready`     | Approved, or no approval needed, and the host reports nothing blocking a merge | Not used                                                                                             |
 | `waiting`   | Everything else, unknown values included                                       | Everything else                                                                                      |
 
+**Where GitHub differs from GitLab** (`mr_parity_test.rs` compares both hosts):
+
+- GitHub does not say why a merge is blocked, unless it is the review. Failed or running checks and open discussions all give `MergeStatus::Other("BLOCKED")`. So "open discussions block the merge" cannot be derived for GitHub, and such a pull request is `waiting` instead of `needs_you`. Knowing it needs the state of every review thread, about 2 more points per poll.
+- How many approvals are required or left is unknown, except that none are when `approved` is true and `required` is 0.
+- `MergeStatus::Mergeable` also comes with failed or running checks that are not required. Failing goes first in the table; checks that still run do not prevent `ready`, as on GitLab.
+- Cancelled checks count as failed on GitHub. `Canceled`, `Skipped` and `Manual` never occur there.
+- `Checking` with unknown conflicts is common: GitHub starts to check only when it is asked, and the next poll has the answer. Without care, the status goes from `ready` to `waiting` and back, with an event for each.
+
 **Matching** an MR to a worktree: the normalised source project URL is one of the project's remotes (`project_remotes`, forks included), and the source branch is checked out in the location or in one of its linked worktrees. When a fork is not among the remotes, match by the target project if the checked-out commit is the MR's head commit. Reuse the URL normalisation in `domain/project_identity.rs`.
 
 When an open MR is missing from a complete answer, read its final state once and keep the row as merged or closed. An incomplete answer (`OpenMergeRequests::is_complete`) or an error changes no row. For an MR that is missing from a complete answer, `Merging` means to keep the row and ask again at the next poll; `Open` means that it no longer concerns the user, for example because the review request was withdrawn; and `NotFound` means that it is gone or hidden, so the row must not stay open.
+
+- `Open` is not final on GitHub. The index of a search can be some seconds behind, so a new pull request can be missing from a complete answer. Take it back when a later poll finds it. A pull request in a repo that was archived also stays `Open`.
+- An answer can stay incomplete for good, for example when one organisation of the user wants a single sign-on. `Merged` and `Closed` are certain in any case, so the final state may also be read for an MR that is missing from an incomplete answer; only `Open` and `NotFound` must then change nothing.
 
 #### Files
 

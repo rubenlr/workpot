@@ -1,26 +1,17 @@
 //! Merge requests from the GraphQL API of GitLab.
 
-use super::RemoteError;
 use super::graphql::{Answer, Variable};
+use super::mr_lists::{Ask, Context, Dialect, ListSpec, MAX_PEOPLE, text, time};
+use super::{RemoteError, mr_lists};
 use crate::domain::config::RemoteHost;
 use crate::domain::merge_request::{
     Approval, Author, MergeRequestInfo, MergeRequestOutcome, MergeRequestState, MergeStatus,
     OpenMergeRequests, PipelineState, ProjectRef, ReviewState, Roles,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
 
-/// GitLab limits the complexity of a query, and it grows with this. The one below costs about 240
-/// of the 250 that a normal user has by default.
-const PAGE_SIZE: u32 = 50;
-
-/// Limits what one poll reads. Beyond it, the answer is marked as incomplete.
-const MAX_PAGES: usize = 10;
-
-/// Approvers and reviewers that are read of one merge request.
-const MAX_PEOPLE: u32 = 20;
-
-/// Every field in [`OPTIONAL_FIELDS`] has a line of its own, see [`without_fields`].
+/// GitLab limits the complexity of a query. This one costs about 240 of the 250 that a normal user
+/// has by default, with the page size of [`mr_lists`].
 const OPEN_QUERY: &str = "\
 query($first: Int!, $people: Int!, $withAuthored: Boolean!, $withAssigned: Boolean!, $withReview: Boolean!, $authored: String, $assigned: String, $review: String) {
   currentUser {
@@ -59,8 +50,6 @@ fragment mr on MergeRequest {
   }
 }";
 
-/// Fields that not every version and edition of GitLab has. It rejects the whole query for one
-/// that it does not know, so the query is repeated without it.
 const OPTIONAL_FIELDS: [&str; 11] = [
     "draft",
     "diffHeadSha",
@@ -83,131 +72,76 @@ query($project: ID!, $number: String!) {
   }
 }";
 
-/// Sends a query with its variables to the host.
-pub(super) type Ask<'a> = &'a dyn Fn(&str, &[Variable<'_>]) -> Result<Answer, RemoteError>;
-
-/// One of the lists of the query, each with pages of its own.
-struct List {
-    field: &'static str,
-    include_variable: &'static str,
-    cursor_variable: &'static str,
-    roles: Roles,
-    cursor: Option<String>,
-    has_more: bool,
-}
-
-fn lists() -> [List; 3] {
-    let list = |field, include_variable, cursor_variable, roles| List {
-        field,
-        include_variable,
-        cursor_variable,
-        roles,
-        cursor: None,
-        has_more: true,
-    };
-    let none = Roles::default();
-    [
-        list(
-            "authoredMergeRequests",
-            "withAuthored",
-            "authored",
-            Roles {
-                author: true,
-                ..none
-            },
-        ),
-        list(
-            "assignedMergeRequests",
-            "withAssigned",
-            "assigned",
-            Roles {
-                assignee: true,
-                ..none
-            },
-        ),
-        list(
-            "reviewRequestedMergeRequests",
-            "withReview",
-            "review",
-            Roles {
-                reviewer: true,
-                ..none
-            },
-        ),
-    ]
-}
-
-/// What has been read so far.
-#[derive(Default)]
-struct Found {
-    by_project_and_number: BTreeMap<(String, u64), MergeRequestInfo>,
-    incomplete: Option<String>,
-}
-
-impl Found {
-    fn add(&mut self, merge_request: MergeRequestInfo) {
-        let project = merge_request.target_project.path.clone();
-        self.by_project_and_number
-            .entry((project, merge_request.number))
-            .and_modify(|known| known.roles = known.roles.and(merge_request.roles))
-            .or_insert(merge_request);
-    }
-
-    /// The first reason is kept.
-    fn is_missing(&mut self, reason: impl Into<String>) {
-        self.incomplete.get_or_insert_with(|| reason.into());
-    }
+struct GitLab<'a> {
+    host: &'a RemoteHost,
 }
 
 pub(super) fn open_merge_requests(
     host: &RemoteHost,
     ask: Ask<'_>,
 ) -> Result<OpenMergeRequests, RemoteError> {
-    let mut lists = lists();
-    let mut found = Found::default();
-    let mut omitted = Vec::new();
-    let mut user = String::new();
-    for _ in 0..MAX_PAGES {
-        let answer = ask_for_page(ask, &lists, &mut omitted)?;
-        user = logged_in_user(host, &answer)?;
-        read_page(host, &user, &answer, &mut lists, &mut found);
-        if lists.iter().all(|list| !list.has_more) {
-            break;
-        }
-    }
-    if lists.iter().any(|list| list.has_more) {
-        let most = MAX_PAGES * PAGE_SIZE as usize;
-        found.is_missing(format!("a list has more than {most} merge requests"));
-    }
-    Ok(OpenMergeRequests {
-        user,
-        merge_requests: found.by_project_and_number.into_values().collect(),
-        incomplete: found.incomplete,
-    })
+    mr_lists::open_merge_requests(&GitLab { host }, host, ask)
 }
 
-/// Add what `answer` has of every list that was asked for.
-fn read_page(
-    host: &RemoteHost,
-    user: &str,
-    answer: &Answer,
-    lists: &mut [List],
-    found: &mut Found,
-) {
-    let is_partial = !answer.errors.is_empty();
-    if is_partial {
-        found.is_missing(format!("the host reported errors: {}", answer.reason()));
+impl Dialect for GitLab<'_> {
+    const QUERY: &'static str = OPEN_QUERY;
+    const OPTIONAL_FIELDS: &'static [&'static str] = &OPTIONAL_FIELDS;
+    const LISTS: &'static [ListSpec] = &[
+        ListSpec {
+            field: "authoredMergeRequests",
+            include_variable: "withAuthored",
+            cursor_variable: "authored",
+            roles: Roles::AUTHOR,
+        },
+        ListSpec {
+            field: "assignedMergeRequests",
+            include_variable: "withAssigned",
+            cursor_variable: "assigned",
+            roles: Roles::ASSIGNEE,
+        },
+        ListSpec {
+            field: "reviewRequestedMergeRequests",
+            include_variable: "withReview",
+            cursor_variable: "review",
+            roles: Roles::REVIEWER,
+        },
+    ];
+
+    fn logged_in_user(&self, answer: &Answer) -> Result<String, RemoteError> {
+        logged_in_user(self.host, answer)
     }
-    for list in lists.iter_mut().filter(|list| list.has_more) {
-        let page = &answer.data["currentUser"][list.field];
-        let reader = Reader {
-            host,
-            user,
-            roles: list.roles,
-            is_partial,
-        };
-        reader.read_nodes(page, found);
-        list.go_to_next_page(page, found);
+
+    fn lists<'a>(&self, data: &'a Value) -> &'a Value {
+        &data["currentUser"]
+    }
+
+    fn read(&self, node: &Value, context: &Context<'_>) -> Option<MergeRequestInfo> {
+        let merge_status = text(node, "detailedMergeStatus").map(|raw| merge_status(&raw));
+        Some(MergeRequestInfo {
+            host: context.host.clone(),
+            target_project: project(&node["targetProject"])?,
+            number: number(&node["iid"])?,
+            title: text(node, "title")?,
+            web_url: text(node, "webUrl")?,
+            state: merge_request_state(&text(node, "state")?),
+            draft: node["draft"].as_bool(),
+            source_branch: text(node, "sourceBranch")?,
+            source_project: project(&node["sourceProject"]),
+            head_commit: text(node, "diffHeadSha"),
+            author: text(&node["author"], "username").map(|username| Author {
+                username,
+                bot: node["author"]["bot"].as_bool(),
+            }),
+            roles: context.list.roles,
+            approval: approval(node),
+            changes_requested: changes_requested(node, merge_status.as_ref()),
+            own_review: own_review(node, context.user),
+            pipeline: pipeline(node, context.is_partial),
+            conflicts: conflicts(node, merge_status.as_ref()),
+            merge_status,
+            updated_at: time(node, "updatedAt"),
+            merged_at: time(node, "mergedAt"),
+        })
     }
 }
 
@@ -255,51 +189,6 @@ pub(super) fn merge_request_outcome(
     })
 }
 
-/// Ask for the next page of every list that has one. Adds fields that the host does not know to
-/// `omitted`, for the pages to come.
-fn ask_for_page(
-    ask: Ask<'_>,
-    lists: &[List],
-    omitted: &mut Vec<String>,
-) -> Result<Answer, RemoteError> {
-    let mut variables = vec![
-        Variable::Number("first", PAGE_SIZE),
-        Variable::Number("people", MAX_PEOPLE),
-    ];
-    for list in lists {
-        variables.push(Variable::Flag(list.include_variable, list.has_more));
-        if let Some(cursor) = &list.cursor {
-            variables.push(Variable::Text(list.cursor_variable, cursor));
-        }
-    }
-    loop {
-        let answer = ask(&without_fields(OPEN_QUERY, omitted), &variables)?;
-        if answer.unknown_fields.is_empty() {
-            return Ok(answer);
-        }
-        let known = omitted.len();
-        for field in &answer.unknown_fields {
-            if OPTIONAL_FIELDS.contains(&field.as_str()) && !omitted.contains(field) {
-                omitted.push(field.clone());
-            }
-        }
-        if omitted.len() == known {
-            return Err(RemoteError::Failed(answer.reason()));
-        }
-        log::debug!("GitLab does not know the fields {omitted:?}");
-    }
-}
-
-/// `query` without the lines that have one of `fields`.
-fn without_fields(query: &str, fields: &[String]) -> String {
-    let has_field = |line: &str| {
-        line.split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| fields.iter().any(|field| field == word))
-    };
-    let lines: Vec<&str> = query.lines().filter(|line| !has_field(line)).collect();
-    lines.join("\n")
-}
-
 /// `glab` also asks without a login. GitLab then answers that there is no current user.
 fn logged_in_user(host: &RemoteHost, answer: &Answer) -> Result<String, RemoteError> {
     match answer.data.get("currentUser") {
@@ -317,87 +206,18 @@ fn logged_in_user(host: &RemoteHost, answer: &Answer) -> Result<String, RemoteEr
     }
 }
 
-impl List {
-    fn go_to_next_page(&mut self, page: &Value, found: &mut Found) {
-        let info = &page["pageInfo"];
-        let next = text(info, "endCursor");
-        match info["hasNextPage"].as_bool() {
-            Some(true) if next.is_some() && next != self.cursor => self.cursor = next,
-            Some(false) => self.has_more = false,
-            _ => {
-                self.has_more = false;
-                found.is_missing(format!("{} has no usable next page", self.field));
-            }
-        }
-    }
+fn own_review(node: &Value, user: &str) -> Option<ReviewState> {
+    let me = reviewers(node)?
+        .iter()
+        .find(|reviewer| reviewer["username"].as_str() == Some(user))?;
+    review_state(me)
 }
 
-/// Reads the merge requests of one list.
-struct Reader<'a> {
-    host: &'a RemoteHost,
-    user: &'a str,
-    roles: Roles,
-    /// The host reported errors, so a null can mean that a value could not be read.
-    is_partial: bool,
-}
-
-impl Reader<'_> {
-    fn read_nodes(&self, page: &Value, found: &mut Found) {
-        let Some(nodes) = page["nodes"].as_array() else {
-            found.is_missing("a list of merge requests is missing");
-            return;
-        };
-        for node in nodes {
-            match self.read(node) {
-                Some(merge_request) => found.add(merge_request),
-                None => found.is_missing("a merge request could not be read"),
-            }
-        }
-    }
-
-    /// `None` when something is missing that every merge request has.
-    fn read(&self, node: &Value) -> Option<MergeRequestInfo> {
-        let merge_status = text(node, "detailedMergeStatus").map(|raw| merge_status(&raw));
-        Some(MergeRequestInfo {
-            host: self.host.clone(),
-            target_project: project(&node["targetProject"])?,
-            number: number(&node["iid"])?,
-            title: text(node, "title")?,
-            web_url: text(node, "webUrl")?,
-            state: merge_request_state(&text(node, "state")?),
-            draft: node["draft"].as_bool(),
-            source_branch: text(node, "sourceBranch")?,
-            source_project: project(&node["sourceProject"]),
-            head_commit: text(node, "diffHeadSha"),
-            author: text(&node["author"], "username").map(|username| Author {
-                username,
-                bot: node["author"]["bot"].as_bool(),
-            }),
-            roles: self.roles,
-            approval: approval(node),
-            changes_requested: changes_requested(node, merge_status.as_ref()),
-            own_review: self.own_review(node),
-            pipeline: self.pipeline(node),
-            conflicts: conflicts(node, merge_status.as_ref()),
-            merge_status,
-            updated_at: time(node, "updatedAt"),
-            merged_at: time(node, "mergedAt"),
-        })
-    }
-
-    fn own_review(&self, node: &Value) -> Option<ReviewState> {
-        let me = reviewers(node)?
-            .iter()
-            .find(|reviewer| reviewer["username"].as_str() == Some(self.user))?;
-        review_state(me)
-    }
-
-    fn pipeline(&self, node: &Value) -> Option<PipelineState> {
-        match node.get("headPipeline")? {
-            Value::Null if self.is_partial => None,
-            Value::Null => Some(PipelineState::Absent),
-            pipeline => text(pipeline, "status").map(|raw| pipeline_state(&raw)),
-        }
+fn pipeline(node: &Value, is_partial: bool) -> Option<PipelineState> {
+    match node.get("headPipeline")? {
+        Value::Null if is_partial => None,
+        Value::Null => Some(PipelineState::Absent),
+        pipeline => text(pipeline, "status").map(|raw| pipeline_state(&raw)),
     }
 }
 
@@ -515,45 +335,17 @@ fn number(value: &Value) -> Option<u64> {
     }
 }
 
-fn text(node: &Value, key: &str) -> Option<String> {
-    super::str_field(node, key)
-}
-
-fn time(node: &Value, key: &str) -> Option<i64> {
-    let raw = text(node, key)?;
-    match raw.parse::<jiff::Timestamp>() {
-        Ok(time) => Some(time.as_second()),
-        Err(e) => {
-            log::warn!("GitLab sent a time for {key} that cannot be read: {e}");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn each_optional_field_can_be_left_out_alone() {
-        let words = |query: &str| -> Vec<String> {
-            query
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|word| !word.is_empty())
-                .map(str::to_string)
-                .collect()
-        };
-        for field in OPTIONAL_FIELDS {
-            let query = without_fields(OPEN_QUERY, &[field.to_string()]);
-            let left_out = words(OPEN_QUERY).len() - words(&query).len();
-            let expected = match field {
-                "headPipeline" | "mergeRequestInteraction" | "reviewState" => 2,
-                _ => 1,
-            };
-            assert_eq!(left_out, expected, "{field}");
-            let count = |c| query.matches(c).count();
-            assert_eq!(count('{'), count('}'), "{field}");
-        }
+        mr_lists::tests::check_optional_fields::<GitLab>(&[
+            ("headPipeline", 2),
+            ("mergeRequestInteraction", 2),
+            ("reviewState", 2),
+        ]);
     }
 
     #[test]

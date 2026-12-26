@@ -1,8 +1,10 @@
 //! Remote catalog listing through the `gh` / `glab` CLIs (no tokens handled by Workpot).
 
 mod cli_text;
+mod github_mrs;
 mod gitlab_mrs;
 mod graphql;
+mod mr_lists;
 
 pub(crate) use cli_text::safe_text;
 
@@ -47,8 +49,6 @@ pub enum RemoteError {
     /// The host wants fewer requests. A later one works without any action of the user.
     #[error("{host} limits the number of requests: {detail}")]
     RateLimited { host: String, detail: String },
-    #[error("merge requests of {host} are not supported yet")]
-    Unsupported { host: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("remote request failed: {0}")]
@@ -158,9 +158,7 @@ pub trait RemoteApi: Send + Sync {
         host: &RemoteHost,
         _wanted: Wanted<'_>,
     ) -> Result<OpenMergeRequests, RemoteError> {
-        Err(RemoteError::Unsupported {
-            host: host.host.clone(),
-        })
+        Err(no_merge_requests(host))
     }
 
     /// What became of one MR, by the project that it merges into and its number.
@@ -174,10 +172,13 @@ pub trait RemoteApi: Send + Sync {
         _number: u64,
         _wanted: Wanted<'_>,
     ) -> Result<MergeRequestOutcome, RemoteError> {
-        Err(RemoteError::Unsupported {
-            host: host.host.clone(),
-        })
+        Err(no_merge_requests(host))
     }
+}
+
+/// For implementations of [`RemoteApi`] that only know repos.
+fn no_merge_requests(host: &RemoteHost) -> RemoteError {
+    RemoteError::Failed(format!("merge requests of {} cannot be read", host.host))
 }
 
 pub struct GhGlabProvider<R: CommandRunner = SystemRunner> {
@@ -355,13 +356,12 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
         host: &RemoteHost,
         wanted: Wanted<'_>,
     ) -> Result<OpenMergeRequests, RemoteError> {
+        let ask = |query: &str, variables: &[graphql::Variable<'_>]| {
+            self.ask_graphql(host, query, variables, wanted)
+        };
         match host.provider {
-            RemoteProvider::Gitlab => gitlab_mrs::open_merge_requests(host, &|query, variables| {
-                self.ask_graphql(host, query, variables, wanted)
-            }),
-            RemoteProvider::Github => Err(RemoteError::Unsupported {
-                host: host.host.clone(),
-            }),
+            RemoteProvider::Gitlab => gitlab_mrs::open_merge_requests(host, &ask),
+            RemoteProvider::Github => github_mrs::open_merge_requests(host, &ask),
         }
     }
 
@@ -372,15 +372,14 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
         number: u64,
         wanted: Wanted<'_>,
     ) -> Result<MergeRequestOutcome, RemoteError> {
+        let ask = |query: &str, variables: &[graphql::Variable<'_>]| {
+            self.ask_graphql(host, query, variables, wanted)
+        };
         match host.provider {
             RemoteProvider::Gitlab => {
-                gitlab_mrs::merge_request_outcome(host, project, number, &|query, variables| {
-                    self.ask_graphql(host, query, variables, wanted)
-                })
+                gitlab_mrs::merge_request_outcome(host, project, number, &ask)
             }
-            RemoteProvider::Github => Err(RemoteError::Unsupported {
-                host: host.host.clone(),
-            }),
+            RemoteProvider::Github => github_mrs::merge_request_outcome(project, number, &ask),
         }
     }
 }
@@ -410,10 +409,11 @@ const UNREACHABLE: [&str; 18] = [
 ];
 
 /// GitHub sends HTTP 403 for it, so it has to be recognized before a missing login.
-const RATE_LIMITED: [&str; 4] = [
+const RATE_LIMITED: [&str; 5] = [
     "429 too many requests",
     "http 429",
     "rate limit exceeded",
+    "rate limit already exceeded",
     "secondary rate limit",
 ];
 
@@ -424,10 +424,11 @@ const NOT_FOUND: [&str; 4] = [
     "404 project not found",
 ];
 
-const NOT_AUTHENTICATED: [&str; 11] = [
+const NOT_AUTHENTICATED: [&str; 12] = [
     "http 401",
     "http 403",
     "401 unauthorized",
+    "bad credentials",
     "auth login",
     "not logged in",
     "no token",

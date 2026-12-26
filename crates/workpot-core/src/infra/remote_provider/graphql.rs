@@ -42,6 +42,8 @@ pub(super) struct Answer {
     pub data: Value,
     /// Messages, safe to show.
     pub errors: Vec<String>,
+    /// The `type` of each error. Only GitHub has them.
+    pub error_types: Vec<String>,
     /// Names of the fields in the query that this version or edition of the host does not have.
     pub unknown_fields: Vec<String>,
 }
@@ -78,8 +80,15 @@ pub(super) fn read_answer(
     let answer = |data| Answer {
         data,
         errors: messages.iter().map(|m| safe_text(m)).collect(),
+        error_types: errors.iter().map(error_type).collect(),
         unknown_fields: errors.iter().filter_map(unknown_field).collect(),
     };
+    if errors.iter().any(is_rate_limit) {
+        return Err(RemoteError::RateLimited {
+            host: host.host.clone(),
+            detail: safe_text(&messages.join("\n")),
+        });
+    }
     match parsed {
         Ok(mut body) if body["data"].is_object() && (output.success || !errors.is_empty()) => {
             Ok(answer(body["data"].take()))
@@ -117,6 +126,15 @@ fn error_message(error: &Value) -> String {
         Some(message) => message.to_string(),
         None => "an error without a message".to_string(),
     }
+}
+
+fn error_type(error: &Value) -> String {
+    error["type"].as_str().unwrap_or_default().to_string()
+}
+
+/// GitHub answers with HTTP 200, and perhaps with a part of the data.
+fn is_rate_limit(error: &Value) -> bool {
+    matches!(error_type(error).as_str(), "RATE_LIMITED" | "RATE_LIMIT")
 }
 
 fn unknown_field(error: &Value) -> Option<String> {
