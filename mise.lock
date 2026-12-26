@@ -99,21 +99,6 @@ url = "https://github.com/evilmartians/lefthook/releases/download/v2.3.2/lefthoo
 url_api = "https://api.github.com/repos/evilmartians/lefthook/releases/assets/846504973"
 provenance = "github-attestations"
 
-[[tools.python]]
-version = "3.14.8"
-backend = "core:python"
-specifiers = ["3.14"]
-
-[tools.python."platforms.linux-x64"]
-checksum = "sha256:b88a4ac994ac55c35a03a3672103618d5c5d5bf342db7b2093b8d328b6516b42"
-url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261020/cpython-3.14.8+20261020-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-provenance = "github-attestations"
-
-[tools.python."platforms.macos-arm64"]
-checksum = "sha256:f0f1402b45a8a655fc78c8ee62462fddcb9dc8717a022e79700d07e44fd18d4a"
-url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261020/cpython-3.14.8+20261020-aarch64-apple-darwin-install_only_stripped.tar.gz"
-provenance = "github-attestations"
-
 [[tools.rust]]
 version = "1.100.1"
 backend = "core:rust"

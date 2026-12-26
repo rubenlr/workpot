@@ -625,7 +625,7 @@ The repo contains only the Rust crates, their docs and scripts. `v0.0.9` stays a
 - CI: remove the Storybook, frontend and Tauri parts. Run the tests of all crates on Linux; pull requests use no macOS runner (decided on 2026-12-24, because GitHub often had none free), so run the tests on a Mac by hand. Coverage and SonarCloud read only the Rust report.
 - `justfile`, `lefthook.yml` and `.github/dependabot.yml`: remove the frontend parts, and keep recipes such as `just test`, `just pre` and `just version` working. `.claude/skills/recipe-github` and `scripts/recipe-github` lose their pnpm parts.
 - Remove core code that only the tray used, after checking with a search: for example `has_stale_dirty`, `flat_tray_ordered` if nothing uses it, and the persisted-pin-order API if no command needs it. Leave the display settings alone; S28 moves them.
-- Rewrite `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `docs/FEATURES.md`, `docs/sync.md` and `SETTINGS.md` for a headless service on macOS and Linux. Leave `.planning/` as history.
+- Rewrite `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `docs/FEATURES.md`, `docs/sync.md` and `SETTINGS.md` for a headless service on macOS and Linux.
 
 #### Files
 
@@ -665,7 +665,7 @@ The repo contains only the Rust crates, their docs and scripts. `v0.0.9` stays a
 
 #### Done when
 
-- Outside `.planning/`, `CHANGELOG.md`, `docs/plans/` and `docs/distribution-strategy.md`, a search for `tauri`, `svelte`, `storybook`, `pnpm` and `src-tauri` finds nothing.
+- Outside `CHANGELOG.md`, `docs/plans/` and `docs/distribution-strategy.md`, a search for `tauri`, `svelte`, `storybook`, `pnpm` and `src-tauri` finds nothing.
 - The CI jobs are green, including SonarCloud and CodeQL, and `cargo test --workspace --all-targets` passes on macOS. If one of them needs an admin setting, stop and tell the user which one.
 - `AGENTS.md` describes the service, its crates and the rules in the Conventions section of this plan that outlive it.
 
