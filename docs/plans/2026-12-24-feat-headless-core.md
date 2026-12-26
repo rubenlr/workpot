@@ -161,6 +161,8 @@ The user decided on 2026-12-26:
 
 - MRs that are assigned to the user count as well, as on GitLab's own page. An MR can have several roles at once (author, assignee, reviewer) and is still one entry.
 - MRs from dependency bots (Renovate, Dependabot) are listed separately and never cause a notification. A dependency bot is an author whose user name contains `renovate` or `dependabot`, whatever the case; the host's bot flag is not enough, because a self-hosted Renovate can be a normal user. Other bots are treated like people.
+- An own MR is `needs_you` as well when it needs a rebase, or when a pipeline that has to succeed was cancelled or waits for somebody to start a job.
+- The user's own approval causes no "Approved" notification.
 - Without any setup, Workpot polls the hosts of the repos in the catalog where `glab` or `gh` is logged in, plus the hosts of `[[remotes]]`. It never contacts a host without a login, nor a server that is neither GitLab nor GitHub (S18).
 
 Chosen during planning; the user can still change them before the step starts:
@@ -807,7 +809,7 @@ Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with prima
 | ----------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `draft`     | The MR is a draft                                                              | The MR is a draft                                                                                    |
 | `failing`   | The pipeline failed, or the branch has conflicts                               | Not used                                                                                             |
-| `needs_you` | Changes were requested, or open discussions block the merge                    | The user's review is still missing (`UNREVIEWED`, `REVIEW_STARTED`, `UNAPPROVED`, or GitHub request) |
+| `needs_you` | Changes requested, blocking discussions, rebase needed, required pipeline idle | The user's review is still missing (`UNREVIEWED`, `REVIEW_STARTED`, `UNAPPROVED`, or GitHub request) |
 | `ready`     | Approved, or no approval needed, and the host reports nothing blocking a merge | Not used                                                                                             |
 | `waiting`   | Everything else, unknown values included                                       | Everything else                                                                                      |
 

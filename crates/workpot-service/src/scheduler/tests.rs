@@ -101,7 +101,11 @@ impl FakeSystem {
         on_events.as_mut().expect("a watcher")(events);
     }
 
+    /// As a real watcher, it tells only of what is watched. That starts a moment after a pin.
     fn changed(&self, path: PathBuf) {
+        wait_for("the watch", || {
+            path.ancestors().any(|folder| self.watches(folder))
+        });
         let kind = EventKind::Modify(ModifyKind::Any);
         self.deliver(Ok(vec![Event::new(kind).add_path(path)]));
     }

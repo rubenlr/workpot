@@ -136,7 +136,7 @@ failing    !29  api      -                3h  Update rust crate serde to v1.0.23
 
 The service sends a notification to your desktop when
 
-- an MR that you wrote or are assigned to gets the last approval that it needs,
+- an MR that you wrote or are assigned to gets the last approval that it needs, unless you gave it yourself,
 - the pipeline of such an MR fails, or
 - somebody asks you for a review.
 
