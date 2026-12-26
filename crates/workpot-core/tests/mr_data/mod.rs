@@ -140,6 +140,10 @@ impl RemoteApi for FakeHost {
         None
     }
 
+    fn has_login(&self, asked: &RemoteHost, _: bool, _: Wanted<'_>) -> Result<bool, RemoteError> {
+        Ok(*asked == host())
+    }
+
     fn open_merge_requests(
         &self,
         _: &RemoteHost,

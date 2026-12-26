@@ -76,7 +76,7 @@ When the service stops, it closes idle connections and subscribers at once. Runn
 | `service.hello`       | `{}`                                                                                                           | `service_version`, `protocol`, `pid`, `started_at`                                                                                                                                                               |
 | `service.shutdown`    | `{}`                                                                                                           | `{}`. Stops the service. The connection is closed once the catalog is free for another service                                                                                                                   |
 | `service.paths`       | `{}`                                                                                                           | `config` and `database`: the files in use                                                                                                                                                                        |
-| `service.status`      | `{}`                                                                                                           | `sync`, `catalog` and `problems`, as in [`workpot status --json`](json-output.md#workpot-status---json). Answers at once, also while a sync runs                                                                 |
+| `service.status`      | `{}`                                                                                                           | `sync`, `catalog`, `merge_request_hosts` and `problems`, as in [`workpot status --json`](json-output.md#workpot-status---json). Answers at once, also while a sync runs                                          |
 | `config.get`          | `{}`                                                                                                           | The configuration in use, with the keys of [`config.toml`](../SETTINGS.md). What the file leaves out has its default                                                                                             |
 | `repos.list`          | `{}`                                                                                                           | `repos`: array of [repos](#repo)                                                                                                                                                                                 |
 | `repos.list_uncloned` | `{}`                                                                                                           | `repos`: array of [remote repos](#remote-repo) that are not cloned                                                                                                                                               |
@@ -98,6 +98,8 @@ When the service stops, it closes idle connections and subscribers at once. Runn
 | `sync.full`           | `prune_local` (boolean, optional): see [pruning](#pruning)                                                     | `remote`: result of `sync.remote`, `local`: result of `sync.local`                                                                                                                                               |
 | `sync.local`          | `{}`                                                                                                           | `added`, `removed`, `skipped`, `git_refreshed` and `git_errors` (integers), `warnings` (array of strings)                                                                                                        |
 | `sync.remote`         | `prune_local` (boolean, optional): see [pruning](#pruning)                                                     | `sources`, `skipped_ttl`, `indexed`, `added`, `gone`, `cloned`, `pruned` and `errors` (integers), `source_errors`: array of objects with `source` and `message`. With `prune_local`, also an object of that name |
+| `mrs.list`            | `{}`                                                                                                           | The open [merge requests](#merge-requests) as the hosts have told them last. Answers at once                                                                                                                     |
+| `mrs.refresh`         | `{}`                                                                                                           | As `mrs.list`, after asking the hosts. Can take a while                                                                                                                                                          |
 | `remotes.list`        | `{}`                                                                                                           | `remotes`: array of [remote sources](#remote-source)                                                                                                                                                             |
 | `remotes.add`         | The keys of [`[[remotes]]`](../SETTINGS.md#remote-catalog-remotes)                                             | `{}`. Does not sync                                                                                                                                                                                              |
 | `remotes.set`         | `name` (string), `changes`: object with any of `clone_policy`, `include_archived`, `clone_root` and `protocol` | `{}`. `null` as `protocol` goes back to the setting of the host's CLI                                                                                                                                            |
@@ -184,6 +186,12 @@ The result of `sync.remote` then has the key `prune_local`, also when there was 
 | `behind`      | integer or null | Commits of the upstream that it does not have |
 | `hidden`      | boolean         | Whether the user has hidden it                |
 
+### Merge requests
+
+`mrs.list` and `mrs.refresh` give `hosts` and `merge_requests`, with the keys and the order of [`workpot mrs --json`](json-output.md#workpot-mrs---json). Only open ones are in there.
+
+`mrs.refresh` polls every host at once and answers when all of them have answered or failed. It does not wait until a host is due, but it leaves out one that limits the number of requests. When a poll of a host runs already, it waits for that one. It works also when polling is turned off. A host that gives no answer is no error: look at its `state`.
+
 ### Remote source
 
 | Key                | Type            | Meaning                                    |
@@ -261,16 +269,23 @@ The result has one key. `converted` is an object with the paths `from` and `to`.
 { "event": "sync.finished", "seq": 44, "time": 1766650001, "scope": "local", "ok": true }
 ```
 
-| Key     | Type    | Meaning                                                           |
-| ------- | ------- | ----------------------------------------------------------------- |
-| `event` | string  | Name of the event. Ignore those that you do not know              |
-| `seq`   | integer | Its number. See [order and gaps](#order-and-gaps)                 |
-| `time`  | integer | When it was sent                                                  |
-| `path`  | string  | Path of the repo in the catalog. Only for events about a repo     |
-| `scope` | string  | `full`, `local` or `remote`. Only for events about a sync         |
-| `ok`    | boolean | Whether the sync ended without an error. Only for `sync.finished` |
+| Key             | Type    | Meaning                                                           |
+| --------------- | ------- | ----------------------------------------------------------------- |
+| `event`         | string  | Name of the event. Ignore those that you do not know              |
+| `seq`           | integer | Its number. See [order and gaps](#order-and-gaps)                 |
+| `time`          | integer | When it was sent                                                  |
+| `path`          | string  | Path of the repo in the catalog. Only for events about a repo     |
+| `scope`         | string  | `full`, `local` or `remote`. Only for events about a sync         |
+| `ok`            | boolean | Whether the sync ended without an error. Only for `sync.finished` |
+| `merge_request` | object  | Which MR, and its status before and after. Only for `mr.changed`  |
 
-Keys that do not belong to an event are left out. An event says **what to read again, not what is new**. It holds no error texts and no URLs.
+Keys that do not belong to an event are left out. An event says **what to read again, not what is new**. It holds no error texts, no titles and no URLs.
+
+`merge_request` is an object with `host`, `project` and `number`, and with the [status](sync.md#status) `before` and `after`. `before` is `null` when the MR was not in the list, and `after` is `null` when it is not in there any more: it was merged or closed, or does not concern you now. Both can be the same, when something else has changed.
+
+```json
+{ "event": "mr.changed", "seq": 45, "time": 1766650002, "merge_request": { "host": "git.example.com", "project": "acme/platform/api", "number": 12, "before": "waiting", "after": "ready" } }
+```
 
 | Event              | Meaning                                                                                                                                                 | Read again                                                                    |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -278,17 +293,19 @@ Keys that do not belong to an event are left out. An event says **what to read a
 | `repo.removed`     | A repo left the catalog. No other event about the repo comes with it                                                                                    | `repos.list_uncloned`. Forget the repo                                        |
 | `repo.changed`     | A key of the [repo](#repo) has another value. `git_refreshed_at` does not count                                                                         | `repos.list`                                                                  |
 | `branch.changed`   | Branches came or went, point to another commit, or were hidden or shown. When it is the current branch that moved, `repo.changed` comes as well         | `branches.list`                                                               |
-| `worktree.changed` | Worktrees came or went, or have another branch                                                                                                          | `branches.list` of all repos with its `git_common_dir`, for `checked_out`      |
+| `worktree.changed` | Worktrees came or went, or have another branch                                                                                                          | `branches.list` of all repos with its `git_common_dir`, for `checked_out`     |
 | `catalog.changed`  | Anything may be different, for example after `db.reset`                                                                                                 | Everything                                                                    |
 | `config.changed`   | A setting has another value, whoever changed it, or a file that could not be used is fixed                                                              | `config.get`, `roots.list`, `excludes.list`, `remotes.list`, `service.status` |
 | `config.invalid`   | `config.toml` cannot be used, for a new reason. The values from before stay in use                                                                      | `service.status`                                                              |
 | `sync.started`     | A sync has begun. `roots.add` is one, too, and so is the one that the service runs on its own                                                           | `service.status`                                                              |
 | `sync.finished`    | It has ended. All events about what it changed came before. `ok` is also `true` when a host or a single repo had an error; `service.status` tells those | `service.status`, `repos.list_uncloned`                                       |
+| `mr.changed`       | An open merge request of yours came or went, or something about it changed on its host                                                                  | `mrs.list`                                                                    |
 | `events.lost`      | You did not keep up. All events up to this `seq` may be missing                                                                                         | Everything                                                                    |
 | `events.heartbeat` | Nothing has happened for 30 seconds. Repeats the `seq` of the event before                                                                              | Nothing                                                                       |
 
 - **Only real changes** give an event. A sync that finds everything as before sends `sync.started` and `sync.finished` and nothing else.
 - **Without a request**, there are events as well. The service keeps [active projects](sync.md#in-the-background) current, so a commit in one of them gives `repo.changed` within seconds. It also runs a full sync now and then. That one makes way for a request that needs its turn: it then ends with `ok: false`, and starts again a minute later.
+- **`mr.changed` comes for what a host has told**, not for a new time only. Which checkout belongs to an MR can also change without it, after a sync or when you switch a branch. So read `mrs.list` again after `repo.added`, `repo.removed`, `repo.changed`, `branch.changed` and `worktree.changed` too if you show checkouts.
 - **Converting a repo** gives `repo.removed` for the old path and `repo.added` for the new one, in any order. When the path stays the same, it gives `repo.changed`. **Cloning** gives `repo.added`. **Removing** a repo, a watch root or a clone that is gone from the host gives `repo.removed` for each repo that leaves the catalog.
 - **`config.changed` comes once for every change** of the configuration, through a request or by an edit of the file. An edit of comments gives none. After `config.invalid`, methods that change the configuration fail with `invalid_config` and leave the file alone, until `config.changed` says that it is fixed.
 - **No event** comes for a repo of a remote source that is not cloned (read `repos.list_uncloned` when the table says so).

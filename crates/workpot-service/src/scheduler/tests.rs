@@ -20,7 +20,7 @@ use workpot_core::infra::remote_provider::{RemoteApi, RemoteError, RemoteRepoInf
 use workpot_core::services::repo_convert::ConvertTarget;
 use workpot_core::{AppState, RepoRecord, RepoTurn};
 
-const HANG: Duration = Duration::from_secs(20);
+pub(crate) const HANG: Duration = Duration::from_secs(20);
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// Starts at some time, as the one of a machine that runs for a while.
@@ -141,12 +141,13 @@ impl RemoteApi for SilentHost {
     }
 }
 
-struct Env {
+pub(crate) struct Env {
     directory: tempfile::TempDir,
     clock: Arc<TestClock>,
     system: Arc<FakeSystem>,
     host: Arc<SilentHost>,
-    background: Arc<Background>,
+    api: Arc<dyn RemoteApi>,
+    pub(crate) background: Arc<Background>,
     shutdown: Arc<Shutdown>,
     server: Option<JoinHandle<Result<(), crate::ServiceError>>>,
 }
@@ -159,11 +160,17 @@ impl Drop for Env {
 
 impl Env {
     fn new(service_config: &str) -> Self {
+        let host = Arc::new(SilentHost::default());
+        let mut env = Self::with_api(&format!("[service]\n{service_config}\n"), host.clone());
+        env.host = host;
+        env
+    }
+
+    pub(crate) fn with_api(config: &str, api: Arc<dyn RemoteApi>) -> Self {
         let directory = tempfile::Builder::new()
             .prefix("wp")
             .tempdir_in("/tmp")
             .expect("tempdir");
-        let config = format!("[service]\n{service_config}\n");
         fs::write(directory.path().join("config.toml"), config).expect("config");
         let clock = Arc::new(TestClock(Mutex::new(1000 * MINUTE)));
         let system = Arc::new(FakeSystem::default());
@@ -178,6 +185,7 @@ impl Env {
             clock,
             system,
             host: Arc::default(),
+            api,
             server: None,
         }
     }
@@ -191,20 +199,20 @@ impl Env {
         self.client().config().expect("config").service.active_days == active_days
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.directory.path().join(name)
     }
 
-    fn open_state(&self) -> AppState {
+    pub(crate) fn open_state(&self) -> AppState {
         AppState::open_with_paths(self.path("config.toml"), self.path("s.db")).expect("state")
     }
 
-    fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         // A process that another test is just starting can still hold the one of the last service.
         let lock = ServiceLock::acquire(&self.path("s.lock")).expect("lock");
         let server = Server::bind_with(
             &self.path("s.sock"),
-            self.open_state().with_remote_api(self.host.clone()),
+            self.open_state().with_remote_api(self.api.clone()),
             lock,
             Arc::clone(&self.shutdown),
             Arc::clone(&self.background),
@@ -214,19 +222,19 @@ impl Env {
         self.server = Some(thread::spawn(move || server.run()));
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.shutdown.trigger();
         if let Some(server) = self.server.take() {
             let _joined = server.join();
         }
     }
 
-    fn client(&self) -> Client {
+    pub(crate) fn client(&self) -> Client {
         Client::connect(&self.path("s.sock")).expect("connect")
     }
 
     /// As if the machine had slept: no timer has run meanwhile.
-    fn pass(&self, time: Duration) {
+    pub(crate) fn pass(&self, time: Duration) {
         *self.clock.0.lock().expect("clock") += time;
         self.background.wake();
     }
@@ -298,7 +306,7 @@ impl Env {
     }
 }
 
-fn wait_for(what: &str, mut is_so: impl FnMut() -> bool) {
+pub(crate) fn wait_for(what: &str, mut is_so: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG;
     while !is_so() {
         assert!(Instant::now() < deadline, "not in time: {what}");

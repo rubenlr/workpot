@@ -56,7 +56,55 @@ pub enum RemoteError {
     Failed(String),
 }
 
-#[derive(Debug, Clone)]
+impl RemoteError {
+    pub fn kind(&self) -> RemoteErrorKind {
+        match self {
+            Self::CliMissing { .. } => RemoteErrorKind::CliMissing,
+            Self::NotAuthenticated { .. } => RemoteErrorKind::NoLogin,
+            Self::Unreachable { .. } => RemoteErrorKind::Unreachable,
+            Self::RateLimited { .. } => RemoteErrorKind::RateLimited,
+            Self::NotFound(_) | Self::Failed(_) => RemoteErrorKind::Failed,
+        }
+    }
+}
+
+/// What a [`RemoteError`] means for the next attempt. Without texts, so that it can be stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteErrorKind {
+    CliMissing,
+    NoLogin,
+    Unreachable,
+    RateLimited,
+    Failed,
+}
+
+impl RemoteErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CliMissing => "cli_missing",
+            Self::NoLogin => "no_login",
+            Self::Unreachable => "unreachable",
+            Self::RateLimited => "rate_limited",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// A name that is not known here was written by a newer version.
+    pub(crate) fn parse(name: &str) -> Self {
+        [
+            Self::CliMissing,
+            Self::NoLogin,
+            Self::Unreachable,
+            Self::RateLimited,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == name)
+        .unwrap_or(Self::Failed)
+    }
+}
+
+/// Can hold a token when a CLI was asked for one. Never log it.
+#[derive(Clone)]
 pub struct CommandOutput {
     pub success: bool,
     pub stdout: String,
@@ -74,6 +122,11 @@ pub trait CommandRunner: Send + Sync {
         args: &[String],
         wanted: Wanted<'_>,
     ) -> std::io::Result<CommandOutput>;
+
+    /// An environment variable that the program gets. Empty ones count as not set.
+    fn variable(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -95,7 +148,11 @@ impl CommandRunner for SystemRunner {
             .env("NO_COLOR", "1")
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("GLAB_CHECK_UPDATE", "false");
+            .env("GLAB_CHECK_UPDATE", "false")
+            // Otherwise `glab` sends usage data to a host with every command, also with those that
+            // only read its configuration.
+            .env("GLAB_SEND_TELEMETRY", "false")
+            .env("GH_TELEMETRY", "false");
         let patience = Patience {
             limit: TIME_LIMIT,
             wanted,
@@ -107,26 +164,41 @@ impl CommandRunner for SystemRunner {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok().filter(|value| !value.is_empty())
+    }
 }
 
 /// A service that launchd or systemd starts has a minimal PATH; probe the usual install locations first.
-/// `WORKPOT_CLI_DIR` (a directory holding `gh` / `glab`) takes precedence; used by tests.
 fn resolve_cli(program: &str) -> String {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::var_os("WORKPOT_CLI_DIR") {
-        candidates.push(PathBuf::from(dir).join(program));
+    find_cli(program, |name| std::env::var_os(name).map(PathBuf::from))
+}
+
+/// With `WORKPOT_CLI_DIR` (a directory holding `gh` / `glab`), look nowhere else; used by tests.
+fn find_cli(program: &str, folder: impl Fn(&str) -> Option<PathBuf>) -> String {
+    if let Some(only) = folder("WORKPOT_CLI_DIR") {
+        return only.join(program).display().to_string();
     }
-    candidates.push(PathBuf::from("/opt/homebrew/bin").join(program));
-    candidates.push(PathBuf::from("/usr/local/bin").join(program));
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join(".local/bin").join(program));
-    }
-    for candidate in candidates {
-        if candidate.is_file() {
-            return candidate.display().to_string();
-        }
-    }
-    program.to_string()
+    let home = folder("HOME");
+    let in_home = |path: &str| home.as_ref().map(|home| home.join(path));
+    let data = folder("XDG_DATA_HOME").or_else(|| in_home(".local/share"));
+    let mise = folder("MISE_DATA_DIR").or_else(|| data.map(|data| data.join("mise")));
+    [
+        Some(PathBuf::from("/opt/homebrew/bin")),
+        Some(PathBuf::from("/usr/local/bin")),
+        in_home(".local/bin"),
+        Some(PathBuf::from("/home/linuxbrew/.linuxbrew/bin")),
+        mise.map(|mise| mise.join("shims")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|folder| folder.join(program))
+    .find(|candidate| candidate.is_file())
+    .map_or_else(
+        || program.to_string(),
+        |candidate| candidate.display().to_string(),
+    )
 }
 
 /// Provider operations the remote catalog needs.
@@ -150,6 +222,21 @@ pub trait RemoteApi: Send + Sync {
 
     /// Transport configured in the CLI for the source's host (`git_protocol`).
     fn cli_git_protocol(&self, source: &RemoteSource) -> Option<GitProtocol>;
+
+    /// Whether the CLI has a login for `host`. Found out without contacting any host, so the login
+    /// can turn out to be too old.
+    ///
+    /// A token in an environment variable does not name its host. It counts for one that is not
+    /// public only when the user has named that host, either there or, as `is_configured` says, in
+    /// the configuration.
+    fn has_login(
+        &self,
+        _host: &RemoteHost,
+        _is_configured: bool,
+        _wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
+        Ok(false)
+    }
 
     /// The open MRs that the logged-in user wrote, is assigned to or is asked to review.
     ///
@@ -199,11 +286,37 @@ impl<R: CommandRunner> GhGlabProvider<R> {
         Self { runner }
     }
 
-    fn cli(provider: RemoteProvider) -> &'static str {
-        match provider {
-            RemoteProvider::Github => "gh",
-            RemoteProvider::Gitlab => "glab",
-        }
+    /// A value of the CLI's own configuration, `None` when there is none. Contacts no host.
+    ///
+    /// The value can be a token. It must not get into an error or the log.
+    fn configured(
+        &self,
+        host: &RemoteHost,
+        key: &str,
+        wanted: Wanted<'_>,
+    ) -> Result<Option<String>, RemoteError> {
+        let args = ["config", "get", key, "--host", &host.host].map(String::from);
+        let output = self.run(host.provider.cli(), &host.host, &args, wanted)?;
+        let value = output.stdout.trim();
+        Ok((output.success && !value.is_empty()).then(|| value.to_string()))
+    }
+
+    fn has_variable(&self, names: &[&str]) -> bool {
+        names
+            .iter()
+            .any(|name| self.runner.variable(name).is_some())
+    }
+
+    /// Whether one of these variables names the host, by itself or in a URL.
+    fn is_named(&self, names: &[&str], host: &str) -> bool {
+        names
+            .iter()
+            .filter_map(|name| self.runner.variable(name))
+            .any(|value| {
+                let address = value.split_once("://").map_or(&*value, |(_, rest)| rest);
+                let name = address.split('/').next().unwrap_or(address);
+                name.eq_ignore_ascii_case(host)
+            })
     }
 
     fn api(
@@ -213,7 +326,7 @@ impl<R: CommandRunner> GhGlabProvider<R> {
         paginate: bool,
         wanted: Wanted<'_>,
     ) -> Result<String, RemoteError> {
-        let cli = Self::cli(source.provider);
+        let cli = source.provider.cli();
         let host = source.effective_host();
         let mut args: Vec<String> = vec!["api".into(), "--hostname".into(), host.into()];
         if paginate {
@@ -252,6 +365,53 @@ impl<R: CommandRunner> GhGlabProvider<R> {
             })
     }
 
+    /// `gh auth status` would contact the host, and `gh auth token` can renew the login there. But
+    /// `gh` writes down who is logged in, wherever the token is, and `gh auth logout` removes that.
+    fn has_github_login(
+        &self,
+        host: &RemoteHost,
+        is_configured: bool,
+        wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
+        // Also tells whether there is a `gh`, whatever the variables say.
+        if self.configured(host, "user", wanted)?.is_some() {
+            return Ok(true);
+        }
+        let name = host.host.to_ascii_lowercase();
+        // Where `gh` uses `GH_TOKEN`.
+        let is_public = RemoteProvider::of_public_host(&name) == Some(RemoteProvider::Github);
+        Ok(if is_public {
+            self.has_variable(&["GH_TOKEN", "GITHUB_TOKEN"])
+        } else {
+            // `gh` would send these to any host.
+            self.has_variable(&["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"])
+                && (is_configured || self.is_named(&["GH_HOST"], &name))
+        })
+    }
+
+    /// `glab auth status` would contact the host. `glab` keeps the name of the user after a logout,
+    /// so only the token tells. It comes from the file, the keyring or a variable.
+    fn has_gitlab_login(
+        &self,
+        host: &RemoteHost,
+        is_configured: bool,
+        wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
+        if self.configured(host, "token", wanted)?.is_none() {
+            return Ok(false);
+        }
+        let tokens = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+        if is_configured
+            || host.host.eq_ignore_ascii_case("gitlab.com")
+            || !self.has_variable(&tokens)
+        {
+            return Ok(true);
+        }
+        // Older versions of `glab` send a token from a variable to any host.
+        let names = ["GITLAB_HOST", "GITLAB_URI", "GL_HOST"];
+        Ok(self.is_named(&names, &host.host) || self.configured(host, "user", wanted)?.is_some())
+    }
+
     fn ask_graphql(
         &self,
         host: &RemoteHost,
@@ -259,7 +419,7 @@ impl<R: CommandRunner> GhGlabProvider<R> {
         variables: &[graphql::Variable<'_>],
         wanted: Wanted<'_>,
     ) -> Result<graphql::Answer, RemoteError> {
-        let cli = Self::cli(host.provider);
+        let cli = host.provider.cli();
         let args = graphql::arguments(host, query, variables);
         let output = self.run(cli, &host.host, &args, wanted)?;
         graphql::read_answer(cli, host, &output)
@@ -331,7 +491,7 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
     }
 
     fn cli_git_protocol(&self, source: &RemoteSource) -> Option<GitProtocol> {
-        let cli = Self::cli(source.provider);
+        let cli = source.provider.cli();
         let args: Vec<String> = vec![
             "config".into(),
             "get".into(),
@@ -350,6 +510,18 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
             return None;
         }
         GitProtocol::parse(output.stdout.trim())
+    }
+
+    fn has_login(
+        &self,
+        host: &RemoteHost,
+        is_configured: bool,
+        wanted: Wanted<'_>,
+    ) -> Result<bool, RemoteError> {
+        match host.provider {
+            RemoteProvider::Github => self.has_github_login(host, is_configured, wanted),
+            RemoteProvider::Gitlab => self.has_gitlab_login(host, is_configured, wanted),
+        }
     }
 
     fn open_merge_requests(
@@ -1090,5 +1262,59 @@ mod tests {
         let src = source(RemoteProvider::Gitlab, "acme");
         assert_eq!(provider.cli_git_protocol(&src), Some(GitProtocol::Ssh));
         assert_eq!(provider.cli_git_protocol(&src), None);
+    }
+
+    #[test]
+    fn kind_of_an_error_survives_being_stored() {
+        for kind in [
+            RemoteErrorKind::CliMissing,
+            RemoteErrorKind::NoLogin,
+            RemoteErrorKind::Unreachable,
+            RemoteErrorKind::RateLimited,
+            RemoteErrorKind::Failed,
+        ] {
+            assert_eq!(RemoteErrorKind::parse(kind.as_str()), kind);
+        }
+        assert_eq!(
+            RemoteErrorKind::parse("from the future"),
+            RemoteErrorKind::Failed
+        );
+    }
+
+    #[test]
+    fn cli_is_found_without_the_path_of_a_shell() {
+        // No installed program has this name.
+        const PROGRAM: &str = "workpot-test-cli";
+        let home = tempfile::tempdir().expect("tempdir");
+        let install = |folder: &str| {
+            let folder = home.path().join(folder);
+            std::fs::create_dir_all(&folder).expect("mkdir");
+            std::fs::write(folder.join(PROGRAM), "").expect("program");
+            folder.join(PROGRAM).display().to_string()
+        };
+        let find = |variables: &[(&str, &str)]| {
+            find_cli(PROGRAM, |name| match name {
+                "HOME" => Some(home.path().to_path_buf()),
+                _ => variables
+                    .iter()
+                    .find(|(variable, _)| *variable == name)
+                    .map(|(_, folder)| home.path().join(folder)),
+            })
+        };
+        assert_eq!(find(&[]), PROGRAM, "left to the PATH");
+
+        let shim = install(".local/share/mise/shims");
+        assert_eq!(find(&[]), shim);
+        let moved = install("tools/shims");
+        assert_eq!(find(&[("MISE_DATA_DIR", "tools")]), moved);
+        let data = install("data/mise/shims");
+        assert_eq!(find(&[("XDG_DATA_HOME", "data")]), data);
+        let linked = install(".local/bin");
+        assert_eq!(find(&[]), linked);
+
+        // Whether it exists or not.
+        let only = home.path().join("only").join(PROGRAM);
+        let only = only.display().to_string();
+        assert_eq!(find(&[("WORKPOT_CLI_DIR", "only")]), only);
     }
 }

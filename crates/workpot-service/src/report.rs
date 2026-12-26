@@ -3,7 +3,7 @@
 //! A key is never left out: what is not known is `null`. Repos have types of their own here, so
 //! that a new field of the catalog does not become a part of the contract by accident.
 
-use crate::protocol::{Problem, SyncStatus};
+use crate::protocol::{MergeRequest, MergeRequestHost, MergeRequestList, Problem, SyncStatus};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use workpot_core::services::catalog_status::RepoCounts;
@@ -28,10 +28,32 @@ fn to_json(report: impl Serialize) -> serde_json::Result<String> {
     })
 }
 
-/// For `workpot list --json` and `workpot search --json`.
+/// For `workpot mrs --json`.
+pub fn merge_requests_json(list: &MergeRequestList) -> serde_json::Result<String> {
+    to_json(list)
+}
+
+/// The MRs of a list that have a checkout in the repo at `path` of the catalog, each with the first
+/// of these checkouts.
+pub fn merge_requests_of<'a>(
+    merge_requests: &'a [MergeRequest],
+    path: &'a Path,
+) -> impl Iterator<Item = (&'a MergeRequest, &'a Path)> {
+    merge_requests.iter().filter_map(move |merge_request| {
+        let checkouts = &merge_request.checkouts;
+        let checkout = checkouts
+            .iter()
+            .find(|checkout| checkout.repo.as_deref() == Some(path))?;
+        Some((merge_request, checkout.path.as_path()))
+    })
+}
+
+/// For `workpot list --json` and `workpot search --json`. Without `merge_requests`, nobody knows
+/// them.
 pub fn repos_json(
     repos: &SectionedRepos,
     uncloned: &[RemoteRepoRecord],
+    merge_requests: Option<&[MergeRequest]>,
 ) -> serde_json::Result<String> {
     let sections = [
         ("pinned", &repos.pinned),
@@ -42,7 +64,10 @@ pub fn repos_json(
     to_json(Repos {
         repos: sections
             .iter()
-            .flat_map(|(section, repos)| repos.iter().map(|repo| Repo::new(section, repo)))
+            .flat_map(|(section, repos)| {
+                let repos = repos.iter();
+                repos.map(|repo| Repo::new(section, repo, merge_requests))
+            })
             .collect(),
         uncloned: uncloned.iter().map(UnclonedRepo::new).collect(),
     })
@@ -71,10 +96,34 @@ struct Repo<'a> {
     last_opened_at: Option<i64>,
     tags: &'a [String],
     note: Option<&'a str>,
+    merge_requests: Option<Vec<RepoMergeRequest<'a>>>,
+}
+
+/// The rest about it is in the output of `workpot mrs --json`, by its URL.
+#[derive(Serialize)]
+struct RepoMergeRequest<'a> {
+    reference: &'a str,
+    status: &'a str,
+    web_url: &'a str,
+    checkout: &'a Path,
 }
 
 impl<'a> Repo<'a> {
-    fn new(section: &'static str, repo: &'a RepoRecord) -> Self {
+    fn new(
+        section: &'static str,
+        repo: &'a RepoRecord,
+        merge_requests: Option<&'a [MergeRequest]>,
+    ) -> Self {
+        let of_repo = |merge_requests| {
+            merge_requests_of(merge_requests, &repo.path)
+                .map(|(merge_request, checkout)| RepoMergeRequest {
+                    reference: &merge_request.reference,
+                    status: &merge_request.status,
+                    web_url: &merge_request.web_url,
+                    checkout,
+                })
+                .collect()
+        };
         Self {
             section,
             path: &repo.path,
@@ -91,6 +140,7 @@ impl<'a> Repo<'a> {
             last_opened_at: repo.last_opened_at,
             tags: &repo.tags,
             note: repo.notes.as_deref(),
+            merge_requests: merge_requests.map(of_repo),
         }
     }
 }
@@ -138,6 +188,7 @@ pub struct StatusReport {
     /// `None` when no service has told it, like `catalog`.
     pub sync: Option<SyncStatus>,
     pub catalog: Option<RepoCounts>,
+    pub merge_request_hosts: Option<Vec<MergeRequestHost>>,
     pub problems: Vec<Problem>,
 }
 

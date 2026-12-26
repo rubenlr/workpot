@@ -12,7 +12,7 @@ use crate::domain::merge_request::{
 };
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
-use crate::infra::remote_provider::{RemoteApi, RemoteError, Wanted};
+use crate::infra::remote_provider::{RemoteApi, RemoteError, RemoteErrorKind, Wanted};
 use crate::services::git_state::unix_now_secs;
 use crate::services::mr_matching::{self, Checkout};
 use crate::services::mr_status::MrStatus;
@@ -110,6 +110,7 @@ pub struct HostRecord {
     /// Why the last attempt failed. `None` when it did not. Safe to show.
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,
+    pub last_error_kind: Option<RemoteErrorKind>,
     pub next_attempt_at: Option<i64>,
     /// Whether `user` has ever got a complete answer.
     pub(super) was_complete: bool,
@@ -124,6 +125,7 @@ impl HostRecord {
             incomplete: None,
             last_error: None,
             last_error_at: None,
+            last_error_kind: None,
             next_attempt_at: None,
             was_complete: false,
         }
@@ -438,6 +440,7 @@ fn record_failure(
     let mut record = mr_store::find_host(conn, host)?;
     record.last_error = Some(error.to_string());
     record.last_error_at = Some(now);
+    record.last_error_kind = Some(error.kind());
     mr_store::save_host(conn, &record)
 }
 

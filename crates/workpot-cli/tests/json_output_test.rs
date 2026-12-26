@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use workpot_core::infra::store::open_connection;
 use workpot_service::ServiceLock;
-use workpot_service::protocol::problem_code;
+use workpot_service::protocol::{host_state, problem_code};
 
 /// `status` gives up after 3 seconds. The rest is for a busy machine.
 const NOT_LONG: Duration = Duration::from_secs(8);
@@ -215,6 +215,11 @@ impl Scene {
             let repo = path("code").join(name);
             fs::create_dir_all(&repo).expect("mkdir");
             git(&repo, &["init", "-q", "-b", "main"]);
+            if name == "opened" {
+                let url = "https://git.example.com/acme/opened.git";
+                git(&repo, &["remote", "add", "origin", url]);
+                git(&repo, &["checkout", "-q", "-b", "ABC-123-cache"]);
+            }
             fs::write(repo.join("file"), "1").expect("file");
             git(&repo, &["add", "."]);
             git(&repo, &["commit", "-q", "-m", "one"]);
@@ -222,7 +227,8 @@ impl Scene {
         fs::write(path("code/dirty/file"), "2").expect("change");
         fs::create_dir_all(home.config_file().parent().expect("parent")).expect("mkdir");
         let config = format!(
-            "watch_roots = [\"{}\"]\nfetch = \"{} {{path}}\"\n",
+            "watch_roots = [\"{}\"]\nfetch = \"{} {{path}}\"\n\
+             [merge_requests]\npoll_seconds = 0\n",
             path("code").display(),
             path("fetch").display()
         );
@@ -284,7 +290,15 @@ impl Scene {
              UPDATE locations SET ahead = 1, behind = 2 WHERE name = 'dirty';
              UPDATE locations SET is_dirty = NULL,
                  git_state_error = 'no https://me:hunter2@git.example.com/other.git'
-             WHERE name = 'other';",
+             WHERE name = 'other';
+             INSERT INTO mr_hosts (host, provider, user_name, last_success_at, was_complete)
+             VALUES ('git.example.com', 'gitlab', 'me', 1000, 1);
+             INSERT INTO merge_requests (host, project_path, number, provider, title, web_url,
+                 state, draft, source_branch, target_branch, source_project_path, author,
+                 is_author, is_assignee, is_reviewer, updated_at, fetched_at)
+             VALUES ('git.example.com', 'acme/opened', 12, 'gitlab', 'ABC-123 Add a cache',
+                 'https://git.example.com/acme/opened/-/merge_requests/12', 'open', 1,
+                 'ABC-123-cache', 'main', 'acme/opened', 'me', 1, 0, 0, 900, 1000);",
         );
     }
 
@@ -382,6 +396,34 @@ fn list_and_search_print_exactly_the_documented_keys() {
     assert_eq!(found["repos"], serde_json::json!([]));
     assert_eq!(found["uncloned"].as_array().map(Vec::len), Some(1));
     assert_eq!(found["uncloned"][0]["name"], "web");
+}
+
+#[test]
+fn mrs_prints_exactly_the_documented_keys() {
+    let scene = Scene::new();
+    let _service = start_with_glab(&scene);
+    succeed(&scene.home, &["sync", "local"]);
+    scene.describe_repos();
+
+    let list = json(&scene.home, &["mrs", "--json"]);
+
+    let mut contract = Contract::documented_under("## `workpot mrs --json`");
+    contract.check(&list);
+    contract.assert_all_seen();
+    assert_eq!(list["hosts"][0]["state"], host_state::OK);
+    let listed = &list["merge_requests"][0];
+    assert_eq!(listed["reference"], "!12");
+    assert_eq!(listed["status"], "draft");
+    let checkout = &listed["checkouts"][0];
+    assert_eq!(checkout["path"], checkout["repo"]);
+}
+
+#[test]
+fn every_host_state_is_documented() {
+    let documented = documented_table("### Host states");
+    let known: BTreeSet<&str> = host_state::ALL.iter().copied().collect();
+    let documented: BTreeSet<&str> = documented.keys().map(String::as_str).collect();
+    assert_eq!(documented, known);
 }
 
 #[test]

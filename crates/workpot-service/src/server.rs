@@ -14,7 +14,7 @@ use std::io::ErrorKind;
 use std::net::Shutdown as Direction;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
@@ -88,6 +88,8 @@ pub(crate) struct Shared {
     state: RwLock<AppState>,
     /// Whoever takes it holds back new users of `state`.
     state_gate: Mutex<()>,
+    /// How many wait in [`Self::state_mut`].
+    state_awaited: AtomicUsize,
     _lock: ServiceLock,
     shutdown_requesters: Mutex<Vec<Arc<UnixStream>>>,
 }
@@ -110,6 +112,8 @@ impl Shared {
         &self,
         wanted: &dyn Fn() -> bool,
     ) -> Result<RwLockWriteGuard<'_, AppState>, ErrorBody> {
+        self.state_awaited.fetch_add(1, Ordering::SeqCst);
+        let _awaited = Awaited(&self.state_awaited);
         // Not `write`: that holds back others until the last request ends, and a clone can take
         // minutes. Without ever holding them back, a stream of short requests would win forever.
         // Requests longer than `STATE_HOLD` that keep overlapping still would.
@@ -134,6 +138,11 @@ impl Shared {
         }
     }
 
+    /// Whether a request waits for all others to end. Long work that nobody waits for makes way.
+    pub(crate) fn is_state_awaited(&self) -> bool {
+        self.state_awaited.load(Ordering::SeqCst) > 0
+    }
+
     fn close_state_gate(&self) -> MutexGuard<'_, ()> {
         self.state_gate
             .lock()
@@ -147,6 +156,15 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
             .push(requester);
         self.shutdown.trigger();
+    }
+}
+
+/// Counts down when dropped.
+struct Awaited<'a>(&'a AtomicUsize);
+
+impl Drop for Awaited<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -200,6 +218,7 @@ impl Server {
                 stopping: AtomicBool::new(false),
                 state: RwLock::new(state),
                 state_gate: Mutex::new(()),
+                state_awaited: AtomicUsize::new(0),
                 _lock: lock,
                 shutdown_requesters: Mutex::default(),
             },
@@ -307,7 +326,7 @@ fn drain(shared: &Shared, workers: Vec<JoinHandle<()>>, threads: Threads) {
     }
     let left = deadline.saturating_duration_since(Instant::now());
     if !shared.background.join(threads, left.max(CUT_OFF_WAIT)) {
-        log::warn!("abandoning a sync or a look at a repo that is still running");
+        log::warn!("abandoning a sync, a poll or a look at a repo that is still running");
     }
     for worker in workers {
         if worker.join().is_err() {

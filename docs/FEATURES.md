@@ -2,7 +2,7 @@
 
 Workpot is a local service and a CLI for engineers who juggle many git repositories, on macOS and Linux. This page lists what it does today. For install steps see [INSTALL.md](../INSTALL.md); for every config key see [SETTINGS.md](../SETTINGS.md).
 
-Everything is local: the catalog lives in SQLite on disk and config is a TOML file. Nothing needs an account; the only network use is git with the remotes you already have and, if you configure remote sources, the `gh` / `glab` CLIs you already use.
+Everything is local: the catalog lives in SQLite on disk and config is a TOML file. Nothing needs an account; the only network use is git with the remotes you already have, and the `gh` / `glab` CLIs you already use. They ask the hosts where you are logged in for your [merge requests](#merge-requests) and, if you configure remote sources, for repos.
 
 ## Contents
 
@@ -11,6 +11,7 @@ Everything is local: the catalog lives in SQLite on disk and config is a TOML fi
 - [Remote catalog](#remote-catalog)
 - [Git awareness](#git-awareness)
 - [Finding a repo](#finding-a-repo)
+- [Merge requests](#merge-requests)
 - [Launching](#launching)
 - [Organizing repos](#organizing-repos)
 - [Branches and worktrees](#branches-and-worktrees)
@@ -23,7 +24,7 @@ Everything is local: the catalog lives in SQLite on disk and config is a TOML fi
 | Surface | What it is                                                                                              |
 | ------- | ------------------------------------------------------------------------------------------------------- |
 | CLI     | `workpot`. Every command and its options are in `workpot --help` and `workpot <command> --help`.        |
-| JSON    | `--json` on `list`, `search` and `status`, for scripts. [json-output.md](json-output.md) has every key. |
+| JSON    | `--json` on `list`, `search`, `mrs` and `status`, for scripts. [json-output.md](json-output.md) has every key. |
 | Socket  | Requests and change events for your own programs. [api.md](api.md) describes the protocol.              |
 
 All of them are one binary and one catalog.
@@ -32,7 +33,7 @@ All of them are one binary and one catalog.
 
 A local service does the work of the CLI and answers its requests on a Unix socket. You do not have to start it: the first command that needs the catalog does, and the service then keeps running for the next ones. The CLI never opens the catalog itself.
 
-- `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
+- `workpot status` shows whether the service runs, its version and uptime, the running and the last syncs, how many repos are dirty, ahead or behind, repos with git errors, when each host last answered about merge requests, and problems such as a failed sync. It starts no service, does not wait for a sync and looks at no repo. It exits with 3 when there is a service that does not tell its status; [docs/json-output.md](json-output.md#service-states) lists the cases.
 - While it runs, it keeps the catalog current: changes in the repos that you work with show up within seconds, and a full sync with fetch runs every 30 minutes. That one also clones where a remote source asks for it. See [docs/sync.md](sync.md#in-the-background).
 - `workpot settings`, `--help` and `--version` need no service. `workpot db reset` uses a running one but starts none.
 - A service that a command has started writes to `service.log` beside the database. The log starts afresh when it is larger than 5 MB.
@@ -104,7 +105,31 @@ workpot search "api"      # fuzzy filter, same ordering and row format
 workpot open my-repo      # open by name, alias, path key or canonical path
 ```
 
-`workpot search` treats `#` as plain text; use `workpot tag list <repo>` to inspect tags. It exits 0 even with no matches, so it works in scripts. For more than lines of text, add `--json` to `list`, `search` or `status`; [docs/json-output.md](json-output.md) documents every key.
+`workpot search` treats `#` as plain text; use `workpot tag list <repo>` to inspect tags. It exits 0 even with no matches, so it works in scripts. For more than lines of text, add `--json` to `list`, `search`, `mrs` or `status`; [docs/json-output.md](json-output.md) documents every key.
+
+## Merge requests
+
+`workpot mrs` lists the open merge requests (GitLab) and pull requests (GitHub) that you wrote, are assigned to or are asked to review. It needs no setup: the service polls every host of your repos where `glab` or `gh` is logged in.
+
+```bash
+workpot mrs               # what the hosts have told last
+workpot mrs --refresh     # ask them now
+```
+
+```text
+needs you  !31  api      -                4h  ABC-140 Retry failed uploads
+ready      !27  api      ABC-123-cache    2h  ABC-123 Add a cache
+waiting    #8   website  website          1d  Explain the new flags
+
+from dependency bots:
+failing    !29  api      -                3h  Update rust crate serde to v1.0.230
+```
+
+- The columns are status, reference, repo, checkout or worktree, time since the last change, and title. In a terminal, long names and titles are cut to fit. In a pipe, nothing is cut.
+- Those that need you come first, then `failing`, `ready`, `waiting` and `draft`. Within a status, the latest change comes first. [docs/sync.md](sync.md#status) explains each status. MRs from Renovate and Dependabot have their own section at the end.
+- `workpot list` and `search` show the reference and status after a repo that has the branch checked out, such as `(!27 ready)`.
+- When a host cannot be reached, for example without the VPN, you see what it told last and how old that is. Without any login, the command tells how to log in. The rules are in [docs/sync.md](sync.md#merge-requests).
+- The service finds `gh` and `glab` in the Homebrew directories, `/usr/local/bin`, `~/.local/bin`, the shims of `mise`, and its own `PATH`. If yours are somewhere else, link them into `~/.local/bin`.
 
 ## Launching
 

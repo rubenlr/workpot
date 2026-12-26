@@ -9,7 +9,7 @@ Workpot is a local service and the `workpot` command. Homebrew installs both as 
 | macOS on Apple silicon | A macOS version that Homebrew supports. There is no build for Intel Macs.                         |
 | Linux on x86_64        | glibc 2.39 or newer, for example Ubuntu 24.04, Debian 13 or Fedora 40. There is no build for ARM. |
 
-`ldd --version` prints your glibc version. The binary links to nothing outside glibc and libgcc; OpenSSL and zlib are not needed. Workpot runs `git`, and `gh` or `glab` for remote sources, so these must be installed.
+`ldd --version` prints your glibc version. The binary links to nothing outside glibc and libgcc; OpenSSL and zlib are not needed. Workpot runs `git`, and `gh` or `glab` for remote sources and merge requests, so these must be installed.
 
 ## Install
 

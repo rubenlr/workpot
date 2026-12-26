@@ -13,7 +13,7 @@ use workpot_core::domain::merge_request::{
     Approval, MergeRequestInfo, MergeRequestState, MergeStatus, OpenMergeRequests, PipelineState,
     ReviewState, Roles,
 };
-use workpot_core::infra::remote_provider::RemoteError;
+use workpot_core::infra::remote_provider::{RemoteError, RemoteErrorKind};
 use workpot_core::services::merge_requests::{
     HostRecord, HostRefresh, MAX_LOOKUPS, MergeRequestChange, MergeRequestEntry, News,
 };
@@ -443,6 +443,7 @@ fn failure_changes_nothing_and_is_remembered_until_the_next_success() {
     assert_eq!(record.last_success_at, success);
     assert!(record.last_error.expect("error").contains("no such host"));
     assert!(record.last_error_at.is_some());
+    assert_eq!(record.last_error_kind, Some(RemoteErrorKind::Unreachable));
 
     scene
         .state
@@ -452,6 +453,7 @@ fn failure_changes_nothing_and_is_remembered_until_the_next_success() {
     scene.poll(open([merge_request(1)]));
     let record = scene.host();
     assert_eq!((record.last_error, record.last_error_at), (None, None));
+    assert_eq!(record.last_error_kind, None);
     assert_eq!(record.next_attempt_at, None);
     assert_eq!(record.user.as_deref(), Some("me"));
 }

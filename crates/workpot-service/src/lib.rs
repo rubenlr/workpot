@@ -13,6 +13,7 @@ mod error;
 mod events;
 mod lock;
 mod methods;
+mod mr_poller;
 mod peer;
 pub mod protocol;
 pub mod report;

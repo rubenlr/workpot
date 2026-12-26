@@ -1,6 +1,6 @@
 //! Priority-ordered list display for `workpot list` (D-01..D-04, CLI-01).
 //!
-//! Row format: `[icon] [parent_dir] [name] [branch] [tags]`
+//! Row format: `[icon] [parent_dir] [name] [branch] [tags] [merge requests]`
 //! Order: Pinned (📌) > Dirty (🟡) > Recent (🔥) > Rest (⬜)
 
 use std::path::{Path, PathBuf};
@@ -86,6 +86,15 @@ pub fn ordered_with_icons(
         result.push((r, priority_icon(PrioritySection::Rest)));
     }
     result
+}
+
+/// The row with the merge requests whose branch is checked out in the repo: `… (!12 ready, #7 draft)`.
+pub fn with_merge_requests(row: String, merge_requests: &[String]) -> String {
+    if merge_requests.is_empty() {
+        row
+    } else {
+        format!("{row} ({})", merge_requests.join(", "))
+    }
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -299,5 +308,19 @@ mod tests {
         assert_eq!(result[0].1, "⬜");
         assert_eq!(result[1].0.name, "beta");
         assert_eq!(result[1].1, "⬜");
+    }
+
+    #[test]
+    fn merge_requests_come_last_and_only_when_there_are_some() {
+        let row = |merge_requests: &[&str]| {
+            let merge_requests: Vec<String> =
+                merge_requests.iter().map(|text| text.to_string()).collect();
+            with_merge_requests("⬜ ~/c api main".to_string(), &merge_requests)
+        };
+        assert_eq!(row(&[]), "⬜ ~/c api main");
+        assert_eq!(
+            row(&["!12 ready", "!7 draft"]),
+            "⬜ ~/c api main (!12 ready, !7 draft)"
+        );
     }
 }

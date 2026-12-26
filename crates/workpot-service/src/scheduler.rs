@@ -1,9 +1,10 @@
 //! Starts what the service does without being asked, and stops it: looking at the active projects,
-//! see [`watch`], a full sync now and then, and taking up edits of the configuration, see
-//! [`config_watch`].
+//! see [`watch`], a full sync now and then, polling merge requests, see [`mr_poller`], and taking up
+//! edits of the configuration, see [`config_watch`].
 
 use crate::config_watch::{self, ConfigLook, ConfigMail};
 use crate::methods;
+use crate::mr_poller::{self, MrPoller};
 use crate::protocol::{Problem, error_code, problem_code};
 use crate::server::{Shared, unix_now};
 use crate::watch::{self, Mail, StartWatcher, Unwatched};
@@ -78,6 +79,11 @@ impl<T: Default> Mailbox<T> {
         mail.take().unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.mail().is_none()
+    }
+
     fn mail(&self) -> MutexGuard<'_, Option<T>> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -93,6 +99,7 @@ pub(crate) struct Background {
     /// Set while the thread that watches reads a repo. It needs nothing of the service then.
     pub(crate) is_reading: AtomicBool,
     pub(crate) unwatched: Mutex<Option<Unwatched>>,
+    pub(crate) mrs: MrPoller,
     /// Wakes the thread that syncs.
     alarm: Mailbox<()>,
     is_stopping: AtomicBool,
@@ -105,6 +112,7 @@ pub(crate) struct Threads {
     watching: Option<JoinHandle<()>>,
     syncing: Option<JoinHandle<()>>,
     configuring: Option<JoinHandle<()>>,
+    polling: Option<JoinHandle<()>>,
 }
 
 impl Background {
@@ -132,6 +140,7 @@ impl Background {
             config_mail: Mailbox::default(),
             is_reading: AtomicBool::new(false),
             unwatched: Mutex::default(),
+            mrs: MrPoller::default(),
             alarm: Mailbox::default(),
             is_stopping: AtomicBool::new(false),
             this: this.clone(),
@@ -148,6 +157,7 @@ impl Background {
             watching: spawn("workpot-watch", shared, watch::run),
             syncing: spawn("workpot-sync", shared, sync_now_and_then),
             configuring: spawn("workpot-config", shared, config_watch::run),
+            polling: spawn("workpot-mrs", shared, mr_poller::run),
         }
     }
 
@@ -166,6 +176,7 @@ impl Background {
         self.config_mail.post(|_| {});
         self.mail.post(|_| {});
         self.alarm.post(|()| {});
+        self.mrs.alarm.post(|()| {});
     }
 
     /// Wait for the threads after [`Self::stop`]. Returns whether they are done with the catalog.
@@ -190,6 +201,7 @@ impl Background {
         ends(threads.watching, &is_reading)
             && ends(threads.syncing, &|| false)
             && ends(threads.configuring, &|| false)
+            && ends(threads.polling, &|| false)
     }
 
     /// Called for every change of the catalog and the configuration, on the thread that made it.
@@ -206,8 +218,9 @@ impl Background {
             }
             Change::Config => {
                 self.mail.post(|mail| mail.catalog_changed = true);
-                // The timer goes by the configuration.
+                // Both timers go by the configuration.
                 self.alarm.post(|()| {});
+                self.mrs.alarm.post(|()| {});
             }
         }
     }
@@ -402,4 +415,4 @@ impl SyncTimer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

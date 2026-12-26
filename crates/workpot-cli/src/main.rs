@@ -4,6 +4,7 @@ mod client;
 mod errors;
 mod git_display;
 mod list_display;
+mod mr_display;
 mod status;
 mod status_display;
 
@@ -25,8 +26,11 @@ use workpot_core::services::sync::FullSyncSummary;
 use workpot_core::{
     RepoRecord, SyncedBranch, WorkpotError, annotate_config_comments, init_config_file,
 };
-use workpot_service::report::repos_json;
-use workpot_service::{Client, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop};
+use workpot_service::protocol::{MergeRequest, error_code};
+use workpot_service::report::{merge_requests_json, merge_requests_of, repos_json};
+use workpot_service::{
+    Client, ClientError, ServiceError, StopOutcome, WhenLocked, reset_database, serve, stop,
+};
 
 use arguments::{PathArg, repo_argument};
 use autostart::SERVICE_FAILED;
@@ -34,7 +38,7 @@ use client::connect;
 use errors::{
     LaunchFailed, explain, hint, map_clone_error, map_convert_error, map_git_error,
     map_input_error, map_open_error, map_pin_error, map_remote_error, map_roots_error,
-    map_tag_error,
+    map_tag_error, older_build,
 };
 use git_display::{format_branch, format_git_state};
 
@@ -70,6 +74,18 @@ enum Commands {
     List {
         #[command(flatten)]
         output: OutputArgs,
+    },
+    /// List your open merge requests (GitLab) and pull requests (GitHub), those that need you first.
+    ///
+    /// Shows what the hosts have told last. The service polls every host of your repos where `glab`
+    /// or `gh` is logged in. A host that cannot be reached is no error: its merge requests are shown
+    /// with their age. Columns: status, reference, repo, checkout, time since the last change, title.
+    Mrs {
+        #[command(flatten)]
+        output: OutputArgs,
+        /// Poll all hosts first, except those that limit the number of requests.
+        #[arg(long)]
+        refresh: bool,
     },
     /// Show whether the service runs, its last and running sync, and what needs attention.
     ///
@@ -518,13 +534,58 @@ fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn print_ordered_repos(client: &mut Client, repos: Vec<RepoRecord>) -> anyhow::Result<()> {
+fn print_ordered_repos(
+    client: &mut Client,
+    repos: Vec<RepoRecord>,
+    merge_requests: &[MergeRequest],
+) -> anyhow::Result<()> {
     let config = client.config()?;
     let ordered = list_display::ordered_with_icons(repos, &config, unix_now_secs());
     for (repo, icon) in &ordered {
-        println!("{}", list_display::format_list_row(repo, icon));
+        let row = list_display::format_list_row(repo, icon);
+        let of_repo: Vec<String> = merge_requests_of(merge_requests, &repo.path)
+            .map(|(merge_request, _)| mr_display::format_reference(merge_request))
+            .collect();
+        println!("{}", list_display::with_merge_requests(row, &of_repo));
     }
     Ok(())
+}
+
+fn run_mrs(json: bool, refresh: bool) -> anyhow::Result<()> {
+    let mut client = connect()?;
+    let list = if refresh {
+        client.refresh_merge_requests()
+    } else {
+        client.list_merge_requests()
+    };
+    let list = list.map_err(|e| match e {
+        ClientError::Service(refused) if refused.code == error_code::UNKNOWN_METHOD => {
+            anyhow::anyhow!("cannot list merge requests: {}", older_build())
+        }
+        other => anyhow::Error::from(other).context("cannot list merge requests"),
+    })?;
+    if json {
+        println!("{}", merge_requests_json(&list)?);
+    } else {
+        let text = mr_display::format_merge_requests(&list, unix_now_secs(), terminal_width());
+        print!("{text}");
+    }
+    Ok(())
+}
+
+/// `None` when stdout is no terminal.
+fn terminal_width() -> Option<usize> {
+    let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok()?;
+    (size.ws_col > 0).then(|| usize::from(size.ws_col))
+}
+
+/// `None` for a service that runs since before an upgrade and does not know them.
+fn known_merge_requests(client: &mut Client) -> anyhow::Result<Option<Vec<MergeRequest>>> {
+    match client.list_merge_requests() {
+        Ok(list) => Ok(Some(list.merge_requests)),
+        Err(ClientError::Service(e)) if e.code == error_code::UNKNOWN_METHOD => Ok(None),
+        Err(e) => Err(e).context("cannot list merge requests"),
+    }
 }
 
 fn run() -> anyhow::Result<ExitCode> {
@@ -533,6 +594,7 @@ fn run() -> anyhow::Result<ExitCode> {
         Commands::Paths => run_paths(),
         Commands::Sync { prune, command } => run_sync_cmd(command, prune.prune_local),
         Commands::List { output } => run_search("", output.json),
+        Commands::Mrs { output, refresh } => run_mrs(output.json, refresh),
         Commands::Status { output } => return status::run(output.json),
         Commands::Repo(sub) => run_repo(sub),
         Commands::Excludes(sub) => run_excludes(sub),
@@ -947,14 +1009,18 @@ fn run_search(query: &str, json: bool) -> anyhow::Result<()> {
     if !trimmed.is_empty() {
         repos.retain(|r| fuzzy_match(trimmed, r));
     }
+    let merge_requests = known_merge_requests(&mut client)?;
     if json {
         let config = client.config()?;
         let uncloned = matching_uncloned(&mut client, trimmed)?;
         let sections = section_sort(&repos, &config, unix_now_secs());
-        println!("{}", repos_json(&sections, &uncloned)?);
+        println!(
+            "{}",
+            repos_json(&sections, &uncloned, merge_requests.as_deref())?
+        );
         return Ok(());
     }
-    print_ordered_repos(&mut client, repos)?;
+    print_ordered_repos(&mut client, repos, &merge_requests.unwrap_or_default())?;
     print_uncloned(&matching_uncloned(&mut client, trimmed)?);
     Ok(())
 }

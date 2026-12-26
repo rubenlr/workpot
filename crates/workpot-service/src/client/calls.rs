@@ -3,10 +3,10 @@
 use super::{Client, ClientError};
 use crate::protocol::{
     BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, HideBranchParams,
-    PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams, RemoteSourceList, RemoveRootParams,
-    RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams, SetPinnedParams,
-    SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams, SyncParams, TagList, TagParams,
-    UnclonedRepoList, method,
+    MergeRequestList, PROTOCOL_VERSION, PathParams, Paths, RemoteNameParams, RemoteSourceList,
+    RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, SetAliasParams, SetNotesParams,
+    SetPinnedParams, SetRemoteParams, Status, SwitchedWorktree, SyncBranchParams, SyncParams,
+    TagList, TagParams, UnclonedRepoList, method,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -209,6 +209,16 @@ impl Client {
     /// See [`Self::sync_full_and_prune`].
     pub fn sync_remote_and_prune(&mut self) -> Result<RemoteSyncSummary> {
         self.request(method::SYNC_REMOTE, &SyncParams { prune_local: true })
+    }
+
+    /// What the hosts have told last. Asks none of them.
+    pub fn list_merge_requests(&mut self) -> Result<MergeRequestList> {
+        self.request(method::MRS_LIST, &Empty {})
+    }
+
+    /// Asks the hosts first.
+    pub fn refresh_merge_requests(&mut self) -> Result<MergeRequestList> {
+        self.request(method::MRS_REFRESH, &Empty {})
     }
 
     pub fn list_remotes(&mut self) -> Result<Vec<RemoteSourceStatus>> {

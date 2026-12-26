@@ -25,7 +25,7 @@ use crate::services::active_projects::{self, ActiveProject, ProjectSnapshot};
 use crate::services::local_catalog_sync::Trigger;
 use crate::services::{
     branches, catalog, catalog_status, excludes, git_state, local_catalog_sync, merge_requests,
-    mr_matching, org, remote_catalog, remotes, repo_convert, roots, sync,
+    mr_hosts, mr_matching, org, remote_catalog, remotes, repo_convert, roots, sync,
 };
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashSet};
@@ -36,7 +36,7 @@ pub use crate::domain::GitState;
 pub use crate::domain::RepoRecord;
 pub use crate::error::{Result, WorkpotError};
 pub use crate::infra::repo_turn::RepoTurn;
-pub use crate::infra::unattended::printable;
+pub use crate::infra::unattended::{printable, printable_line};
 pub use crate::services::branches::{BranchListItem, BranchTracking};
 pub use crate::services::repo_priority::{SectionedRepos, section_sort};
 pub use crate::services::repo_sync::{SyncDirection, SyncedBranch, sync_branch};
@@ -389,6 +389,26 @@ impl AppState {
     /// GitLab or GitHub, or even exist.
     pub fn catalog_remote_hosts(&self) -> Result<BTreeSet<String>> {
         mr_matching::remote_hosts(&db::open_read_only(&self.db_path)?)
+    }
+
+    /// The hosts that can have MRs of the user: those of the catalog, and those of the configured
+    /// remote sources. In lower case. Ask [`Self::find_login`] before contacting one.
+    pub fn possible_merge_request_hosts(&self) -> Result<BTreeSet<String>> {
+        let mut hosts = mr_hosts::configured(&*self.config()?);
+        hosts.extend(self.catalog_remote_hosts()?);
+        Ok(hosts)
+    }
+
+    /// Whether `gh` or `glab` has a login for one of [`Self::possible_merge_request_hosts`]. Runs
+    /// them, but contacts no host.
+    pub fn find_login(&self, host: &str, wanted: Wanted<'_>) -> Result<mr_hosts::HostLogin> {
+        let config = self.config_snapshot()?;
+        Ok(mr_hosts::find_login(
+            self.remote_api.as_ref(),
+            &config,
+            host,
+            wanted,
+        )?)
     }
 
     /// Resolve a user identifier (planned clone path, `source:full_path`, full path, or unique

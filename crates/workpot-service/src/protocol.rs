@@ -13,13 +13,14 @@ mod messages;
 mod names;
 
 pub use messages::{
-    BranchList, BranchParams, ConvertParams, Empty, ExcludeList, ExcludeParams, Hello,
-    HideBranchParams, Nullable, PathParams, Paths, Problem, RemoteNameParams, RemoteSourceList,
+    BranchList, BranchParams, ConvertParams, Empty, EventMergeRequest, ExcludeList, ExcludeParams,
+    Hello, HideBranchParams, MergeRequest, MergeRequestCheckout, MergeRequestHost,
+    MergeRequestList, Nullable, PathParams, Paths, Problem, RemoteNameParams, RemoteSourceList,
     RemoveRootParams, RepoList, RepoParams, ResolvedRepo, RootList, RunningSync, SetAliasParams,
     SetNotesParams, SetPinnedParams, SetRemoteParams, Status, Subscribed, SwitchedWorktree,
     SyncBranchParams, SyncParams, SyncStatus, TagList, TagParams, UnclonedRepoList,
 };
-pub use names::{error_code, event, method, problem_code};
+pub use names::{error_code, event, host_state, method, problem_code};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,8 @@ pub struct Event {
     /// Whether the sync ended without an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_request: Option<EventMergeRequest>,
 }
 
 impl Event {
@@ -137,6 +140,7 @@ impl Event {
             path: None,
             scope: None,
             ok: None,
+            merge_request: None,
         }
     }
 }

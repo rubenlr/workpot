@@ -56,6 +56,8 @@ impl Home {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("WORKPOT_SOCKET", self.socket())
+            // Without a folder there, no `gh` and `glab` are found, not even the real ones.
+            .env("WORKPOT_CLI_DIR", home.join("cli"))
             .env_remove("RUST_LOG")
             .stdin(Stdio::null());
         command

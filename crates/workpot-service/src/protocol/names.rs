@@ -88,6 +88,13 @@ pub mod method {
         /// [`RemoteSyncSummary`](workpot_core::services::remote_catalog_sync::RemoteSyncSummary).
         SYNC_REMOTE = "sync.remote";
 
+        /// The open MRs as the hosts have told them last. Answers at once and asks no host. Returns
+        /// [`MergeRequestList`](crate::protocol::MergeRequestList).
+        MRS_LIST = "mrs.list";
+        /// Ask all hosts now, except those that limit the requests, and wait for them. A host that
+        /// gives no answer is no error. Returns what [`MRS_LIST`] does.
+        MRS_REFRESH = "mrs.refresh";
+
         /// Returns [`RemoteSourceList`](crate::protocol::RemoteSourceList).
         REMOTES_LIST = "remotes.list";
         /// [`RemoteSource`](workpot_core::domain::config::RemoteSource).
@@ -209,10 +216,33 @@ pub mod event {
         /// Carries [`Event::scope`](crate::protocol::Event::scope) and
         /// [`Event::ok`](crate::protocol::Event::ok).
         SYNC_FINISHED = "sync.finished";
+        /// Something about an MR that `mrs.list` shows has changed on its host, or it came or went.
+        /// Carries [`Event::merge_request`](crate::protocol::Event::merge_request).
+        MR_CHANGED = "mr.changed";
         /// The client did not keep up. All events up to and including this number may be missing.
         LOST = "events.lost";
         /// Nothing happened for a while. Repeats the number of the event before.
         HEARTBEAT = "events.heartbeat";
+    }
+}
+
+/// Stable values of [`MergeRequestHost::state`](super::MergeRequestHost::state). Strings, so that a
+/// client can meet a newer one.
+pub mod host_state {
+    names! {
+        /// The last poll went well.
+        OK = "ok";
+        /// Not polled yet.
+        PENDING = "pending";
+        /// Neither `gh` nor `glab` has a login, or the host does not accept it any more.
+        NO_LOGIN = "no_login";
+        /// The program that would have the login was not found.
+        CLI_MISSING = "cli_missing";
+        /// No connection, for example without the VPN.
+        UNREACHABLE = "unreachable";
+        /// The host wants fewer requests.
+        RATE_LIMITED = "rate_limited";
+        FAILED = "failed";
     }
 }
 

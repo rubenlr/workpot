@@ -60,6 +60,9 @@ active_days = 14
 active_refresh_seconds = 60
 full_sync_minutes = 30
 
+[merge_requests]
+poll_seconds = 90
+
 [migration]
 temp_suffix = ".temp"
 delete_original = false
@@ -116,6 +119,14 @@ What the [service](docs/FEATURES.md#service) does without being asked. It runs o
 | `service.active_days`            | `14`    | A repo is active when it is pinned or was opened with Workpot in the last so many days (0 to 365; 0 = only pinned ones). The service shows changes in active repos within seconds.                     |
 | `service.active_refresh_seconds` | `60`    | How often it looks at the git state of the active repos, which also finds edited files (5 to 3600). It looks less often when that would take more than 2 % of the time, but at least every 10 minutes. |
 | `service.full_sync_minutes`      | `30`    | Minutes from the end of a full sync to the next one that the service starts (0 to 1440; 0 = never). Such a sync fetches, and clones for `clone_policy = "auto"`. It deletes no clones.                 |
+
+## Merge request settings
+
+The service asks your hosts for your open merge requests; see [docs/sync.md](docs/sync.md#merge-requests).
+
+| Key                           | Default | Description                                                                                                                                                                  |
+| ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `merge_requests.poll_seconds` | `90`    | Seconds between two polls of each host where `glab` or `gh` is logged in (30 to 3600). `0` turns polling off; `workpot mrs --refresh` still polls once each time you run it. |
 
 ## Display settings
 

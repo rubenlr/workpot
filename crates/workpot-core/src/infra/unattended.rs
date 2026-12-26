@@ -232,14 +232,34 @@ fn read_end(file: &mut File, max: u64) -> io::Result<String> {
     Ok(format!("[...]\n{whole_lines}"))
 }
 
-/// Text of a program for the terminal and the log: no escape sequences and no passwords.
+/// Text of a program or of other people for the terminal and the log: no escape sequences, nothing
+/// that changes the order in which characters are shown, and no passwords.
 pub fn printable(text: &str) -> String {
     let plain: String = strip_ansi(text)
         .chars()
         .map(|c| if c == '\r' { '\n' } else { c })
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter(|c| !is_direction_mark(*c))
         .collect();
     redact_urls(plain.trim())
+}
+
+/// [`printable`] text without line breaks, tabs and gaps, for a cell of a table.
+pub fn printable_line(text: &str) -> String {
+    let words: Vec<String> = printable(text)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    words.join(" ")
+}
+
+/// Invisible characters that let a text look like another one, see Unicode TR36. Right-to-left
+/// scripts work without them.
+fn is_direction_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Strip ANSI escape sequences from terminal output.
@@ -519,5 +539,17 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(10));
         let killed = Command::new("kill").arg(&finished.printed).status();
         assert!(killed.expect("kill").success());
+    }
+
+    #[test]
+    fn printable_text_cannot_fool_the_reader() {
+        let hostile =
+            "\u{1b}[2Ja\u{202e}b\u{2066}c\u{200f}\u{7}\r\n  https://me:pw@host/x\t\u{1b}]0;t\u{7}d";
+        assert_eq!(printable_line(hostile), "abc https://***@host/x 0;td");
+        assert_eq!(printable("one\r\ntwo\tthree").matches('\n').count(), 2);
+        // Names and titles in other scripts stay as they are.
+        for text in ["Lisa vahemälu", "إضافة ذاكرة", "キャッシュ 🎉"] {
+            assert_eq!(printable_line(text), text);
+        }
     }
 }
