@@ -1,101 +1,16 @@
 //! Merge requests from the GraphQL API of GitLab.
 
 use super::graphql::{Answer, Variable};
-use super::mr_lists::{Ask, Context, Dialect, ListQuery, ListSpec, MAX_PEOPLE, text, time};
-use super::{RemoteError, mr_lists};
+use super::mr_lists::{Ask, Context, Dialect, ListQuery, MAX_PEOPLE, text, time};
+use super::{RemoteError, mr_lists, mr_queries};
 use crate::domain::config::RemoteHost;
 use crate::domain::merge_request::{
     Approval, Author, MergeRequestInfo, MergeRequestOutcome, MergeRequestState, MergeStatus,
-    OpenMergeRequests, PipelineState, ProjectRef, ReviewState, Roles,
+    OpenMergeRequests, PipelineState, ProjectRef, ReviewState,
 };
 use serde_json::Value;
 
-/// GitLab limits the complexity of a query. This one costs about 240 of the 250 that a normal user
-/// has by default, with the page size of [`mr_lists`].
-const OPEN_QUERY: &str = "\
-query($first: Int!, $people: Int!, $withAuthored: Boolean!, $withAssigned: Boolean!, $withReview: Boolean!, $authored: String, $assigned: String, $review: String) {
-  currentUser {
-    username
-    authoredMergeRequests(state: opened, first: $first, after: $authored) @include(if: $withAuthored) { ...page }
-    assignedMergeRequests(state: opened, first: $first, after: $assigned) @include(if: $withAssigned) { ...page }
-    reviewRequestedMergeRequests(state: opened, first: $first, after: $review) @include(if: $withReview) { ...page }
-  }
-}
-fragment page on MergeRequestConnection {
-  pageInfo { hasNextPage endCursor }
-  nodes { ...mr }
-}
-fragment mr on MergeRequest {
-  iid title webUrl state sourceBranch updatedAt mergedAt
-  draft
-  diffHeadSha
-  approved
-  approvalsRequired
-  approvalsLeft
-  approvedBy(first: $people) { nodes { username } }
-  detailedMergeStatus
-  conflicts
-  headPipeline { status }
-  sourceProject { fullPath webUrl }
-  targetProject { fullPath webUrl }
-  author {
-    username
-    bot
-  }
-  reviewers(first: $people) {
-    nodes {
-      username
-      mergeRequestInteraction { reviewState }
-    }
-  }
-}";
-
-const OPTIONAL_FIELDS: [&str; 11] = [
-    "draft",
-    "diffHeadSha",
-    "approved",
-    "approvalsRequired",
-    "approvalsLeft",
-    "detailedMergeStatus",
-    "conflicts",
-    "headPipeline",
-    "bot",
-    "mergeRequestInteraction",
-    "reviewState",
-];
-
-const OUTCOME_QUERY: &str = "\
-query($project: ID!, $number: String!) {
-  currentUser { username }
-  project(fullPath: $project) {
-    mergeRequest(iid: $number) { iid state mergedAt closedAt updatedAt }
-  }
-}";
-
-static LIST_QUERY: ListQuery = ListQuery {
-    text: OPEN_QUERY,
-    optional_fields: &OPTIONAL_FIELDS,
-    lists: &[
-        ListSpec {
-            field: "authoredMergeRequests",
-            include_variable: "withAuthored",
-            cursor_variable: "authored",
-            roles: Roles::AUTHOR,
-        },
-        ListSpec {
-            field: "assignedMergeRequests",
-            include_variable: "withAssigned",
-            cursor_variable: "assigned",
-            roles: Roles::ASSIGNEE,
-        },
-        ListSpec {
-            field: "reviewRequestedMergeRequests",
-            include_variable: "withReview",
-            cursor_variable: "review",
-            roles: Roles::REVIEWER,
-        },
-    ],
-};
+const OUTCOME_QUERY: &str = include_str!("gitlab_outcome.graphql");
 
 struct GitLab<'a> {
     host: &'a RemoteHost,
@@ -110,7 +25,7 @@ pub(super) fn open_merge_requests(
 
 impl Dialect for GitLab<'_> {
     fn query(&self) -> &'static ListQuery {
-        &LIST_QUERY
+        &mr_queries::GITLAB
     }
 
     fn logged_in_user(&self, answer: &Answer) -> Result<String, RemoteError> {
@@ -348,7 +263,7 @@ mod tests {
     #[test]
     fn each_optional_field_can_be_left_out_alone() {
         mr_lists::tests::check_optional_fields(
-            &LIST_QUERY,
+            &mr_queries::GITLAB,
             &[
                 ("headPipeline", 2),
                 ("mergeRequestInteraction", 2),

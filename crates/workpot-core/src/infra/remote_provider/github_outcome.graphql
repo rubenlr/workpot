@@ -1,0 +1,6 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { state mergedAt closedAt updatedAt }
+  }
+}

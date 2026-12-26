@@ -1,0 +1,6 @@
+query($project: ID!, $number: String!) {
+  currentUser { username }
+  project(fullPath: $project) {
+    mergeRequest(iid: $number) { iid state mergedAt closedAt updatedAt }
+  }
+}

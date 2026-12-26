@@ -1,0 +1,36 @@
+query($first: Int!, $people: Int!, $withAuthored: Boolean!, $withAssigned: Boolean!, $withReview: Boolean!, $withReviewed: Boolean!, $authored: String, $assigned: String, $review: String, $reviewed: String) {
+  viewer { login }
+  authored: search(type: ISSUE, query: "is:pr is:open archived:false author:@me sort:created-desc", first: $first, after: $authored) @include(if: $withAuthored) { ...page }
+  assigned: search(type: ISSUE, query: "is:pr is:open archived:false assignee:@me sort:created-desc", first: $first, after: $assigned) @include(if: $withAssigned) { ...page }
+  review: search(type: ISSUE, query: "is:pr is:open archived:false review-requested:@me -author:@me sort:created-desc", first: $first, after: $review) @include(if: $withReview) { ...page }
+  reviewed: search(type: ISSUE, query: "is:pr is:open archived:false reviewed-by:@me -author:@me sort:created-desc", first: $first, after: $reviewed) @include(if: $withReviewed) { ...page }
+}
+fragment page on SearchResultItemConnection {
+  issueCount
+  pageInfo { hasNextPage endCursor }
+  nodes { ...pr }
+}
+fragment pr on PullRequest {
+  number title url state isDraft headRefName headRefOid updatedAt mergedAt
+  reviewDecision
+  mergeable
+  mergeStateStatus
+  statusCheckRollup { state }
+  headRepository { nameWithOwner url }
+  baseRepository { nameWithOwner url }
+  author { __typename login }
+  viewerLatestReview { state }
+  reviewRequests(first: $people) {
+    totalCount
+    nodes { requestedReviewer { __typename ... on Actor { login } } }
+  }
+  latestOpinionatedReviews(first: $people) {
+    totalCount
+    nodes {
+      state
+      viewerDidAuthor
+      authorCanPushToRepository
+      author { login }
+    }
+  }
+}

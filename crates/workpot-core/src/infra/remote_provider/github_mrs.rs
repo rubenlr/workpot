@@ -1,109 +1,16 @@
 //! Pull requests from the GraphQL API of GitHub.
 
 use super::graphql::{Answer, Variable};
-use super::mr_lists::{Ask, Context, Dialect, ListQuery, ListSpec, text, time};
-use super::{RemoteError, mr_lists};
+use super::mr_lists::{Ask, Context, Dialect, ListQuery, text, time};
+use super::{RemoteError, mr_lists, mr_queries};
 use crate::domain::config::RemoteHost;
 use crate::domain::merge_request::{
     Approval, Author, MergeRequestInfo, MergeRequestOutcome, MergeRequestState, MergeStatus,
-    OpenMergeRequests, PipelineState, ProjectRef, ReviewState, Roles,
+    OpenMergeRequests, PipelineState, ProjectRef, ReviewState,
 };
 use serde_json::Value;
 
-/// Costs 4 of the 5000 points that a user has in an hour: one for each 100 connections, and there
-/// are two for each of the 50 pull requests in the four lists.
-///
-/// - Archived repos are left out, as on GitHub's own page. Nobody can merge or review there.
-/// - `review-requested` also finds requests to a team of the user. After a review, a pull request
-///   is no longer in there, so `reviewed-by` finds those that wait for something else.
-/// - A team of the user can be asked to review a pull request that the user wrote.
-const OPEN_QUERY: &str = "\
-query($first: Int!, $people: Int!, $withAuthored: Boolean!, $withAssigned: Boolean!, $withReview: Boolean!, $withReviewed: Boolean!, $authored: String, $assigned: String, $review: String, $reviewed: String) {
-  viewer { login }
-  authored: search(type: ISSUE, query: \"is:pr is:open archived:false author:@me sort:created-desc\", first: $first, after: $authored) @include(if: $withAuthored) { ...page }
-  assigned: search(type: ISSUE, query: \"is:pr is:open archived:false assignee:@me sort:created-desc\", first: $first, after: $assigned) @include(if: $withAssigned) { ...page }
-  review: search(type: ISSUE, query: \"is:pr is:open archived:false review-requested:@me -author:@me sort:created-desc\", first: $first, after: $review) @include(if: $withReview) { ...page }
-  reviewed: search(type: ISSUE, query: \"is:pr is:open archived:false reviewed-by:@me -author:@me sort:created-desc\", first: $first, after: $reviewed) @include(if: $withReviewed) { ...page }
-}
-fragment page on SearchResultItemConnection {
-  issueCount
-  pageInfo { hasNextPage endCursor }
-  nodes { ...pr }
-}
-fragment pr on PullRequest {
-  number title url state isDraft headRefName headRefOid updatedAt mergedAt
-  reviewDecision
-  mergeable
-  mergeStateStatus
-  statusCheckRollup { state }
-  headRepository { nameWithOwner url }
-  baseRepository { nameWithOwner url }
-  author { __typename login }
-  viewerLatestReview { state }
-  reviewRequests(first: $people) {
-    totalCount
-    nodes { requestedReviewer { __typename ... on Actor { login } } }
-  }
-  latestOpinionatedReviews(first: $people) {
-    totalCount
-    nodes {
-      state
-      viewerDidAuthor
-      authorCanPushToRepository
-      author { login }
-    }
-  }
-}";
-
-/// Perhaps not in every version of GitHub Enterprise Server.
-const OPTIONAL_FIELDS: [&str; 4] = [
-    "mergeStateStatus",
-    "statusCheckRollup",
-    "viewerLatestReview",
-    "authorCanPushToRepository",
-];
-
-const OUTCOME_QUERY: &str = "\
-query($owner: String!, $name: String!, $number: Int!) {
-  viewer { login }
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { state mergedAt closedAt updatedAt }
-  }
-}";
-
-/// The only list that tells that a team of the user was asked.
-const REVIEW_REQUESTED: &str = "review";
-
-static LIST_QUERY: ListQuery = ListQuery {
-    text: OPEN_QUERY,
-    optional_fields: &OPTIONAL_FIELDS,
-    lists: &[
-        ListSpec {
-            field: "authored",
-            include_variable: "withAuthored",
-            cursor_variable: "authored",
-            roles: Roles::AUTHOR,
-        },
-        ListSpec {
-            field: "assigned",
-            include_variable: "withAssigned",
-            cursor_variable: "assigned",
-            roles: Roles::ASSIGNEE,
-        },
-        ListSpec {
-            field: REVIEW_REQUESTED,
-            include_variable: "withReview",
-            cursor_variable: "review",
-            roles: Roles::REVIEWER,
-        },
-        ListSpec {
-            field: "reviewed",
-            include_variable: "withReviewed",
-            cursor_variable: "reviewed",
-            roles: Roles::REVIEWER,
-        },
-    ],
-};
+const OUTCOME_QUERY: &str = include_str!("github_outcome.graphql");
 
 struct GitHub;
 
@@ -116,7 +23,7 @@ pub(super) fn open_merge_requests(
 
 impl Dialect for GitHub {
     fn query(&self) -> &'static ListQuery {
-        &LIST_QUERY
+        &mr_queries::GITHUB
     }
 
     fn logged_in_user(&self, answer: &Answer) -> Result<String, RemoteError> {
@@ -363,7 +270,7 @@ fn is_review_requested(node: &Value, context: &Context<'_>, has_reviewed: bool) 
     }
     // Right after a review, the search still finds the pull request.
     let is_outdated = has_reviewed && requests.is_some_and(|r| !r.has_others);
-    context.list.field == REVIEW_REQUESTED && !is_outdated
+    context.list.field == mr_queries::REVIEW_REQUESTED && !is_outdated
 }
 
 /// A comment after a verdict does not change it.
@@ -446,7 +353,7 @@ mod tests {
     #[test]
     fn each_optional_field_can_be_left_out_alone() {
         mr_lists::tests::check_optional_fields(
-            &LIST_QUERY,
+            &mr_queries::GITHUB,
             &[("statusCheckRollup", 2), ("viewerLatestReview", 2)],
         );
     }
