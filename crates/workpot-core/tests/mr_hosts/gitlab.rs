@@ -38,10 +38,7 @@ pub fn node(number: u64) -> Value {
             "fullPath": "acme/platform",
             "webUrl": "https://git.example.com/acme/platform",
         },
-        "targetProject": {
-            "fullPath": "acme/platform",
-            "webUrl": "https://git.example.com/acme/platform",
-        },
+        "targetProject": { "fullPath": "acme/platform" },
         "author": { "username": "jane", "bot": false },
         "reviewers": { "nodes": [
             { "username": "joe", "mergeRequestInteraction": { "reviewState": "APPROVED" } },

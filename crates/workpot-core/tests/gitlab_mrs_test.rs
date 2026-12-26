@@ -142,7 +142,7 @@ fn merge_request_with_several_roles_is_one_entry() {
 
 #[test]
 fn same_number_in_two_projects_is_two_merge_requests() {
-    let other = json!({ "fullPath": "acme/tools", "webUrl": null });
+    let other = json!({ "fullPath": "acme/tools" });
     let found = glab([answer(data(&[(
         AUTHORED,
         page([node(42), node_with(json!({ "targetProject": other }))]),

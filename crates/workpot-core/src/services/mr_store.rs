@@ -269,8 +269,8 @@ pub(super) fn save_host(conn: &Connection, record: &HostRecord) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO mr_hosts (
            host, provider, user_name, last_success_at, incomplete, last_error, last_error_at,
-           next_attempt_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+           next_attempt_at, was_complete
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             host_name(&record.host),
             record.host.provider.as_str(),
@@ -280,6 +280,7 @@ pub(super) fn save_host(conn: &Connection, record: &HostRecord) -> Result<()> {
             record.last_error,
             record.last_error_at,
             record.next_attempt_at,
+            record.was_complete,
         ],
     )?;
     Ok(())
@@ -304,6 +305,7 @@ fn host_record(row: &Row<'_>) -> rusqlite::Result<Option<HostRecord>> {
         last_error: row.get("last_error")?,
         last_error_at: row.get("last_error_at")?,
         next_attempt_at: row.get("next_attempt_at")?,
+        was_complete: row.get("was_complete")?,
     }))
 }
 

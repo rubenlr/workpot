@@ -22,7 +22,7 @@ fragment mr on MergeRequest {
   conflicts
   headPipeline { status }
   sourceProject { fullPath webUrl }
-  targetProject { fullPath webUrl }
+  targetProject { fullPath }
   author {
     username
     bot

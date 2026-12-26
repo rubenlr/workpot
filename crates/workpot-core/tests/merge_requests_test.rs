@@ -922,6 +922,27 @@ fn what_was_hidden_by_gaps_is_no_news() {
     assert_eq!(only_change(shown).news, News::default());
     let requested = scene.poll(open([to_review(1), to_review(2), to_review(3)]));
     assert!(only_change(requested).news.review_requested);
+
+    // An answer with gaps in between hides nothing that was known.
+    scene.poll(incomplete([to_review(1), to_review(2), to_review(3)]));
+    let requested = scene.poll(open((1..=4).map(to_review)));
+    assert!(only_change(requested).news.review_requested);
+}
+
+#[test]
+fn assigned_one_that_was_dropped_is_still_found_to_be_merged() {
+    let assigned = changed(1, |mr| {
+        mr.roles = Roles::ASSIGNEE;
+        mr.author.as_mut().expect("author").username = "jane".into();
+    });
+    let scene = Scene::with([assigned]);
+    scene.api.has(1, Ok(outcome(MergeRequestState::Open)));
+    scene.poll(open([]));
+    scene.sql("UPDATE merge_requests SET asked_at = 0");
+    scene.api.has(1, Ok(outcome(MergeRequestState::Merged)));
+    let merged = only_change(scene.poll(open([]))).merge_request;
+    assert_eq!(merged.roles, Roles::ASSIGNEE);
+    assert_eq!(scene.statuses(), [(1, None)]);
 }
 
 #[test]

@@ -38,12 +38,16 @@ impl Dialect for GitLab<'_> {
 
     fn read(&self, node: &Value, context: &Context<'_>) -> Option<MergeRequestInfo> {
         let merge_status = text(node, "detailedMergeStatus").map(|raw| merge_status(&raw));
+        let web_url = text(node, "webUrl")?;
         Some(MergeRequestInfo {
             host: context.host.clone(),
-            target_project: project(&node["targetProject"])?,
+            target_project: ProjectRef {
+                path: text(&node["targetProject"], "fullPath")?,
+                web_url: project_url(&web_url),
+            },
             number: number(&node["iid"])?,
             title: text(node, "title")?,
-            web_url: text(node, "webUrl")?,
+            web_url,
             state: merge_request_state(&text(node, "state")?),
             draft: node["draft"].as_bool(),
             source_branch: text(node, "sourceBranch")?,
@@ -248,6 +252,12 @@ fn project(node: &Value) -> Option<ProjectRef> {
         path: text(node, "fullPath")?,
         web_url: text(node, "webUrl"),
     })
+}
+
+/// The project in the URL of an MR. It is not asked for, because of the limit in [`mr_queries`].
+fn project_url(merge_request: &str) -> Option<String> {
+    let (project, _) = merge_request.rsplit_once("/-/merge_requests/")?;
+    Some(project.to_string())
 }
 
 /// GitLab sends `iid` as a string.

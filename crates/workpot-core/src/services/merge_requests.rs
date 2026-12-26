@@ -75,10 +75,12 @@ impl StoredMergeRequest {
 
     /// Whether it still has to be found out what becomes of it. An own MR is of interest also when
     /// it was dropped: the lists of the host can be behind, or another login was used for a while.
+    /// After the latter, it is not known any more to whom an MR was assigned.
     fn is_pending(&self, user: &str) -> bool {
         let author = self.info.author.as_ref();
-        let is_own = || author.is_some_and(|author| author.username.eq_ignore_ascii_case(user));
-        self.is_open() || (!self.is_finished() && is_own())
+        let is_own = self.info.roles.assignee
+            || author.is_some_and(|author| author.username.eq_ignore_ascii_case(user));
+        self.is_open() || (!self.is_finished() && is_own)
     }
 
     fn is_finished(&self) -> bool {
@@ -109,6 +111,8 @@ pub struct HostRecord {
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,
     pub next_attempt_at: Option<i64>,
+    /// Whether `user` has ever got a complete answer.
+    pub(super) was_complete: bool,
 }
 
 impl HostRecord {
@@ -121,6 +125,7 @@ impl HostRecord {
             last_error: None,
             last_error_at: None,
             next_attempt_at: None,
+            was_complete: false,
         }
     }
 
@@ -130,6 +135,7 @@ impl HostRecord {
             user: Some(answer.user.clone()),
             last_success_at: Some(asked_at),
             incomplete: answer.incomplete.clone(),
+            was_complete: answer.is_complete(),
             ..Self::new(host)
         }
     }
@@ -265,8 +271,9 @@ fn apply_answer(
             .map(|known| (known.info.key(), known))
             .collect();
 
+    let was_complete = is_same_user && last.was_complete;
     // What shows up once the gaps are gone can have been there all the time.
-    let had_gaps = last.incomplete.is_some() && answer.is_complete();
+    let had_gaps = !was_complete && answer.is_complete();
 
     let mut changes = Vec::new();
     if !is_same_user {
@@ -290,7 +297,9 @@ fn apply_answer(
     left.retain(|merge_request| merge_request.is_pending(&answer.user));
 
     mr_store::purge_ended(&tx, asked_at - KEEP_FINISHED, asked_at - KEEP_DROPPED)?;
-    mr_store::save_host(&tx, &HostRecord::of_answer(host, answer, asked_at))?;
+    let mut record = HostRecord::of_answer(host, answer, asked_at);
+    record.was_complete |= was_complete;
+    mr_store::save_host(&tx, &record)?;
     tx.commit()?;
     Ok(Applied {
         refresh: HostRefresh {
@@ -377,9 +386,10 @@ fn apply_outcome(
                 info.merged_at = outcome.merged_at;
                 merge_request.closed_at = outcome.closed_at;
                 if merge_request.is_dropped {
-                    // Only own ones are looked up then, and the role can have been forgotten.
                     merge_request.is_dropped = false;
-                    merge_request.info.roles.author = true;
+                    // Only own ones are looked up then, and the role can have been forgotten.
+                    let roles = &mut merge_request.info.roles;
+                    roles.author |= !roles.assignee;
                 }
                 merge_request.end(now);
             }

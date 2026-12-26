@@ -58,6 +58,8 @@ CREATE TABLE mr_hosts (
   last_success_at INTEGER,
   -- Why the last answer was not complete.
   incomplete TEXT,
+  -- Whether this login has ever got a complete answer.
+  was_complete INTEGER NOT NULL DEFAULT 0,
   -- Of the last attempt. NULL after a success.
   last_error TEXT,
   last_error_at INTEGER,

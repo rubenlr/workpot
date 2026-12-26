@@ -262,7 +262,7 @@ When an open MR is missing in an answer, Workpot looks it up, at most 20 per ans
 
 - Merged or closed: it is kept for 180 days, so that Workpot still knows what became of a branch.
 - Being merged: it is looked up again next time.
-- Still open: it no longer concerns you, for example because a review request was withdrawn. It is not listed any more, but comes back when the host lists it again. The same goes for an MR that the host does not find. The row is deleted after 30 days. Until then, an MR that you wrote is looked up again, at most every 10 minutes, so that Workpot learns when it was merged.
+- Still open: it no longer concerns you, for example because a review request was withdrawn. It is not listed any more, but comes back when the host lists it again. The same goes for an MR that the host does not find. The row is deleted after 30 days. Until then, an MR that you wrote or are assigned to is looked up again, at most every 10 minutes, so that Workpot learns when it was merged.
 
 A host can say that its answer has gaps, for example when an organisation wants a single sign-on first. An MR that is missing there is still looked up, but at most every 10 minutes, and only "merged" and "closed" count.
 
@@ -292,7 +292,7 @@ An MR belongs to every checkout and linked worktree that has its branch checked 
 - **The branch is from a fork that is not a remote:** a checkout of the project at the head commit of the MR counts, whatever its branch is called. Branches that the project itself has do not count, because they have the same commit after some merges.
 - **No remote has the URL of the project,** because it was renamed or because the remote uses a host name from your SSH configuration: the branch has to have the same name, and it or its remote-tracking branch the head commit of the MR. `git remote set-url` helps when a match comes and goes.
 
-The target branch of an MR from a fork is never its checkout, not even when the branch in the fork has the same name.
+In a repo that has a remote for the project, the target branch of an MR from a fork is never its checkout, not even when the branch in the fork has the same name.
 
 ## Related commands
 

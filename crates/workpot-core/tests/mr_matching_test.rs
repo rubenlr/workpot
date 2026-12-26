@@ -365,6 +365,11 @@ fn long_lived_branches_are_no_checkout_of_a_fork() {
         ..merged
     };
     assert_eq!(scene.folders_of(&named_like_target), ["review"]);
+    let named_like_other = MergeRequestInfo {
+        source_branch: "next".into(),
+        ..named_like_target
+    };
+    assert_eq!(scene.folders_of(&named_like_other), ["review"]);
 }
 
 #[test]
