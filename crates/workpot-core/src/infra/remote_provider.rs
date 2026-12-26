@@ -5,6 +5,7 @@ mod github_mrs;
 mod gitlab_mrs;
 mod graphql;
 mod mr_lists;
+mod mr_queries;
 
 pub(crate) use cli_text::safe_text;
 

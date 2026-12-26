@@ -769,7 +769,7 @@ As built:
 - An error makes nulls unclear only in the entries that its `path` can mean.
 - The index of a search can be behind. A pull request that is merged or closed by now is left out.
 - GitHub reports a used up rate limit with HTTP 200 as well; that is `RateLimited`.
-- GitLab and GitHub share the reading of pages in `mr_lists.rs`. The queries are `.graphql` files beside it.
+- GitLab and GitHub share the reading of pages in `mr_lists.rs`. What each host is asked for is in `mr_queries.rs` and the `.graphql` files.
 
 #### Files
 
@@ -779,6 +779,7 @@ As built:
 - `crates/workpot-core/src/infra/remote_provider/gitlab_mrs.rs`
 - `crates/workpot-core/src/infra/remote_provider/graphql.rs`
 - `crates/workpot-core/src/infra/remote_provider/mr_lists.rs`
+- `crates/workpot-core/src/infra/remote_provider/mr_queries.rs`
 - `crates/workpot-core/src/infra/remote_provider/*.graphql`
 - `crates/workpot-core/tests/github_mrs_test.rs`
 - `crates/workpot-core/tests/gitlab_mrs_test.rs`
