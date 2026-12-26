@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.1](https://github.com/rubenlr/workpot/compare/v0.2.0...v0.2.1) - 2026-12-26
+
+- feat: show own MRs that wait for a rebase or a pipeline start as needs you by @rubenlr in https://github.com/rubenlr/workpot/pull/175
+- ci: release with tagpr instead of our own version scripts by @rubenlr in https://github.com/rubenlr/workpot/pull/176
+
 ## [0.2.0] - 2026-12-26
 
 Workpot now follows your merge requests on GitLab and pull requests on GitHub, both called MR here. `workpot mrs` lists them, and the service tells you on your desktop when something happens to them.
