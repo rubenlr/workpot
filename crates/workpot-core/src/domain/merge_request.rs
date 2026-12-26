@@ -32,7 +32,8 @@ pub struct MergeRequestInfo {
     pub approval: Approval,
     /// Whether a reviewer has asked for changes.
     pub changes_requested: Option<bool>,
-    /// The user's own review. `None` when the user is no reviewer, or when the host did not say.
+    /// The user's own review, `Unreviewed` also when it was asked for once more after a verdict.
+    /// `None` when the user is no reviewer, or when the host did not say.
     pub own_review: Option<ReviewState>,
     pub pipeline: Option<PipelineState>,
     pub merge_status: Option<MergeStatus>,
@@ -84,6 +85,22 @@ pub struct Roles {
 }
 
 impl Roles {
+    pub const AUTHOR: Self = Self {
+        author: true,
+        assignee: false,
+        reviewer: false,
+    };
+    pub const ASSIGNEE: Self = Self {
+        author: false,
+        assignee: true,
+        reviewer: false,
+    };
+    pub const REVIEWER: Self = Self {
+        author: false,
+        assignee: false,
+        reviewer: true,
+    };
+
     #[must_use]
     pub fn and(self, other: Self) -> Self {
         Self {
@@ -101,7 +118,8 @@ pub struct Approval {
     pub approved: Option<bool>,
     pub required: Option<u32>,
     pub left: Option<u32>,
-    /// User names, not necessarily all of them.
+    /// User names, not necessarily all of them. On GitHub without those who may not push, because
+    /// their approval does not count there.
     pub approved_by: Option<Vec<String>>,
 }
 
@@ -130,7 +148,7 @@ pub enum ReviewState {
     Reviewed,
     RequestedChanges,
     Approved,
-    /// Has taken the approval back.
+    /// The approval was taken back, or a verdict was dismissed. The review is missing again.
     Unapproved,
     Other(String),
 }
