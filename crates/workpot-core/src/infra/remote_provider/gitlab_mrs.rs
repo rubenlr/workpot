@@ -12,43 +12,7 @@ use serde_json::Value;
 
 /// GitLab limits the complexity of a query. This one costs about 240 of the 250 that a normal user
 /// has by default, with the page size of [`mr_lists`].
-const OPEN_QUERY: &str = "\
-query($first: Int!, $people: Int!, $withAuthored: Boolean!, $withAssigned: Boolean!, $withReview: Boolean!, $authored: String, $assigned: String, $review: String) {
-  currentUser {
-    username
-    authoredMergeRequests(state: opened, first: $first, after: $authored) @include(if: $withAuthored) { ...page }
-    assignedMergeRequests(state: opened, first: $first, after: $assigned) @include(if: $withAssigned) { ...page }
-    reviewRequestedMergeRequests(state: opened, first: $first, after: $review) @include(if: $withReview) { ...page }
-  }
-}
-fragment page on MergeRequestConnection {
-  pageInfo { hasNextPage endCursor }
-  nodes { ...mr }
-}
-fragment mr on MergeRequest {
-  iid title webUrl state sourceBranch updatedAt mergedAt
-  draft
-  diffHeadSha
-  approved
-  approvalsRequired
-  approvalsLeft
-  approvedBy(first: $people) { nodes { username } }
-  detailedMergeStatus
-  conflicts
-  headPipeline { status }
-  sourceProject { fullPath webUrl }
-  targetProject { fullPath webUrl }
-  author {
-    username
-    bot
-  }
-  reviewers(first: $people) {
-    nodes {
-      username
-      mergeRequestInteraction { reviewState }
-    }
-  }
-}";
+const OPEN_QUERY: &str = include_str!("gitlab_open.graphql");
 
 const OPTIONAL_FIELDS: [&str; 11] = [
     "draft",
@@ -64,13 +28,7 @@ const OPTIONAL_FIELDS: [&str; 11] = [
     "reviewState",
 ];
 
-const OUTCOME_QUERY: &str = "\
-query($project: ID!, $number: String!) {
-  currentUser { username }
-  project(fullPath: $project) {
-    mergeRequest(iid: $number) { iid state mergedAt closedAt updatedAt }
-  }
-}";
+const OUTCOME_QUERY: &str = include_str!("gitlab_outcome.graphql");
 
 static LIST_QUERY: ListQuery = ListQuery {
     text: OPEN_QUERY,

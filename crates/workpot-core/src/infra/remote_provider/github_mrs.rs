@@ -17,43 +17,7 @@ use serde_json::Value;
 /// - `review-requested` also finds requests to a team of the user. After a review, a pull request
 ///   is no longer in there, so `reviewed-by` finds those that wait for something else.
 /// - A team of the user can be asked to review a pull request that the user wrote.
-const OPEN_QUERY: &str = "\
-query($first: Int!, $people: Int!, $withAuthored: Boolean!, $withAssigned: Boolean!, $withReview: Boolean!, $withReviewed: Boolean!, $authored: String, $assigned: String, $review: String, $reviewed: String) {
-  viewer { login }
-  authored: search(type: ISSUE, query: \"is:pr is:open archived:false author:@me sort:created-desc\", first: $first, after: $authored) @include(if: $withAuthored) { ...page }
-  assigned: search(type: ISSUE, query: \"is:pr is:open archived:false assignee:@me sort:created-desc\", first: $first, after: $assigned) @include(if: $withAssigned) { ...page }
-  review: search(type: ISSUE, query: \"is:pr is:open archived:false review-requested:@me -author:@me sort:created-desc\", first: $first, after: $review) @include(if: $withReview) { ...page }
-  reviewed: search(type: ISSUE, query: \"is:pr is:open archived:false reviewed-by:@me -author:@me sort:created-desc\", first: $first, after: $reviewed) @include(if: $withReviewed) { ...page }
-}
-fragment page on SearchResultItemConnection {
-  issueCount
-  pageInfo { hasNextPage endCursor }
-  nodes { ...pr }
-}
-fragment pr on PullRequest {
-  number title url state isDraft headRefName headRefOid updatedAt mergedAt
-  reviewDecision
-  mergeable
-  mergeStateStatus
-  statusCheckRollup { state }
-  headRepository { nameWithOwner url }
-  baseRepository { nameWithOwner url }
-  author { __typename login }
-  viewerLatestReview { state }
-  reviewRequests(first: $people) {
-    totalCount
-    nodes { requestedReviewer { __typename ... on Actor { login } } }
-  }
-  latestOpinionatedReviews(first: $people) {
-    totalCount
-    nodes {
-      state
-      viewerDidAuthor
-      authorCanPushToRepository
-      author { login }
-    }
-  }
-}";
+const OPEN_QUERY: &str = include_str!("github_open.graphql");
 
 /// Perhaps not in every version of GitHub Enterprise Server.
 const OPTIONAL_FIELDS: [&str; 4] = [
@@ -63,13 +27,7 @@ const OPTIONAL_FIELDS: [&str; 4] = [
     "authorCanPushToRepository",
 ];
 
-const OUTCOME_QUERY: &str = "\
-query($owner: String!, $name: String!, $number: Int!) {
-  viewer { login }
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { state mergedAt closedAt updatedAt }
-  }
-}";
+const OUTCOME_QUERY: &str = include_str!("github_outcome.graphql");
 
 /// The only list that tells that a team of the user was asked.
 const REVIEW_REQUESTED: &str = "review";
