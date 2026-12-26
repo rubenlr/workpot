@@ -67,7 +67,7 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 
 - **This repository is public.** No company names, hosts, group paths, real ticket keys or e-mail addresses in code, tests, docs, commits or pull requests. Use `git.example.com`, `acme/platform` and `ABC-123`.
 - Commits and pull request titles follow Conventional Commits. Fill in `.github/pull_request_template.md`.
-- Feature pull requests do not touch `version` or `CHANGELOG.md`; [docs/releasing.md](docs/releasing.md) has the release flow.
+- Never edit the version or `CHANGELOG.md` in a pull request: tagpr does both in its release pull request. The label `v::minor` or `v::major` asks for more than a patch; [docs/releasing.md](docs/releasing.md) has the release flow.
 - A change of behaviour updates the matching page in the same pull request: `README.md`, `INSTALL.md`, `SETTINGS.md`, `docs/FEATURES.md`, `docs/sync.md`, `docs/api.md`, `docs/json-output.md`.
 - There is no formatter for Markdown and YAML. Keep the style of the file.
 

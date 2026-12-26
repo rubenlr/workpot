@@ -181,7 +181,7 @@ fn workflow_text(name: &str) -> String {
 
 #[test]
 fn release_workflows_build_no_dmg_and_sign_nothing() {
-    for file in ["release.yml", "release-publish.yml"] {
+    for file in ["release.yml", "tagpr.yml"] {
         let text = workflow_text(file);
         assert!(!text.contains("dmg:"), "{file} must not define a dmg job");
         assert!(
@@ -317,17 +317,35 @@ fn pull_request_workflows_use_no_macos_runner() {
     assert!(!workflow_text("release.yml").contains("pull_request:"));
 }
 
-/// release-publish chains canonical `release.yml` after tagging (GITHUB_TOKEN releases do not fire release:published).
+/// A tag made with GITHUB_TOKEN starts no workflow, so `tagpr.yml` has to call `release.yml`.
 #[test]
-fn release_publish_chains_release_workflow() {
-    let text = workflow_text("release-publish.yml");
+fn tagpr_yml_calls_the_release_workflow_for_a_new_tag() {
+    let text = workflow_text("tagpr.yml");
     assert!(text.contains("uses: ./.github/workflows/release.yml"));
-    assert!(text.contains("needs: publish"));
-    assert!(
-        !PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.github/workflows/release-artifacts.yml")
-            .exists()
-    );
+    assert!(text.contains("tag: ${{ needs.tagpr.outputs.tag }}"));
+    assert_path_missing(".github/workflows/release-artifacts.yml");
+}
+
+/// Cargo reads the version from `Cargo.toml`, and the release takes its tag from `version`.
+#[test]
+fn version_file_and_cargo_agree() {
+    assert_eq!(read_repo_file("version").trim(), env!("CARGO_PKG_VERSION"));
+}
+
+/// tagpr changes the first match in each file of `.tagpr` and nothing else.
+#[test]
+fn crates_do_not_repeat_the_workspace_version() {
+    assert!(read_repo_file(".tagpr").contains("versionFile = version,Cargo.toml\n"));
+    for name in ["workpot-core", "workpot-service", "workpot-cli"] {
+        let manifest = read_repo_file(&format!("crates/{name}/Cargo.toml"));
+        assert!(
+            manifest.contains("\nversion.workspace = true\n"),
+            "{name} must inherit the version"
+        );
+        for line in manifest.lines().filter(|l| l.contains("path = \"../")) {
+            assert!(!line.contains("version"), "{name}: {line}");
+        }
+    }
 }
 
 #[test]

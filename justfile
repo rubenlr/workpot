@@ -50,14 +50,6 @@ pre: build fix fmt-check
 
 alias precommit := pre
 
-# Sync version from repo-root version file into all manifests and Cargo.lock
-version:
-    bash scripts/sync-version.sh >/dev/null
-
-# Verify manifests match version file (no writes)
-version-check:
-    bash scripts/sync-version.sh --check >/dev/null
-
 # Delete local SQLite DB + WAL/SHM (stop the service first if it is locked).
 db-reset:
     {{cargo}} run -p workpot-cli -- db reset
