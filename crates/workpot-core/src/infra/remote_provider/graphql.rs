@@ -44,11 +44,27 @@ pub(super) struct Answer {
     pub errors: Vec<String>,
     /// The `type` of each error. Only GitHub has them.
     pub error_types: Vec<String>,
+    /// Where in the data each error is. Empty when the host did not say.
+    pub error_paths: Vec<Vec<Value>>,
     /// Names of the fields in the query that this version or edition of the host does not have.
     pub unknown_fields: Vec<String>,
 }
 
 impl Answer {
+    /// Whether an error can be the reason for a null in the entry at `index` of `list`.
+    pub fn has_error_in(&self, list: &str, index: usize) -> bool {
+        self.error_paths.iter().any(|path| {
+            let has = |name: &str| path.iter().any(|step| step.as_str() == Some(name));
+            if has("nodes") && !has(list) {
+                return false;
+            }
+            let mut below = path.iter().skip_while(|step| step.as_str() != Some(list));
+            // After the name of the list and `nodes`. Without a number, it can be any entry.
+            let entry = below.nth(2).and_then(Value::as_u64);
+            entry.is_none_or(|entry| entry == index as u64)
+        })
+    }
+
     /// The errors in one text. A host can report one for each entry of a list.
     pub fn reason(&self) -> String {
         const MOST: usize = 3;
@@ -81,6 +97,7 @@ pub(super) fn read_answer(
         data,
         errors: messages.iter().map(|m| safe_text(m)).collect(),
         error_types: errors.iter().map(error_type).collect(),
+        error_paths: errors.iter().map(error_path).collect(),
         unknown_fields: errors.iter().filter_map(unknown_field).collect(),
     };
     if errors.iter().any(is_rate_limit) {
@@ -130,6 +147,10 @@ fn error_message(error: &Value) -> String {
 
 fn error_type(error: &Value) -> String {
     error["type"].as_str().unwrap_or_default().to_string()
+}
+
+fn error_path(error: &Value) -> Vec<Value> {
+    error["path"].as_array().cloned().unwrap_or_default()
 }
 
 /// GitHub answers with HTTP 200, and perhaps with a part of the data.

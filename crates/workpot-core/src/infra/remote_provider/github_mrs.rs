@@ -143,7 +143,7 @@ impl Dialect for GitHub {
             }),
             roles: context.list.roles,
             approval: approval(node, context.is_partial),
-            changes_requested: changes_requested(node),
+            changes_requested: changes_requested(node, context.is_partial),
             own_review: own_review(node, context),
             pipeline: pipeline(node, context.is_partial),
             merge_status: merge_status(node),
@@ -306,10 +306,13 @@ fn requests(node: &Value) -> Option<Requests<'_>> {
 }
 
 /// A request for changes ends when the same person is asked for a new review.
-fn changes_requested(node: &Value) -> Option<bool> {
-    if node["reviewDecision"].as_str() == Some("CHANGES_REQUESTED") {
-        return Some(true);
-    }
+fn changes_requested(node: &Value, is_partial: bool) -> Option<bool> {
+    let can_be_over = match node.get("reviewDecision")?.as_str() {
+        Some("CHANGES_REQUESTED") => return Some(true),
+        Some("APPROVED" | "REVIEW_REQUIRED") => true,
+        Some(_) => false,
+        None => !is_partial,
+    };
     let reviews = verdicts(node)?;
     let requests = requests(node)?;
     let mut is_unclear = !reviews.is_complete;
@@ -317,7 +320,7 @@ fn changes_requested(node: &Value) -> Option<bool> {
         let author = review["author"]["login"].as_str();
         let is_asked_again = author.is_some_and(|login| requests.has(login));
         match review["state"].as_str() {
-            Some("CHANGES_REQUESTED") if is_asked_again => {}
+            Some("CHANGES_REQUESTED") if is_asked_again => is_unclear |= !can_be_over,
             Some("CHANGES_REQUESTED") => match counts(review) {
                 Some(true) => return Some(true),
                 Some(false) => {}

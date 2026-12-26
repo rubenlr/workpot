@@ -765,7 +765,8 @@ As built:
 - The own review is the user's last approval, request for changes or dismissed verdict; a later comment does not change it. While a review is requested it is `Unreviewed`, or `Started`, whatever came before. A dismissed verdict is `Unapproved`.
 - `approved_by` and `changes_requested` count only people who may push, because in a public repo everybody can approve. A null `reviewDecision` means that no approval is required, also when somebody has approved.
 - A request for changes ends when the same person is asked for a new review, unless `reviewDecision` still says `CHANGES_REQUESTED`.
-- `OpenMergeRequests::incomplete` is set as well when a search counted more than it gave, and when GitHub hides pull requests, for example of an organisation with single sign-on that the login has not passed.
+- `OpenMergeRequests::incomplete` is set as well when a search counted more than it gave, also on an earlier page, and when GitHub hides pull requests, for example of an organisation with single sign-on that the login has not passed.
+- An error makes nulls unclear only in the entries that its `path` can mean.
 - The index of a search can be behind. A pull request that is merged or closed by now is left out.
 - GitHub reports a used up rate limit with HTTP 200 as well; that is `RateLimited`.
 - GitLab and GitHub share the reading of pages in `mr_lists.rs`.

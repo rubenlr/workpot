@@ -279,6 +279,8 @@ fn changes_requested_until_a_new_review_is_asked_for() {
     assert_eq!(read(Value::Null, stranger, requests(&[])), Some(false));
     let unknown = refusal_with(Value::Null);
     assert_eq!(read(Value::Null, unknown, requests(&[])), None);
+    let odd = json!("BRAND_NEW");
+    assert_eq!(read(odd, refusal(), requests(&["joe"])), None);
     let new = review("joe", "BRAND_NEW");
     assert_eq!(read(Value::Null, new, requests(&[])), None);
 }
@@ -515,6 +517,57 @@ fn second_page_is_asked_for_only_where_there_is_one() {
     );
 }
 
+/// One was merged after the first page was read, so another one moved up to that page.
+#[test]
+fn count_that_goes_down_between_pages_is_a_gap() {
+    let mut first_page = page([node(1), node(2)]);
+    first_page["issueCount"] = json!(4);
+    first_page["pageInfo"] = json!({ "hasNextPage": true, "endCursor": "c1" });
+    let mut last_page = page([node(4)]);
+    last_page["issueCount"] = json!(3);
+    let pages = [first_page, last_page].map(|page| answer(data(&[(AUTHORED, page)])));
+    assert!(!gh(pages).read().expect("read").is_complete());
+}
+
+#[test]
+fn error_makes_nulls_unclear_only_where_it_is() {
+    let bare = |number| {
+        let nulls = json!({ "statusCheckRollup": null, "reviewDecision": null });
+        with(node(number), nulls)
+    };
+    let pipelines = |path: Value| {
+        let mut body = data(&[
+            (AUTHORED, page([bare(1), bare(2)])),
+            (ASSIGNED, page([bare(3)])),
+        ]);
+        body["errors"] = json!([{ "type": "FORBIDDEN", "message": "hidden", "path": path }]);
+        let found = gh([answer(body)]).read().expect("read");
+        assert!(!found.is_complete());
+        let pipelines = found.merge_requests.iter().map(|mr| mr.pipeline.is_some());
+        pipelines.collect::<Vec<bool>>()
+    };
+    let in_second = json!([AUTHORED, "nodes", 1, "statusCheckRollup"]);
+    assert_eq!(pipelines(in_second), [true, false, true]);
+    for unclear in [Value::Null, json!([]), json!(["viewer"])] {
+        assert_eq!(pipelines(unclear), [false, false, false]);
+    }
+    assert_eq!(pipelines(json!([ASSIGNED, "nodes"])), [true, true, false]);
+}
+
+#[test]
+fn refusal_is_not_over_when_the_decision_could_not_be_read() {
+    let refused = node_with(json!({
+        "reviewDecision": null,
+        "latestOpinionatedReviews": reviews(&[("joe", "CHANGES_REQUESTED")]),
+        "reviewRequests": requests(&["joe"]),
+    }));
+    let mut body = data(&[(AUTHORED, page([refused]))]);
+    let path = json!([AUTHORED, "nodes", 0, "reviewDecision"]);
+    body["errors"] = json!([{ "message": "Timeout", "path": path }]);
+    let found = gh([answer(body)]).read().expect("read");
+    assert_eq!(found.merge_requests[0].changes_requested, None);
+}
+
 #[test]
 fn answers_with_gaps_are_incomplete() {
     let mut fewer = page([node(1)]);
@@ -543,7 +596,6 @@ fn errors_beside_data_make_it_incomplete() {
     let mut body = data(&[(AUTHORED, page([Value::Null, hidden]))]);
     body["errors"] = json!([{
         "type": "FORBIDDEN",
-        "path": [AUTHORED, "nodes", 0],
         "message": "Resource protected by organization SAML enforcement.",
     }]);
     // `gh` fails although it prints the answer.

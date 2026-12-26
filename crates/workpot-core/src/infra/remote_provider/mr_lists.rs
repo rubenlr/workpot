@@ -53,7 +53,8 @@ pub(super) struct Context<'a> {
     pub host: &'a RemoteHost,
     pub user: &'a str,
     pub list: &'a ListSpec,
-    /// The host reported errors, so a null can mean that a value could not be read.
+    /// The host reported an error that can be about this one, so a null can mean that a value
+    /// could not be read.
     pub is_partial: bool,
 }
 
@@ -62,6 +63,9 @@ struct List {
     cursor: Option<String>,
     has_more: bool,
     entries: u64,
+    /// The highest count of any page. When it goes down between two pages, the later entries move
+    /// up, and one can be missed.
+    count: u64,
 }
 
 /// What has been read so far.
@@ -115,19 +119,19 @@ pub(super) fn open_merge_requests<D: Dialect>(
     for _ in 0..MAX_PAGES {
         let answer = ask_for_page::<D>(ask, &lists, &mut omitted)?;
         user = dialect.logged_in_user(&answer)?;
-        let is_partial = !answer.errors.is_empty();
-        if is_partial {
+        if !answer.errors.is_empty() {
             found.is_missing(format!("the host reported errors: {}", answer.reason()));
         }
         for list in lists.iter_mut().filter(|list| list.has_more) {
             let page = &dialect.lists(&answer.data)[list.spec.field];
-            let context = Context {
+            let context = |index| Context {
                 host,
                 user: &user,
                 list: list.spec,
-                is_partial,
+                is_partial: answer.has_error_in(list.spec.field, index),
             };
-            list.entries += read_nodes(dialect, page, &context, &mut found);
+            let entries = read_nodes(dialect, page, context, &mut found);
+            list.entries += entries;
             list.go_to_next_page(page, &mut found);
         }
         if lists.iter().all(|list| !list.has_more) {
@@ -146,18 +150,18 @@ pub(super) fn open_merge_requests<D: Dialect>(
 }
 
 /// Gives the number of entries.
-fn read_nodes<D: Dialect>(
+fn read_nodes<'a, D: Dialect>(
     dialect: &D,
     page: &Value,
-    context: &Context<'_>,
+    context_of: impl Fn(usize) -> Context<'a>,
     found: &mut Found,
 ) -> u64 {
     let Some(nodes) = page["nodes"].as_array() else {
         found.is_missing("a list of merge requests is missing");
         return 0;
     };
-    for node in nodes {
-        match dialect.read(node, context) {
+    for (index, node) in nodes.iter().enumerate() {
+        match dialect.read(node, &context_of(index)) {
             Some(merge_request) => found.add(merge_request),
             None => found.is_missing("a merge request could not be read"),
         }
@@ -217,17 +221,20 @@ impl List {
             cursor: None,
             has_more: true,
             entries: 0,
+            count: 0,
         }
     }
 
     fn go_to_next_page(&mut self, page: &Value, found: &mut Found) {
+        // Only the searches of GitHub have one. They give at most 1000 results.
+        self.count = self.count.max(page["issueCount"].as_u64().unwrap_or(0));
         let info = &page["pageInfo"];
         let next = text(info, "endCursor");
         match info["hasNextPage"].as_bool() {
             Some(true) if next.is_some() && next != self.cursor => self.cursor = next,
             Some(false) => {
                 self.has_more = false;
-                self.compare_with_count(page, found);
+                self.compare_with_count(found);
             }
             _ => {
                 self.has_more = false;
@@ -236,12 +243,9 @@ impl List {
         }
     }
 
-    /// Only the searches of GitHub have a count. They give at most 1000 results.
-    fn compare_with_count(&self, page: &Value, found: &mut Found) {
-        if let Some(count) = page["issueCount"].as_u64()
-            && count > self.entries
-        {
-            let (field, entries) = (self.spec.field, self.entries);
+    fn compare_with_count(&self, found: &mut Found) {
+        if self.count > self.entries {
+            let (field, entries, count) = (self.spec.field, self.entries, self.count);
             found.is_missing(format!("{field} gave {entries} of {count} results"));
         }
     }
