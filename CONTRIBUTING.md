@@ -112,7 +112,7 @@ Until the first successful PR analysis, SonarCloud shows no quality gate; after 
 
 - Write the **PR title** in [Conventional Commits](https://www.conventionalcommits.org/) form (`feat:`, `fix:`, `feat!:`, …) for readable squash commit messages.
 - **Version label:** add `v::minor` or `v::major` when the change needs more than a patch release. The PR title does not affect the version.
-- **Do not edit** the version or `CHANGELOG.md`. [tagpr](https://github.com/Songmu/tagpr) keeps a release PR open that does both; merging that PR publishes the release.
+- **Do not edit** the version or `CHANGELOG.md`. [tagpr](https://github.com/Songmu/tagpr) opens a release PR that does both. It merges by itself when its checks pass, which publishes the release.
 
 See [docs/releasing.md](docs/releasing.md).
 
@@ -120,6 +120,6 @@ See [docs/releasing.md](docs/releasing.md).
 
 The workspace ships **one version** across all crates. The `version` file and `Cargo.toml` in the repo root hold it, and tagpr changes both.
 
-A release is a patch unless a merged PR has the label `v::minor` or `v::major`. You decide when to release by merging the release PR.
+A release is a patch unless a merged PR has the label `v::minor` or `v::major`. Every merged PR is released.
 
 Breaking changes: document in the PR body and changelog; use `feat!:` / `BREAKING CHANGE:` per [SemVer](https://semver.org/) when you intentionally ship a breaking release.
