@@ -186,7 +186,8 @@ impl HostRecord {
 /// What a user may want to be told. Each holds only in the refresh in which it becomes true.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct News {
-    /// It has all approvals that it needs, and at least one person has given one.
+    /// It has all approvals that it needs, and somebody else than the user has given one of those
+    /// that are new.
     pub approved: bool,
     /// For this commit.
     pub pipeline_failed: bool,
@@ -372,6 +373,8 @@ fn apply_answer(
         mr_store::save(&tx, &after)?;
         let mut change = change(before.as_ref(), &after);
         if let Some(change) = &mut change {
+            let before_info = before.as_ref().map(|before| &before.info);
+            change.news.approved &= is_approved_by_others(before_info, info, &answer.user);
             match before.as_ref().filter(|before| !before.is_dropped) {
                 None if had_gaps => change.news = News::default(),
                 Some(before) if is_same_user && !was_complete => {
@@ -714,6 +717,28 @@ fn news(before: Option<&StoredMergeRequest>, after: &StoredMergeRequest) -> News
             && !(before.has_failed == Some(true) && may_be_same_commit),
         review_requested: info.own_review == Some(ReviewState::Unreviewed)
             && !before.is_review_missing,
+    }
+}
+
+/// Whether somebody else than `user` is among those who have approved since `before`. Without a new
+/// approval, for example when fewer are required now, everybody who has approved counts.
+fn is_approved_by_others(
+    before: Option<&MergeRequestInfo>,
+    now: &MergeRequestInfo,
+    user: &str,
+) -> bool {
+    let people = |info: &MergeRequestInfo| info.approval.approved_by.clone().unwrap_or_default();
+    let known = before.map(people).unwrap_or_default();
+    let approvers = people(now);
+    let is_other = |who: &String| !who.eq_ignore_ascii_case(user);
+    let mut new = approvers
+        .iter()
+        .filter(|who| !known.contains(who))
+        .peekable();
+    if new.peek().is_some() {
+        new.any(is_other)
+    } else {
+        approvers.iter().any(is_other)
     }
 }
 

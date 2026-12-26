@@ -228,19 +228,43 @@ fn change_has_both_statuses_and_the_new_facts() {
     assert_eq!(renamed.news, News::default());
 }
 
+fn approval(approved: bool, people: &[&str]) -> MergeRequestInfo {
+    changed(1, |mr| {
+        mr.approval.approved = Some(approved);
+        mr.approval.approved_by = Some(people.iter().map(|who| (*who).into()).collect());
+    })
+}
+
 #[test]
 fn approval_is_news_once_enough_people_have_given_one() {
-    let approval = |approved, people: &[&str]| {
-        changed(1, |mr| {
-            mr.approval.approved = Some(approved);
-            mr.approval.approved_by = Some(people.iter().map(|who| (*who).into()).collect());
-        })
-    };
     let scene = Scene::with([approval(true, &[])]);
     let is_news = |answer| only_change(scene.poll(open([answer]))).news.approved;
     assert!(!is_news(approval(false, &["jane"])));
     assert!(is_news(approval(true, &["jane"])));
     assert!(!is_news(approval(true, &["jane", "joe"])));
+}
+
+#[test]
+fn approval_that_the_user_gave_is_no_news() {
+    // Who had approved while it was not enough, who has when it is, and whether that is news.
+    let cases: [(&[&str], &[&str], bool); 7] = [
+        (&[], &["me"], false),
+        (&[], &["Me"], false),
+        (&["jane"], &["jane", "me"], false),
+        (&["me"], &["me", "jane"], true),
+        (&[], &["me", "jane"], true),
+        // Fewer are required now.
+        (&["me"], &["me"], false),
+        (&["me", "jane"], &["me", "jane"], true),
+    ];
+    for (before, now, expected) in cases {
+        let scene = Scene::with([approval(false, before)]);
+        let change = only_change(scene.poll(open([approval(true, now)])));
+        assert_eq!(change.news.approved, expected, "{before:?} -> {now:?}");
+
+        let later = scene.poll(open([approval(true, &["me", "jane", "joe"])]));
+        assert!(later.changes.iter().all(|change| !change.news.approved));
+    }
 }
 
 #[test]

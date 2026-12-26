@@ -50,7 +50,11 @@ fn of_open(facts: &Facts<'_>) -> MrStatus {
     }
     if facts.has_failed_pipeline() || facts.has_conflicts() {
         MrStatus::Failing
-    } else if facts.has_requested_changes() || facts.is_blocked_by_discussions() {
+    } else if facts.has_requested_changes()
+        || facts.is_blocked_by_discussions()
+        || facts.needs_rebase()
+        || facts.is_blocked_by_idle_pipeline()
+    {
         MrStatus::NeedsYou
     } else if facts.has_approvals() && facts.is_mergeable() {
         MrStatus::Ready
@@ -107,6 +111,19 @@ impl Facts<'_> {
         );
         self.merge_status_is(MergeStatus::OpenDiscussions)
             || (is_blocked && self.0.open_discussions == Some(true))
+    }
+
+    fn needs_rebase(&self) -> bool {
+        self.merge_status_is(MergeStatus::NeedsRebase)
+    }
+
+    /// The pipeline has to succeed, and does not go on until somebody starts it or a job of it.
+    fn is_blocked_by_idle_pipeline(&self) -> bool {
+        let is_idle = matches!(
+            self.0.pipeline,
+            Some(PipelineState::Canceled | PipelineState::Manual)
+        );
+        is_idle && self.merge_status_is(MergeStatus::PipelineMustSucceed)
     }
 
     /// Also when none are needed. Not whether somebody has approved.

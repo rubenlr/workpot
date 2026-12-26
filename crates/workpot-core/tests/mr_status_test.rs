@@ -60,6 +60,9 @@ const REVIEW_MISSING: Edit = |mr| mr.own_review = Some(ReviewState::Unreviewed);
 const BLOCKED: Edit = |mr| mr.merge_status = Some(MergeStatus::Other("BLOCKED".into()));
 const HAS_DISCUSSIONS: Edit = |mr| mr.open_discussions = Some(true);
 const NOT_APPROVED: Edit = |mr| mr.approval.approved = Some(false);
+const NEEDS_REBASE: Edit = |mr| mr.merge_status = Some(MergeStatus::NeedsRebase);
+const PIPELINE_REQUIRED: Edit = |mr| mr.merge_status = Some(MergeStatus::PipelineMustSucceed);
+const MANUAL: Edit = |mr| mr.pipeline = Some(PipelineState::Manual);
 
 #[test]
 fn each_rule_for_both_kinds_of_users() {
@@ -85,6 +88,19 @@ fn each_rule_for_both_kinds_of_users() {
         ),
         ("own review missing", &[REVIEW_MISSING], Ready, NeedsYou),
         ("not approved", &[NOT_APPROVED], Waiting, Waiting),
+        ("needs a rebase", &[NEEDS_REBASE], NeedsYou, Waiting),
+        (
+            "required pipeline waits for somebody",
+            &[PIPELINE_REQUIRED, MANUAL],
+            NeedsYou,
+            Waiting,
+        ),
+        (
+            "rebase, but the pipeline failed",
+            &[NEEDS_REBASE, FAILED],
+            Failing,
+            Waiting,
+        ),
     ];
     for (name, edits, as_owner, as_reviewer) in table {
         check(name, edits, *as_owner, *as_reviewer);
@@ -153,7 +169,7 @@ fn only_the_word_of_the_host_makes_it_ready() {
         (Some(MergeStatus::OpenDiscussions), NeedsYou),
         (Some(MergeStatus::PipelineMustSucceed), Waiting),
         (Some(MergeStatus::PipelineRunning), Waiting),
-        (Some(MergeStatus::NeedsRebase), Waiting),
+        (Some(MergeStatus::NeedsRebase), NeedsYou),
         (Some(MergeStatus::NotOpen), Waiting),
         (Some(MergeStatus::Other("mergeable".into())), Waiting),
         (None, Waiting),
@@ -180,6 +196,26 @@ fn pipeline_that_the_host_does_not_wait_for_does_not_matter_unless_it_failed() {
         (None, Ready),
     ] {
         let mut info = merge_request(1);
+        info.pipeline = pipeline.clone();
+        assert_eq!(MrStatus::of(&info), Some(expected), "{pipeline:?}");
+    }
+}
+
+#[test]
+fn required_pipeline_needs_the_user_when_it_does_not_go_on_by_itself() {
+    for (pipeline, expected) in [
+        (Some(PipelineState::Canceled), NeedsYou),
+        (Some(PipelineState::Manual), NeedsYou),
+        (Some(PipelineState::Failed), Failing),
+        (Some(PipelineState::Success), Waiting),
+        (Some(PipelineState::InProgress), Waiting),
+        (Some(PipelineState::Absent), Waiting),
+        (Some(PipelineState::Skipped), Waiting),
+        (Some(PipelineState::Other("NEW".into())), Waiting),
+        (None, Waiting),
+    ] {
+        let mut info = merge_request(1);
+        PIPELINE_REQUIRED(&mut info);
         info.pipeline = pipeline.clone();
         assert_eq!(MrStatus::of(&info), Some(expected), "{pipeline:?}");
     }

@@ -299,10 +299,11 @@ Each open MR has one status. It is worked out from the stored facts and not stor
 | ----------- | ------------------------------------------------------------ | ------------------------------------------- |
 | `draft`     | It is a draft                                                | It is a draft                               |
 | `failing`   | The pipeline failed, or the branch has conflicts             | (not used)                                  |
-| `needs_you` | Changes were requested, or open discussions block the merge  | Your review is missing                      |
+| `needs_you` | It waits for you, see below                                  | Your review is missing                      |
 | `ready`     | It has the approvals that it needs, and the host would merge | (not used)                                  |
 | `waiting`   | Everything else, also when a fact is not known               | Everything else, also after your own review |
 
+- One of yours is `needs_you` when changes were requested, when open discussions block the merge, when it needs a rebase, or when a pipeline that has to succeed was cancelled or waits for somebody to start a job.
 - GitHub does not say why it blocks a merge. When it does and there are open discussions, the status is `needs_you`. Of more than 50 discussions, Workpot reads the first 50.
 - `ready` is what the host says. Checks that still run or were cancelled do not prevent it when the host would merge anyway.
 - MRs from dependency bots (Renovate, Dependabot) follow the same rules. `workpot mrs` lists them in a section of their own.
