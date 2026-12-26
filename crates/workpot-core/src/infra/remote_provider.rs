@@ -165,8 +165,8 @@ pub trait RemoteApi: Send + Sync {
 
     /// What became of one MR, by the project that it merges into and its number.
     ///
-    /// [`RemoteError::NotFound`] means that the MR or its project was deleted, or that the user has
-    /// lost access to it. It does not mean "closed".
+    /// [`RemoteError::NotFound`] means that the MR or its project was deleted, or that the project
+    /// was moved or is hidden from the user. It does not mean "closed".
     fn merge_request_outcome(
         &self,
         host: &RemoteHost,
@@ -387,7 +387,7 @@ impl<R: CommandRunner> RemoteApi for GhGlabProvider<R> {
 
 /// What the network code of `gh` and `glab` says when there is no connection, for example without
 /// the VPN. Also while they renew a login.
-const UNREACHABLE: [&str; 14] = [
+const UNREACHABLE: [&str; 18] = [
     "dial tcp",
     "no such host",
     "connection refused",
@@ -402,6 +402,11 @@ const UNREACHABLE: [&str; 14] = [
     "client.timeout exceeded",
     "could not resolve host",
     "error connecting to",
+    // A proxy, or the login page of a public network, answers instead of the host.
+    "proxy authentication required",
+    "network authentication required",
+    "http 407",
+    "http 511",
 ];
 
 /// GitHub sends HTTP 403 for it, so it has to be recognized before a missing login.
@@ -419,18 +424,30 @@ const NOT_FOUND: [&str; 4] = [
     "404 project not found",
 ];
 
-const NOT_AUTHENTICATED: [&str; 9] = [
+const NOT_AUTHENTICATED: [&str; 11] = [
     "http 401",
     "http 403",
     "401 unauthorized",
     "auth login",
     "not logged in",
     "no token",
-    "authentication",
+    "authentication required",
+    "authentication failed",
+    "requires authentication",
     // The login was revoked, or is too old to be renewed.
     "invalid_grant",
     "invalid_token",
 ];
+
+/// `glab` renews its login before it sends the request. When that fails, the host was never asked,
+/// so even a 404 says nothing about a repo.
+const LOGIN_RENEWAL: [&str; 2] = ["cannot fetch token", "/oauth/token"];
+
+/// In lower case. `glab` breaks long lines anywhere between two words.
+fn on_one_line(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").to_ascii_lowercase()
+}
 
 /// Classify a failed `gh api` / `glab api` call from its output.
 fn classify_failure(
@@ -445,7 +462,7 @@ fn classify_failure(
         stderr => stderr,
     };
     // Before "not found": a host that was not asked has not confirmed anything.
-    let reason = detail.to_ascii_lowercase();
+    let reason = on_one_line(detail);
     let has = |phrases: &[&str]| phrases.iter().any(|phrase| reason.contains(phrase));
     if has(&UNREACHABLE) {
         return RemoteError::Unreachable {
@@ -459,9 +476,10 @@ fn classify_failure(
             detail: safe_text(detail),
         };
     }
-    let text = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    let is_about_login = has(&LOGIN_RENEWAL);
+    let text = on_one_line(&format!("{stderr}\n{stdout}"));
     let has = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
-    if has(&NOT_FOUND) {
+    if !is_about_login && has(&NOT_FOUND) {
         return RemoteError::NotFound(endpoint.to_string());
     }
     if has(&NOT_AUTHENTICATED) {
@@ -925,7 +943,9 @@ mod tests {
         for text in [
             "error connecting to git.example.com\ncheck your internet connection",
             "net/http: TLS handshake timeout",
-            "read tcp: connection reset by peer",
+            "read tcp: read: connection reset by\n  peer.",
+            "Post \"https://h/oauth/token\": Proxy Authentication Required",
+            "oauth2: cannot fetch token: 511 Network Authentication Required",
         ] {
             let error = classify_failure("gh", "h", "e", text, "");
             assert!(matches!(error, RemoteError::Unreachable { .. }), "{text}");
@@ -951,6 +971,21 @@ mod tests {
                 let answer = provider.repo_exists(&src, "acme/x", &|| true);
                 assert!(answer.is_err(), "{trouble}: {answer:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_404_while_the_login_is_renewed_does_not_mean_that_a_repo_is_gone() {
+        for renewal in [
+            "oauth2: cannot fetch token: 404 Not Found\nResponse: no such page",
+            "oauth2: cannot fetch\n  token: 404 Not Found",
+            "Post \"https://git.example.com/oauth/token\": 404 Not Found",
+        ] {
+            let runner = FakeRunner::new(vec![fail(renewal), ok(r#"{"username":"me"}"#)]);
+            let provider = GhGlabProvider::with_runner(&runner);
+            let src = source(RemoteProvider::Gitlab, "acme");
+            let answer = provider.repo_exists(&src, "acme/x", &|| true);
+            assert!(matches!(answer, Err(RemoteError::Failed(_))), "{answer:?}");
         }
     }
 

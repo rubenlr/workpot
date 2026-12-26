@@ -196,8 +196,7 @@ fn read_page(
 ) {
     let is_partial = !answer.errors.is_empty();
     if is_partial {
-        let errors = answer.errors.join("; ");
-        found.is_missing(format!("the host reported errors: {errors}"));
+        found.is_missing(format!("the host reported errors: {}", answer.reason()));
     }
     for list in lists.iter_mut().filter(|list| list.has_more) {
         let page = &answer.data["currentUser"][list.field];
@@ -227,7 +226,7 @@ pub(super) fn merge_request_outcome(
         ],
     )?;
     if !answer.errors.is_empty() {
-        return Err(RemoteError::Failed(answer.errors.join("; ")));
+        return Err(RemoteError::Failed(answer.reason()));
     }
     // Without a login, GitLab hides private projects in the same way as deleted ones.
     logged_in_user(host, &answer)?;
@@ -279,13 +278,13 @@ fn ask_for_page(
             return Ok(answer);
         }
         let known = omitted.len();
-        for field in answer.unknown_fields {
-            if OPTIONAL_FIELDS.contains(&field.as_str()) && !omitted.contains(&field) {
-                omitted.push(field);
+        for field in &answer.unknown_fields {
+            if OPTIONAL_FIELDS.contains(&field.as_str()) && !omitted.contains(field) {
+                omitted.push(field.clone());
             }
         }
         if omitted.len() == known {
-            return Err(RemoteError::Failed(answer.errors.join("; ")));
+            return Err(RemoteError::Failed(answer.reason()));
         }
         log::debug!("GitLab does not know the fields {omitted:?}");
     }
@@ -314,7 +313,7 @@ fn logged_in_user(host: &RemoteHost, answer: &Answer) -> Result<String, RemoteEr
         _ if answer.errors.is_empty() => Err(RemoteError::Failed(
             "unexpected GitLab payload: no current user".into(),
         )),
-        _ => Err(RemoteError::Failed(answer.errors.join("; "))),
+        _ => Err(RemoteError::Failed(answer.reason())),
     }
 }
 
@@ -458,8 +457,8 @@ fn conflicts(node: &Value, status: Option<&MergeStatus>) -> Option<bool> {
 
 fn merge_request_state(raw: &str) -> MergeRequestState {
     match raw.to_ascii_lowercase().as_str() {
-        // Locked for the moment in which GitLab merges it.
-        "opened" | "locked" => MergeRequestState::Open,
+        "opened" => MergeRequestState::Open,
+        "locked" => MergeRequestState::Merging,
         "merged" => MergeRequestState::Merged,
         "closed" => MergeRequestState::Closed,
         _ => MergeRequestState::Other(raw.to_string()),

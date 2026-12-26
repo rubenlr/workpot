@@ -46,6 +46,18 @@ pub(super) struct Answer {
     pub unknown_fields: Vec<String>,
 }
 
+impl Answer {
+    /// The errors in one text. A host can report one for each entry of a list.
+    pub fn reason(&self) -> String {
+        const MOST: usize = 3;
+        let mut reason = self.errors[..self.errors.len().min(MOST)].join("; ");
+        if self.errors.len() > MOST {
+            reason.push_str(&format!("; and {} more", self.errors.len() - MOST));
+        }
+        reason
+    }
+}
+
 /// Read the answer in `output`. Hosts report errors with HTTP 200, and the CLIs then fail although
 /// they print data.
 pub(super) fn read_answer(

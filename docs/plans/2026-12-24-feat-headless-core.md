@@ -699,6 +699,8 @@ A release pull request for 0.1.0: the service, the CLI as its client, background
 
 ### S15: Read merge requests from GitLab
 
+status: done
+
 #### Deliverable
 
 `RemoteApi::open_merge_requests` returns the open MRs that the logged-in user wrote, is assigned to or is asked to review on a host, and `RemoteApi::merge_request_outcome` the final state of one MR. Both take a `RemoteHost` (provider and host name), which `RemoteSource::remote_host` gives. This step implements GitLab through `glab api graphql --hostname <host>`; GitHub returns `RemoteError::Unsupported`.
@@ -708,13 +710,16 @@ A release pull request for 0.1.0: the service, the CLI as its client, background
 As built:
 
 - One call reads all three lists. Each list has its own cursor, and a list that is complete is not asked for again. At most 10 pages of 50 are read.
-- `OpenMergeRequests::incomplete` gives the reason when MRs or facts can be missing: the page limit, GraphQL errors beside the data, or an entry that could not be read. A failed call is an error, also on a later page.
+- `OpenMergeRequests::incomplete` gives the reason when MRs can be missing or facts were not read: the page limit, GraphQL errors beside the data, or an entry that could not be read. Fields that the host does not have do not count. A failed call is an error, also on a later page.
 - GitLab rejects a whole query for one field that it does not know. The query is then repeated without the optional fields that it names, and those facts stay unknown.
 - `approved` is true also when no approval is needed, and it can be true while some are left. So the flag, the required and missing numbers, and the people who approved are kept apart. Only `Approval::is_given` says that somebody has approved.
 - `conflicts` is false until GitLab has checked the branch; that is unknown here.
 - A pipeline in the state "manual" is neither a success nor a failure.
-- An unknown project gives HTTP 200 and null, which is `RemoteError::NotFound` for a logged-in user: deleted, or access lost, but not closed. Without a login it is `NotAuthenticated`.
+- `PipelineState::Absent` means that the user can see no pipeline for the head commit, which is also so right after a push. It does not mean "passed".
+- While GitLab merges an MR (`locked`), it is not in the lists. Its final state is then `MergeRequestState::Merging`.
+- An unknown project gives HTTP 200 and null, which is `RemoteError::NotFound` for a logged-in user: deleted, moved or access lost, but not closed. Without a login it is `NotAuthenticated`.
 - `RemoteError::Unreachable` and `RemoteError::RateLimited` are new, because neither means a missing login: `glab` renews its login first and can fail there without a VPN, or with HTTP 429.
+- A failure while `glab` renews its login is never "not found", also with HTTP 404, because the host was not asked about the repo.
 - Error texts of `gh` and `glab` pass through `safe_text`, which masks passwords and tokens, before they are logged, stored or sent to a client.
 
 #### Files
@@ -780,7 +785,7 @@ Migration `004_merge_requests.sql` adds two tables: `merge_requests`, with prima
 
 **Matching** an MR to a worktree: the normalised source project URL is one of the project's remotes (`project_remotes`, forks included), and the source branch is checked out in the location or in one of its linked worktrees. When a fork is not among the remotes, match by the target project if the checked-out commit is the MR's head commit. Reuse the URL normalisation in `domain/project_identity.rs`.
 
-When an open MR is missing from a complete answer, read its final state once and keep the row as merged or closed. An incomplete answer (`OpenMergeRequests::is_complete`) or an error changes no row. An MR that is missing but still open no longer concerns the user, for example because the review request was withdrawn.
+When an open MR is missing from a complete answer, read its final state once and keep the row as merged or closed. An incomplete answer (`OpenMergeRequests::is_complete`) or an error changes no row. For an MR that is missing from a complete answer, `Merging` means to keep the row and ask again at the next poll; `Open` means that it no longer concerns the user, for example because the review request was withdrawn; and `NotFound` means that it is gone or hidden, so the row must not stay open.
 
 #### Files
 

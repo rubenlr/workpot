@@ -692,13 +692,14 @@ fn outcome_of_a_merged_and_of_a_closed_merge_request() {
         read("closed", Value::Null, json!(time)),
         (MergeRequestState::Closed, None, Some(UPDATED_AT))
     );
-    // Between "opened" and "merged".
-    for state in ["opened", "locked"] {
-        let (state, ..) = read(state, Value::Null, Value::Null);
-        assert_eq!(state, MergeRequestState::Open);
+    for (raw, expected) in [
+        ("opened", MergeRequestState::Open),
+        ("locked", MergeRequestState::Merging),
+        ("archived", MergeRequestState::Other("archived".into())),
+    ] {
+        let (state, ..) = read(raw, Value::Null, Value::Null);
+        assert_eq!(state, expected);
     }
-    let (state, ..) = read("archived", Value::Null, Value::Null);
-    assert_eq!(state, MergeRequestState::Other("archived".into()));
 }
 
 #[test]
@@ -765,4 +766,15 @@ fn numbers_and_times_that_cannot_be_read() {
     let found = Glab::new([answer(data(&[(REVIEW, unnumbered)]))]).read();
     let found = found.expect("read");
     assert!(found.merge_requests.is_empty() && !found.is_complete());
+}
+
+#[test]
+fn many_errors_give_a_short_reason() {
+    let mut body = data(&[]);
+    body["errors"] = (0..150)
+        .map(|n| json!({ "message": format!("e{n}") }))
+        .collect();
+    let reason = Glab::new([answer(body)]).read().expect("read").incomplete;
+    let reason = reason.expect("incomplete");
+    assert!(reason.ends_with("e0; e1; e2; and 147 more"), "{reason}");
 }

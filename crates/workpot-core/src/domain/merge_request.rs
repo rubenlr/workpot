@@ -114,8 +114,9 @@ impl Approval {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeRequestState {
-    /// Also while the host is merging it.
     Open,
+    /// The host is merging it right now. Not in the list of open MRs any more, so ask again later.
+    Merging,
     Merged,
     Closed,
     Other(String),
@@ -136,7 +137,8 @@ pub enum ReviewState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineState {
-    /// There is none.
+    /// None for the head commit that the user can see. Also right after a push, and when the user
+    /// may not read pipelines, so it does not mean "passed".
     Absent,
     /// Waits or runs.
     InProgress,
@@ -176,8 +178,9 @@ pub struct OpenMergeRequests {
     /// User name of the login.
     pub user: String,
     pub merge_requests: Vec<MergeRequestInfo>,
-    /// Why MRs or facts can be missing. Only from a complete answer follows that an MR that is
-    /// not in it is no longer open or no longer concerns the user.
+    /// Why MRs can be missing or facts were not read. Fields that this version of the host does not
+    /// have do not count. Only from a complete answer follows that an MR that is not in it is being
+    /// merged, is no longer open or no longer concerns the user.
     pub incomplete: Option<String>,
 }
 
