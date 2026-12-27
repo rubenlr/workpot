@@ -24,27 +24,10 @@ impl Repo {
     ///
     /// When git is too old, when there is no repository, and for a shallow clone.
     pub fn discover(folder: &Path) -> Result<Self> {
-        require_git_version(&read(git().arg("version"))?)?;
+        require_git_version(&text_of(git().arg("version"))?)?;
         let start = std::path::absolute(folder)?;
-        let found = read(discovery(&start).args([
-            "rev-parse",
-            "--is-shallow-repository",
-            "--absolute-git-dir",
-        ]))?;
-        let mut lines = found.lines();
-        let shallow = lines.next() == Some("true");
-        let git_dir = PathBuf::from(lines.next().unwrap_or_default());
-        if shallow {
-            return Err(Error::Shallow);
-        }
-        // Fails where there is no work tree, such as in a bare repository.
-        let top = discovery(&start)
-            .args(["rev-parse", "--show-toplevel"])
-            .output()?;
-        let work_tree = top
-            .status
-            .success()
-            .then(|| PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end_matches('\n')));
+        let git_dir = find_git_dir(&start)?;
+        let work_tree = find_work_tree(&start)?;
         let history = git2::Repository::open(&git_dir)?;
         Ok(Self {
             start,
@@ -97,11 +80,7 @@ impl Repo {
 
     /// The standard output of a git command that only reads.
     pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let output = self.git().args(args).output()?;
-        if output.status.success() {
-            return Ok(output.stdout);
-        }
-        Err(failure(&output))
+        stdout_of(self.git().args(args))
     }
 
     /// Every value of the config keys that match, as `(key, value)`, in the order git reads them.
@@ -117,14 +96,19 @@ impl Repo {
         if !output.status.success() {
             return Err(failure(&output));
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .split_terminator('\0')
-            .map(|entry| {
-                let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-                (key.to_string(), value.to_string())
-            })
-            .collect())
+        Ok(config_entries(&output.stdout))
     }
+}
+
+/// What `git config --null --get-regexp` prints, as `(key, value)`.
+fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(printed)
+        .split_terminator('\0')
+        .map(|entry| {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            (key.to_string(), value.to_string())
+        })
+        .collect()
 }
 
 /// Unlike [`git`], keeps `GIT_DIR` and `GIT_WORK_TREE`.
@@ -138,12 +122,42 @@ fn discovery(start: &Path) -> Command {
     command
 }
 
-fn read(command: &mut Command) -> Result<String> {
+/// The git directory of the repository at `start`. A shallow clone is an error.
+fn find_git_dir(start: &Path) -> Result<PathBuf> {
+    let found = text_of(discovery(start).args([
+        "rev-parse",
+        "--is-shallow-repository",
+        "--absolute-git-dir",
+    ]))?;
+    let mut lines = found.lines();
+    if lines.next() == Some("true") {
+        return Err(Error::Shallow);
+    }
+    Ok(PathBuf::from(lines.next().unwrap_or_default()))
+}
+
+fn find_work_tree(start: &Path) -> Result<Option<PathBuf>> {
+    // Fails where there is no work tree, such as in a bare repository.
+    let top = discovery(start)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    Ok(top
+        .status
+        .success()
+        .then(|| PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end_matches('\n'))))
+}
+
+/// The standard output of a command that has to succeed.
+fn stdout_of(command: &mut Command) -> Result<Vec<u8>> {
     let output = command.output()?;
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Ok(output.stdout);
     }
     Err(failure(&output))
+}
+
+fn text_of(command: &mut Command) -> Result<String> {
+    Ok(String::from_utf8_lossy(&stdout_of(command)?).into_owned())
 }
 
 fn failure(output: &Output) -> Error {

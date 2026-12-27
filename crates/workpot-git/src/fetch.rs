@@ -1,12 +1,12 @@
 //! Brings the remote-tracking branches up to date.
 
 use crate::Result;
-use crate::branches::remotes;
+use crate::branches::{REMOTES, remotes};
 use crate::repo::Repo;
 use crate::unattended::{
     Patience, expect_nobody, printable, run_interactive, run_within, use_ssh_batch_mode,
 };
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 /// Who can answer when git or `ssh` asks for a passphrase or a password.
 #[derive(Clone, Copy)]
@@ -36,15 +36,7 @@ pub fn fetch_all(repo: &Repo, asking: Asking<'_>) -> Result<Vec<Unfetched>> {
     let refspecs = repo.config(r"^remote\..*\.fetch$")?;
     let mut unfetched = Vec::new();
     for remote in remotes(repo)? {
-        let key = format!("remote.{remote}.fetch");
-        let mut own = refspecs.iter().filter(|(name, _)| *name == key);
-        let failed = match own.find(|(_, refspec)| writes_outside_remotes(refspec)) {
-            Some((_, refspec)) => Some(format!(
-                "not fetched: its refspec {} could overwrite or prune local refs",
-                printable(refspec)
-            )),
-            None => fetch(repo, &remote, asking),
-        };
+        let failed = refusal(&refspecs, &remote).or_else(|| fetch(repo, &remote, asking));
         if let Some(reason) = failed {
             unfetched.push(Unfetched { remote, reason });
         }
@@ -52,20 +44,57 @@ pub fn fetch_all(repo: &Repo, asking: Asking<'_>) -> Result<Vec<Unfetched>> {
     Ok(unfetched)
 }
 
+/// Why a remote must not be fetched, if its configured refspecs say so.
+fn refusal(refspecs: &[(String, String)], remote: &str) -> Option<String> {
+    let key = format!("remote.{remote}.fetch");
+    let mut own = refspecs.iter().filter(|(name, _)| *name == key);
+    let (_, refspec) = own.find(|(_, refspec)| writes_outside_remotes(refspec))?;
+    Some(format!(
+        "not fetched: its refspec {} could overwrite or prune local refs",
+        printable(refspec)
+    ))
+}
+
 /// A mirror has such a refspec: pruning it would delete local branches or tags.
 fn writes_outside_remotes(refspec: &str) -> bool {
     !refspec.starts_with('^')
         && refspec
             .split_once(':')
-            .is_some_and(|(_, to)| !to.is_empty() && !to.starts_with("refs/remotes/"))
+            .is_some_and(|(_, to)| !to.is_empty() && !to.starts_with(REMOTES))
 }
 
 /// Why it failed, if it did.
 fn fetch(repo: &Repo, remote: &str, asking: Asking<'_>) -> Option<String> {
-    let mut command = match asking {
-        Asking::User => repo.git_for_the_user(),
-        Asking::Nobody(_) => repo.git(),
-    };
+    match asking {
+        Asking::User => fetch_for_user(repo, remote),
+        Asking::Nobody(patience) => fetch_for_nobody(repo, remote, patience),
+    }
+}
+
+fn fetch_for_user(repo: &Repo, remote: &str) -> Option<String> {
+    let mut command = repo.git_for_the_user();
+    add_fetch_args(&mut command, remote);
+    command.stdout(Stdio::null());
+    match run_interactive(command) {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(format!("git fetch failed: {status}")),
+        Err(e) => Some(format!("cannot run git fetch: {e}")),
+    }
+}
+
+fn fetch_for_nobody(repo: &Repo, remote: &str, patience: Patience<'_>) -> Option<String> {
+    let mut command = repo.git();
+    add_fetch_args(&mut command, remote);
+    expect_nobody(&mut command);
+    use_ssh_batch_mode(&mut command, Some(repo.git_dir()));
+    match run_within(command, patience) {
+        Ok(finished) if finished.status.success() => None,
+        Ok(finished) => Some(finished.printed),
+        Err(e) => Some(format!("git fetch: {e}")),
+    }
+}
+
+fn add_fetch_args(command: &mut Command, remote: &str) {
     // Without `--no-prune-tags`, `fetch.pruneTags` deletes tags that were never pushed.
     command.args([
         "fetch",
@@ -76,25 +105,6 @@ fn fetch(repo: &Repo, remote: &str, asking: Asking<'_>) -> Option<String> {
         "--",
         remote,
     ]);
-    match asking {
-        Asking::User => {
-            command.stdout(Stdio::null());
-            match run_interactive(command) {
-                Ok(status) if status.success() => None,
-                Ok(status) => Some(format!("git fetch failed: {status}")),
-                Err(e) => Some(format!("cannot run git fetch: {e}")),
-            }
-        }
-        Asking::Nobody(patience) => {
-            expect_nobody(&mut command);
-            use_ssh_batch_mode(&mut command, Some(repo.git_dir()));
-            match run_within(command, patience) {
-                Ok(finished) if finished.status.success() => None,
-                Ok(finished) => Some(finished.printed),
-                Err(e) => Some(format!("git fetch: {e}")),
-            }
-        }
-    }
 }
 
 #[cfg(test)]

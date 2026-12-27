@@ -1,6 +1,6 @@
 //! Labels the local branches that are not protected.
 
-use crate::branches::{Branches, LocalBranch, Skipped};
+use crate::branches::{Branches, HEADS, LocalBranch, Skipped, Upstream};
 use crate::reflog;
 use crate::repo::Repo;
 use crate::{Oid, Result};
@@ -62,15 +62,8 @@ pub fn list(repo: &Repo, branches: &Branches) -> Listing {
         if branches.is_protected(&branch.name) {
             continue;
         }
-        match label(repo, branches, branch) {
-            Ok(label) => listing.branches.push(Leftover {
-                name: branch.name.clone(),
-                tip: branch.tip,
-                label,
-                own_upstream: branches
-                    .own_upstream(branch)
-                    .map(|upstream| upstream.short_name()),
-            }),
+        match judge(repo, branches, branch) {
+            Ok(leftover) => listing.branches.push(leftover),
             Err(e) => listing.skipped.push(Skipped {
                 name: branch.name.clone(),
                 reason: e.to_string(),
@@ -80,18 +73,35 @@ pub fn list(repo: &Repo, branches: &Branches) -> Listing {
     listing
 }
 
-fn label(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Label> {
+fn judge(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Leftover> {
     let upstream = branches.own_upstream(branch);
-    let gone = upstream.is_some_and(|upstream| upstream.tip.is_none());
-    if !branches.unlanded(repo, branch.tip)?.is_empty() {
-        return Ok(match upstream {
-            _ if gone => Label::Gone,
-            Some(_) => Label::Tracked,
-            None => Label::Local,
-        });
+    let gone = upstream.is_some_and(Upstream::is_deleted);
+    let label = if branches.unlanded(repo, branch.tip)?.is_empty() {
+        label_landed(repo, branches, &branch.name, gone)?
+    } else {
+        label_unlanded(upstream)
+    };
+    Ok(Leftover {
+        name: branch.name.clone(),
+        tip: branch.tip,
+        label,
+        own_upstream: upstream.map(Upstream::short_name),
+    })
+}
+
+/// The label of a branch with unlanded commits.
+fn label_unlanded(own_upstream: Option<&Upstream>) -> Label {
+    match own_upstream {
+        Some(upstream) if upstream.is_deleted() => Label::Gone,
+        Some(_) => Label::Tracked,
+        None => Label::Local,
     }
+}
+
+/// The label of a branch without unlanded commits. `gone`: its own upstream was deleted.
+fn label_landed(repo: &Repo, branches: &Branches, name: &str, gone: bool) -> Result<Label> {
     let mut made_commit = false;
-    for entry in reflog::entries(repo, &format!("refs/heads/{}", branch.name))? {
+    for entry in reflog::entries(repo, &format!("{HEADS}{name}"))? {
         if entry.made_commit() {
             made_commit = true;
             break;

@@ -7,9 +7,9 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use workpot_git::branches::Branches;
+use workpot_git::branches::{Branches, Skipped};
 use workpot_git::fetch::{Asking, Unfetched, fetch_all};
-use workpot_git::leftovers::{Label, Listing, list};
+use workpot_git::leftovers::{Label, Leftover, Listing, list};
 use workpot_git::repo::Repo;
 use workpot_git::unattended::{Patience, printable, printable_line};
 
@@ -17,6 +17,9 @@ use workpot_git::unattended::{Patience, printable, printable_line};
 const FETCH_LIMIT: Duration = Duration::from_secs(120);
 
 const SHORT_HASH: usize = 12;
+
+/// Of the JSON output.
+const SCHEMA: u32 = 1;
 
 /// List local branches with a label: merged, gone, new, local or tracked
 #[derive(Parser)]
@@ -47,11 +50,7 @@ fn main() -> ExitCode {
 
 /// `Ok(false)` when something was skipped or failed.
 fn run(args: &Args) -> anyhow::Result<bool> {
-    let folder = args
-        .folders
-        .iter()
-        .fold(PathBuf::from("."), |folder, next| folder.join(next));
-    let repo = Repo::discover(&folder)?;
+    let repo = Repo::discover(&start_folder(&args.folders))?;
     let unfetched = if args.no_fetch {
         Vec::new()
     } else {
@@ -63,15 +62,16 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         print_json(out, &listing, &unfetched)?;
     } else {
         print_table(out, &listing)?;
-        for skipped in &listing.skipped {
-            eprintln!(
-                "warning: skipped {}: {}",
-                printable_line(&skipped.name),
-                printable_line(&skipped.reason)
-            );
-        }
+        warn_skipped(&listing.skipped);
     }
     Ok(listing.skipped.is_empty() && unfetched.is_empty())
+}
+
+/// As git reads `-C`: each one starts from the one before.
+fn start_folder(folders: &[PathBuf]) -> PathBuf {
+    folders
+        .iter()
+        .fold(PathBuf::from("."), |folder, next| folder.join(next))
 }
 
 fn fetch(repo: &Repo) -> anyhow::Result<Vec<Unfetched>> {
@@ -109,6 +109,16 @@ fn print_table(out: &mut impl Write, listing: &Listing) -> io::Result<()> {
     Ok(())
 }
 
+fn warn_skipped(skipped: &[Skipped]) {
+    for branch in skipped {
+        eprintln!(
+            "warning: skipped {}: {}",
+            printable_line(&branch.name),
+            printable_line(&branch.reason)
+        );
+    }
+}
+
 /// Names are not changed, so that a script can use them. See `docs/git-commands.md`.
 #[derive(Serialize)]
 struct Report<'a> {
@@ -134,7 +144,25 @@ struct Problem<'a> {
 }
 
 fn print_json(out: &mut impl Write, listing: &Listing, unfetched: &[Unfetched]) -> io::Result<()> {
-    let branches = listing.branches.iter().map(|branch| Row {
+    let skipped = listing
+        .skipped
+        .iter()
+        .map(|skipped| problem(&skipped.name, &skipped.reason));
+    let unfetched = unfetched
+        .iter()
+        .map(|failed| problem(&failed.remote, &failed.reason));
+    let report = Report {
+        schema: SCHEMA,
+        branches: listing.branches.iter().map(row).collect(),
+        skipped: skipped.collect(),
+        unfetched: unfetched.collect(),
+    };
+    serde_json::to_writer(&mut *out, &report)?;
+    writeln!(out)
+}
+
+fn row(branch: &Leftover) -> Row<'_> {
+    Row {
         name: &branch.name,
         label: branch.label.name(),
         commit: branch.tip.to_string(),
@@ -143,21 +171,12 @@ fn print_json(out: &mut impl Write, listing: &Listing, unfetched: &[Unfetched]) 
             Label::New { dropped } => dropped.map(|commit| commit.to_string()),
             _ => None,
         },
-    });
-    let skipped = listing.skipped.iter().map(|skipped| Problem {
-        name: &skipped.name,
-        reason: printable(&skipped.reason),
-    });
-    let unfetched = unfetched.iter().map(|failed| Problem {
-        name: &failed.remote,
-        reason: printable(&failed.reason),
-    });
-    let report = Report {
-        schema: 1,
-        branches: branches.collect(),
-        skipped: skipped.collect(),
-        unfetched: unfetched.collect(),
-    };
-    serde_json::to_writer(&mut *out, &report)?;
-    writeln!(out)
+    }
+}
+
+fn problem<'a>(name: &'a str, reason: &str) -> Problem<'a> {
+    Problem {
+        name,
+        reason: printable(reason),
+    }
 }
