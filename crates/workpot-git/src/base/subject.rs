@@ -44,21 +44,17 @@ impl Finder<'_> {
         Ok((tip, refname))
     }
 
-    /// A finished parent, as the R of its own base.
-    pub(super) fn subject_of(&self, name: &str) -> Result<Subject> {
-        let group = self.group(name);
-        if let Some(tip) = group.and_then(|group| group.local) {
-            return Ok(self.local_subject(name, tip));
+    /// A finished parent, as the R of its own base. `refname` is the ref that speaks for it.
+    pub(super) fn subject_of(&self, name: &str, refname: &str, tip: Oid) -> Subject {
+        if refname.starts_with(HEADS) {
+            return self.local_subject(name, tip);
         }
-        let branch = group
-            .and_then(|group| group.remotes.first())
-            .ok_or_else(|| Error::UnknownRevision(printable(name)))?;
-        Ok(Subject {
-            tip: branch.tip,
+        Subject {
+            tip,
             name: Some(name.to_string()),
             local: false,
-            remote: Some(branch.remote.clone()),
-        })
+            remote: self.tracking(refname).map(|branch| branch.remote.clone()),
+        }
     }
 
     fn local_subject(&self, name: &str, tip: Oid) -> Subject {

@@ -7,7 +7,8 @@ use crate::{Oid, leftovers};
 
 impl<'a> Finder<'a> {
     /// Every tip that no other tip of the branch contains has landed. A local branch without
-    /// unlanded commits is finished when `leftovers` calls it `merged`, and not when it is `new`.
+    /// unlanded commits is finished when `leftovers` calls it `merged`, and not when it is `new`;
+    /// one that is only on remotes is never finished then.
     pub(super) fn finished(&mut self, name: &str) -> Result<bool> {
         let tips = self.counted_tips(name)?.current;
         let heads = self.uncovered(&tips)?;
@@ -23,9 +24,10 @@ impl<'a> Finder<'a> {
         if !self.unlanded(tip)?.is_empty() {
             return Ok(self.proof(tip)?.is_some());
         }
-        // A remote branch without unlanded commits has no reflog that could call it new.
+        // A remote branch without unlanded commits has no reflog that shows work of its own:
+        // it can as well be new, so a base that was named stays.
         let Some(branch) = self.local_branch(name) else {
-            return Ok(true);
+            return Ok(false);
         };
         let label = leftovers::judge(self.repo, self.branches, branch)?.label;
         Ok(label.is_finished())

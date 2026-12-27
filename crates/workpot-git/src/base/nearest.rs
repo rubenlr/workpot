@@ -77,7 +77,7 @@ impl Finder<'_> {
             return Ok(Answer::NoCommonHistory);
         };
         match self.finished(&parent.name) {
-            Ok(true) => self.past_finished(&parent.name, fork),
+            Ok(true) => self.past_finished(subject, &parent.name, fork),
             Ok(false) => Ok(match self.parent_ref(subject, &parent.name)? {
                 Ok((refname, tip)) => Answer::Base(Base {
                     name: short_name(&refname).to_string(),
@@ -99,7 +99,7 @@ impl Finder<'_> {
 
     /// The ref of the parent `name`: its local branch, else the remote one. `Err` holds the
     /// candidates when the remotes do not agree.
-    fn parent_ref(
+    pub(super) fn parent_ref(
         &mut self,
         subject: &Subject,
         name: &str,

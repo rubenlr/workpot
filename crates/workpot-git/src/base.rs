@@ -163,10 +163,17 @@ impl<'a> Finder<'a> {
     /// Finished parent: the answer for R is the base of the parent, and the fork commit stays
     /// the last commit that R shares with the parent. `catchup` needs both, or it replays the
     /// commits of the parent again.
-    fn past_finished(&mut self, parent: &str, fork: Oid) -> Result<Answer> {
+    fn past_finished(&mut self, own: &Subject, parent: &str, fork: Oid) -> Result<Answer> {
         self.passed.push(parent.to_string());
-        let subject = self.subject_of(parent)?;
-        Ok(match self.decide(&subject, None)? {
+        let answer = match self.parent_ref(own, parent)? {
+            Ok((refname, tip)) => {
+                let subject = self.subject_of(parent, &refname, tip);
+                self.decide(&subject, None)?
+            }
+            // The remotes do not agree on what the parent is, so neither is its base known.
+            Err(candidates) => Answer::Ambiguous(candidates),
+        };
+        Ok(match answer {
             Answer::Base(mut base) => {
                 base.fork = fork;
                 base.finished.insert(0, parent.to_string());

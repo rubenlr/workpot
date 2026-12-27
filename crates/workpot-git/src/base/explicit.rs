@@ -98,11 +98,17 @@ impl Finder<'_> {
             self.passed.push(found.branch);
             return Ok(Answer::Cycle(self.passed.clone()));
         }
-        self.explicit_answer(subject.tip, found, by)
+        self.explicit_answer(subject, found, by)
     }
 
     /// The fork commit of R with the explicit base, which hands on its own base when finished.
-    fn explicit_answer(&mut self, own: Oid, found: Resolved, by: Setting) -> Result<Answer> {
+    fn explicit_answer(
+        &mut self,
+        subject: &Subject,
+        found: Resolved,
+        by: Setting,
+    ) -> Result<Answer> {
+        let own = subject.tip;
         let Resolved {
             branch,
             refname,
@@ -120,7 +126,7 @@ impl Finder<'_> {
         };
         if open {
             match self.finished(&branch) {
-                Ok(true) => return self.past_finished(&branch, fork),
+                Ok(true) => return self.past_finished(subject, &branch, fork),
                 Ok(false) => {}
                 Err(e) => {
                     self.not_judged(&branch, &e);
