@@ -338,7 +338,7 @@ fn skip_ansi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
 
 /// Replace what may be a password or a token in every URL: the user part, and parameters whose
 /// name says so. Rather too much than too little.
-fn redact_urls(text: &str) -> String {
+pub(crate) fn redact_urls(text: &str) -> String {
     const SCHEME_END: &str = "://";
     let mut redacted = String::with_capacity(text.len());
     let mut rest = text;

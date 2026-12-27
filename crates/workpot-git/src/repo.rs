@@ -2,6 +2,8 @@
 
 use crate::unattended::{forbid_questions, git, prepare_git_command, printable};
 use crate::{Error, Result};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -88,9 +90,35 @@ impl Repo {
 
     /// Every value of the config keys that match, as `(key, value)`, in the order git reads them.
     pub(crate) fn config(&self, key_regex: &str) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .config_in(&[], key_regex, "")?
+            .into_iter()
+            .map(|(key, value)| (key, String::from_utf8_lossy(&value).into_owned()))
+            .collect())
+    }
+
+    /// As [`Self::config`], only what the config of the repository itself says. A key without `=`,
+    /// which git reads as true, has the value `true`, so that it can be written again. A value
+    /// keeps its bytes: it does not have to be UTF-8.
+    pub(crate) fn local_config(&self, key_regex: &str) -> Result<Vec<(String, OsString)>> {
+        Ok(self
+            .config_in(&["--local"], key_regex, "true")?
+            .into_iter()
+            .map(|(key, value)| (key, OsString::from_vec(value)))
+            .collect())
+    }
+
+    fn config_in(
+        &self,
+        scope: &[&str],
+        key_regex: &str,
+        implicit: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
         let output = self
             .git()
-            .args(["config", "--null", "--get-regexp", key_regex])
+            .arg("config")
+            .args(scope)
+            .args(["--null", "--get-regexp", key_regex])
             .output()?;
         if output.status.code() == Some(NO_KEY_MATCHES) {
             return Ok(Vec::new());
@@ -98,17 +126,21 @@ impl Repo {
         if !output.status.success() {
             return Err(failure(&output));
         }
-        Ok(config_entries(&output.stdout))
+        Ok(config_entries(&output.stdout, implicit))
     }
 }
 
-/// What `git config --null --get-regexp` prints, as `(key, value)`.
-fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
-    String::from_utf8_lossy(printed)
-        .split_terminator('\0')
+/// What `git config --null --get-regexp` prints, as `(key, value)`. `implicit` is the value of a
+/// key without `=`.
+fn config_entries(printed: &[u8], implicit: &str) -> Vec<(String, Vec<u8>)> {
+    printed
+        .split_inclusive(|byte| *byte == 0)
         .map(|entry| {
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-            (key.to_string(), value.to_string())
+            let entry = entry.strip_suffix(&[0]).unwrap_or(entry);
+            let mut parts = entry.splitn(2, |byte| *byte == b'\n');
+            let key = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let value = parts.next().unwrap_or(implicit.as_bytes());
+            (key, value.to_vec())
         })
         .collect()
 }
