@@ -308,7 +308,7 @@ The comparison and the simulated merges follow "User config must not change resu
 
 ### S4: Delete finished branches with git leftovers --delete
 
-status: validating
+status: done
 risk: high
 
 #### Deliverable
