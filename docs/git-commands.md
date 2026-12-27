@@ -23,7 +23,7 @@ git leftovers --json          # for scripts
 git leftovers -C ~/code/api   # another repository
 ```
 
-Without `--delete` it only lists. Nothing of yours changes except the remote-tracking branches, which the fetch updates and prunes.
+Without `--delete` it only lists: no local branch and no file of yours changes. The fetch updates and prunes the remote-tracking branches, and can add tags, as `git fetch` does.
 
 ### Words
 
@@ -151,7 +151,7 @@ Names are as git has them: remove control characters before you print them in a 
 | Code | Meaning                                                                                                   |
 | ---- | --------------------------------------------------------------------------------------------------------- |
 | 0    | Success. Also when you answered `n` or `quit`                                                              |
-| 1    | A branch was skipped or could not be checked, a remote was not fetched, or `--delete` kept a finished branch or had nobody to ask (the list is still printed); or the repository cannot be judged (nothing is printed) |
+| 1    | A branch was skipped or could not be checked, a remote was not fetched, or `--delete` kept a finished branch or had nobody to ask (the list is still printed); or the repository cannot be judged, or another error stops the command (nothing is printed) |
 | 2    | Wrong arguments                                                                                           |
 
 A repository cannot be judged when it is a shallow clone, has no remote or no target, or when git is older than 2.39. The message says what fixes it.

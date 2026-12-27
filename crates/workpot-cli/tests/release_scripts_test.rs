@@ -406,18 +406,18 @@ fn packs_from_and_into_folders_that_are_given_relative() {
 fn a_second_command_in_the_list_is_packed_checked_and_published() {
     let release = Release::with_own_repo();
     release.rewrite("scripts/git-commands.txt", |list| {
-        format!("{list}git-base\n")
+        format!("{list}git-second\n")
     });
-    let man = release.root.join("crates/workpot-git-cli/man/git-base.1");
-    fs::write(&man, ".TH GIT-BASE 1\n").expect("write man page");
+    let man = release.root.join("crates/workpot-git-cli/man/git-second.1");
+    fs::write(&man, ".TH GIT-SECOND 1\n").expect("write man page");
     release.pack(VERSION);
     release.init_tap();
 
     let names = release.listing("workpot-git", LINUX);
     for expected in [
-        "bin/git-base",
+        "bin/git-second",
         "bin/git-leftovers",
-        "man/man1/git-base.1",
+        "man/man1/git-second.1",
         "man/man1/git-leftovers.1",
     ] {
         assert!(names.iter().any(|name| name == expected), "{names:?}");
@@ -426,8 +426,8 @@ fn a_second_command_in_the_list_is_packed_checked_and_published() {
     assert_ok(&release.update_tap(VERSION));
 
     for (dropped, kept) in [
-        ("bin/git-base", "man/man1/git-base.1"),
-        ("man/man1/git-base.1", "bin/git-base"),
+        ("bin/git-second", "man/man1/git-second.1"),
+        ("man/man1/git-second.1", "bin/git-second"),
     ] {
         let files: Vec<&str> = names
             .iter()
@@ -795,9 +795,15 @@ fn release_yml_runs_every_binary_and_wants_the_version_from_it() {
         let version = version.trim();
         let build = release.root.join("target").join(LINUX).join("release");
         fs::create_dir_all(&build).expect("create dir");
-        for (name, says) in [("workpot", workpot), ("git-leftovers", command)] {
+        let program = |name: &str, says: &str| {
             write_program(&build.join(name), &format!("echo \"{says} {version}\""));
+        };
+        program("workpot", workpot);
+        // Every command of the list, so that a new name does not fail this test.
+        for name in release.commands() {
+            program(&name, &name.replacen("git-", "git ", 1));
         }
+        program("git-leftovers", command);
         isolated(Command::new("bash").args(["-c", &script]))
             .env("TARGET", LINUX)
             .current_dir(&release.root)

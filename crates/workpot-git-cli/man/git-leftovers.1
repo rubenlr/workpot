@@ -13,8 +13,11 @@ git\-leftovers \- list local branches with a label, and delete the finished ones
 Lists the local branches, each with one label.
 Without
 .B \-\-delete
-it only lists: nothing of yours changes except the remote\-tracking branches,
-which the fetch updates and prunes.
+it only lists: no local branch and no file of yours changes.
+The fetch updates and prunes the remote\-tracking branches, and can add tags,
+as
+.B git fetch
+does.
 Protected branches are not listed.
 .SH OPTIONS
 .TP
@@ -232,7 +235,8 @@ Success.
 A branch was skipped or could not be checked, a remote was not fetched, or
 .B \-\-delete
 kept a finished branch or had nobody to ask; or the repository cannot be
-judged: a shallow clone, no remote or no target, or git older than 2.39.
+judged: a shallow clone, no remote or no target, or git older than 2.39; or
+another error, such as a folder that is not in a repository.
 .TP
 .B 2
 Wrong arguments.
