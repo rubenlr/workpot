@@ -11,7 +11,7 @@ workspace = true
 
 [[bin]]
 name = "git-leftovers"
-path = "src/bin/git-leftovers.rs"
+path = "src/bin/git-leftovers/main.rs"
 
 [dependencies]
 anyhow = "1"

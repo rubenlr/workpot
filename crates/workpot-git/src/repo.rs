@@ -88,9 +88,20 @@ impl Repo {
 
     /// Every value of the config keys that match, as `(key, value)`, in the order git reads them.
     pub(crate) fn config(&self, key_regex: &str) -> Result<Vec<(String, String)>> {
+        self.config_in(&[], key_regex)
+    }
+
+    /// As [`Self::config`], only what the config of the repository itself says.
+    pub(crate) fn local_config(&self, key_regex: &str) -> Result<Vec<(String, String)>> {
+        self.config_in(&["--local"], key_regex)
+    }
+
+    fn config_in(&self, scope: &[&str], key_regex: &str) -> Result<Vec<(String, String)>> {
         let output = self
             .git()
-            .args(["config", "--null", "--get-regexp", key_regex])
+            .arg("config")
+            .args(scope)
+            .args(["--null", "--get-regexp", key_regex])
             .output()?;
         if output.status.code() == Some(NO_KEY_MATCHES) {
             return Ok(Vec::new());
@@ -103,7 +114,7 @@ impl Repo {
 }
 
 /// What `git config --null --get-regexp` prints, as `(key, value)`.
-pub(crate) fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
+fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(printed)
         .split_terminator('\0')
         .map(|entry| {

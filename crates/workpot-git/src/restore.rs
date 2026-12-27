@@ -2,6 +2,7 @@
 //! branch is written by other people, so no character of it may mean something to the shell.
 
 use crate::Oid;
+use crate::refs::HEADS;
 use crate::unattended::printable;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -11,40 +12,52 @@ use std::path::Path;
 /// One `git config` entry of a branch: the full key and its value.
 pub(crate) type Setting = (String, String);
 
-/// A POSIX shell command that creates `name` at `tip` again, with its settings. It does nothing
-/// when a branch of that name exists. The second value is the keys that are left out, because
-/// their value holds what may be a password.
-pub(crate) fn command<'a>(
-    git_dir: &Path,
-    name: &str,
-    tip: Oid,
-    settings: &'a [Setting],
-) -> (String, Vec<&'a str>) {
-    let git = format!("git --git-dir={}", word(git_dir.as_os_str()));
-    let mut steps = vec![create(&git, name, tip)];
-    let mut omitted = Vec::new();
+/// A branch that was deleted: what it takes to have it again.
+pub(crate) struct Lost<'a> {
+    pub(crate) name: &'a str,
+    /// The commit that it was at.
+    pub(crate) tip: Oid,
+    pub(crate) settings: &'a [Setting],
+}
+
+/// The settings as writes of `git config`: how, key and value. The first value of a key replaces
+/// what may be left, the others are added to it.
+pub(crate) fn writes<'a>(
+    settings: impl IntoIterator<Item = &'a Setting>,
+) -> impl Iterator<Item = (&'static str, &'a str, &'a str)> {
     let mut seen = HashSet::new();
-    for (key, value) in settings {
-        if holds_password(value) {
-            omitted.push(key.as_str());
-            continue;
-        }
-        // The first value replaces what may be left, the others are added to it.
+    settings.into_iter().map(move |(key, value)| {
         let how = if seen.insert(key) {
             "--replace-all"
         } else {
             "--add"
         };
+        (how, key.as_str(), value.as_str())
+    })
+}
+
+/// A POSIX shell command that creates the branch again, with its settings. It does nothing when a
+/// branch of that name exists. The second value is the keys that are left out, because their value
+/// holds what may be a password.
+pub(crate) fn command<'a>(git_dir: &Path, lost: &Lost<'a>) -> (String, Vec<&'a str>) {
+    let git = format!("git --git-dir={}", word(git_dir.as_os_str()));
+    let (secret, shown): (Vec<_>, Vec<_>) = lost
+        .settings
+        .iter()
+        .partition(|(_, value)| holds_password(value));
+    let mut steps = vec![create(&git, lost.name, lost.tip)];
+    steps.extend(writes(shown).map(|(how, key, value)| {
         let (key, value) = (word(OsStr::new(key)), word(OsStr::new(value)));
-        steps.push(format!("{git} config {how} {key} {value}"));
-    }
+        format!("{git} config {how} {key} {value}")
+    }));
+    let omitted = secret.into_iter().map(|(key, _)| key.as_str()).collect();
     (steps.join(" && "), omitted)
 }
 
 fn create(git: &str, name: &str, tip: Oid) -> String {
     // `git branch` refuses a name that starts with `-`, although git can have such a branch.
     if name.starts_with('-') {
-        let refname = word(OsStr::new(&format!("refs/heads/{name}")));
+        let refname = word(OsStr::new(&format!("{HEADS}{name}")));
         return format!("{git} update-ref {refname} {tip} ''");
     }
     format!("{git} branch {} {tip}", word(OsStr::new(name)))
@@ -116,7 +129,13 @@ mod tests {
             "https://me:secret@git.example.com/x".to_string(),
         )];
 
-        let (command, omitted) = command(Path::new("/r"), "a", Oid::ZERO_SHA1, &settings);
+        let lost = Lost {
+            name: "a",
+            tip: Oid::ZERO_SHA1,
+            settings: &settings,
+        };
+
+        let (command, omitted) = command(Path::new("/r"), &lost);
 
         assert_eq!(omitted, ["branch.a.remote"]);
         assert!(!command.contains("config"), "{command}");

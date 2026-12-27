@@ -2,7 +2,7 @@
 //!
 //! [`repo::Repo`] is the repository that a command works on. [`fetch`] brings its remotes up to
 //! date, [`branches::Branches`] says where work lands and what must be kept,
-//! [`landed::Checker`] proves that the work of a ref landed by a rebase or a squash, and
+//! [`landed::Checker`] proves that the work of a ref landed by a rebase or a squash,
 //! [`leftovers::list`] labels the local branches, and [`delete::Deleter`] deletes the finished
 //! ones. [`unattended`] runs commands where nobody can answer a question.
 
