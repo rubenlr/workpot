@@ -1,7 +1,21 @@
-//! Git helpers that other programs can use without Workpot. [`unattended`] runs commands where
-//! nobody can answer a question.
+//! Git helpers that other programs can use without Workpot.
+//!
+//! [`repo::Repo`] is the repository that a command works on. [`fetch`] brings its remotes up to
+//! date, [`branches::Branches`] says where work lands and what must be kept, and
+//! [`leftovers::list`] labels the local branches. [`unattended`] runs commands where nobody can
+//! answer a question.
 
 #![deny(clippy::disallowed_methods)]
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+mod error;
+
+pub mod branches;
+pub mod fetch;
+pub mod leftovers;
+pub mod reflog;
+pub mod repo;
 pub mod unattended;
+
+pub use error::{Error, Result};
+pub use git2::Oid;

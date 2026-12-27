@@ -31,6 +31,8 @@ Cursor is the default editor. Set `launch_cmd` in `config.toml` to use VS Code, 
 
 Built with Rust, `git2` and SQLite.
 
+The repository also has git commands that work without Workpot. The first, `git leftovers`, lists your local branches and says which are finished. It is not part of a release yet; see [docs/git-commands.md](docs/git-commands.md).
+
 ## Documentation
 
 | Doc                                        | What's in it                                              |
@@ -41,6 +43,7 @@ Built with Rust, `git2` and SQLite.
 | [docs/sync.md](docs/sync.md)               | How catalog sync, remote sources, fetch and projects work |
 | [docs/json-output.md](docs/json-output.md) | What `--json` prints, for scripts                         |
 | [docs/api.md](docs/api.md)                 | The socket of the service, for your own programs          |
+| [docs/git-commands.md](docs/git-commands.md) | The git commands, such as `git leftovers`                 |
 | [CONTRIBUTING.md](CONTRIBUTING.md)         | Dev setup, checks and pull requests                       |
 | [docs/releasing.md](docs/releasing.md)     | How a release is made                                     |
 | [CHANGELOG.md](CHANGELOG.md)               | Release history                                           |

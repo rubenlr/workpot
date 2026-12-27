@@ -1,0 +1,27 @@
+[package]
+name = "workpot-git-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "git-leftovers"
+path = "src/bin/git-leftovers.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6.1", features = ["derive"] }
+env_logger = "0.11.10"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1"
+workpot-git = { path = "../workpot-git" }
+
+[dev-dependencies]
+assert_cmd = "2"
+serde_json = "1"
+tempfile = "3"

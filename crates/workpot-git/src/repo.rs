@@ -1,0 +1,193 @@
+//! The repository that a command works on.
+
+use crate::unattended::{forbid_questions, git, prepare_git_command, printable};
+use crate::{Error, Result};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// The oldest git with every option that this library uses: `fetch --no-prune-tags`.
+pub const MIN_GIT_VERSION: (u32, u32) = (2, 17);
+
+/// A repository, found once. The commands that are run in it later do not look at `GIT_DIR` or
+/// `GIT_WORK_TREE` again.
+pub struct Repo {
+    start: PathBuf,
+    git_dir: PathBuf,
+    work_tree: Option<PathBuf>,
+    history: git2::Repository,
+}
+
+impl Repo {
+    /// Find the repository as `git -C <folder>` does, with `GIT_DIR` and `GIT_WORK_TREE`.
+    ///
+    /// # Errors
+    ///
+    /// When git is too old, when there is no repository, and for a shallow clone.
+    pub fn discover(folder: &Path) -> Result<Self> {
+        require_git_version(&read(git().arg("version"))?)?;
+        let start = std::path::absolute(folder)?;
+        let found = read(discovery(&start).args([
+            "rev-parse",
+            "--is-shallow-repository",
+            "--absolute-git-dir",
+        ]))?;
+        let mut lines = found.lines();
+        let shallow = lines.next() == Some("true");
+        let git_dir = PathBuf::from(lines.next().unwrap_or_default());
+        if shallow {
+            return Err(Error::Shallow);
+        }
+        // Fails where there is no work tree, such as in a bare repository.
+        let top = discovery(&start)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()?;
+        let work_tree = top
+            .status
+            .success()
+            .then(|| PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end_matches('\n')));
+        let history = git2::Repository::open(&git_dir)?;
+        Ok(Self {
+            start,
+            git_dir,
+            work_tree,
+            history,
+        })
+    }
+
+    #[must_use]
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+
+    /// `None` for a bare repository.
+    #[must_use]
+    pub fn work_tree(&self) -> Option<&Path> {
+        self.work_tree.as_deref()
+    }
+
+    /// `git` in this repository, prepared so that it cannot ask anything.
+    #[must_use]
+    pub fn git(&self) -> Command {
+        let mut command = self.git_for_the_user();
+        forbid_questions(&mut command);
+        command
+    }
+
+    /// `git` in this repository that keeps the terminal, so that it can ask for a passphrase and
+    /// Ctrl-C reaches it.
+    #[must_use]
+    pub fn git_for_the_user(&self) -> Command {
+        let mut command = Command::new("git");
+        prepare_git_command(&mut command, "git");
+        command
+            .arg("-C")
+            .arg(&self.start)
+            .arg("--git-dir")
+            .arg(&self.git_dir);
+        if let Some(work_tree) = &self.work_tree {
+            command.arg("--work-tree").arg(work_tree);
+        }
+        command
+    }
+
+    /// For reading commits and reflogs without a process each.
+    pub(crate) fn history(&self) -> &git2::Repository {
+        &self.history
+    }
+
+    /// The standard output of a git command that only reads.
+    pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+        let output = self.git().args(args).output()?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        Err(failure(&output))
+    }
+
+    /// Every value of the config keys that match, as `(key, value)`, in the order git reads them.
+    pub(crate) fn config(&self, key_regex: &str) -> Result<Vec<(String, String)>> {
+        let output = self
+            .git()
+            .args(["config", "--null", "--get-regexp", key_regex])
+            .output()?;
+        // 1: no key matches.
+        if output.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+        if !output.status.success() {
+            return Err(failure(&output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .split_terminator('\0')
+            .map(|entry| {
+                let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+                (key.to_string(), value.to_string())
+            })
+            .collect())
+    }
+}
+
+/// Unlike [`git`], keeps `GIT_DIR` and `GIT_WORK_TREE`.
+fn discovery(start: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "safe.bareRepository=all"])
+        .arg("-C")
+        .arg(start);
+    forbid_questions(&mut command);
+    command
+}
+
+fn read(command: &mut Command) -> Result<String> {
+    let output = command.output()?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    Err(failure(&output))
+}
+
+fn failure(output: &Output) -> Error {
+    let said = printable(&String::from_utf8_lossy(&output.stderr));
+    if said.is_empty() {
+        return Error::Git(format!("git failed: {}", output.status));
+    }
+    Error::Git(said)
+}
+
+/// A version that cannot be read is too old: what git does then is not known.
+fn require_git_version(printed: &str) -> Result<()> {
+    let found = printed.split_whitespace().nth(2).unwrap_or_default();
+    let mut numbers = found.split('.').map(str::parse::<u32>);
+    let version = match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => Some((major, minor)),
+        _ => None,
+    };
+    if version.is_some_and(|version| version >= MIN_GIT_VERSION) {
+        return Ok(());
+    }
+    let (major, minor) = MIN_GIT_VERSION;
+    Err(Error::GitTooOld {
+        found: printable(found),
+        needed: format!("{major}.{minor}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_enough_git_is_used() {
+        for printed in [
+            "git version 2.17.0",
+            "git version 2.54.0 (Apple Git-157)\n",
+            "git version 3.0",
+        ] {
+            assert!(require_git_version(printed).is_ok(), "{printed}");
+        }
+        for printed in ["git version 2.16.9", "git version 1.99.0", "", "nonsense"] {
+            let error = require_git_version(printed).expect_err(printed);
+            assert!(error.to_string().contains("2.17"), "{error}");
+        }
+    }
+}
