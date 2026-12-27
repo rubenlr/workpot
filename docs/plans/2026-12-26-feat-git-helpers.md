@@ -195,7 +195,7 @@ The crate `workpot-git` exists and holds the runner for commands, moved from `in
 
 ### S2: List local branches with git leftovers
 
-status: validating
+status: done
 risk: high
 
 #### Deliverable
