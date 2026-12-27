@@ -1430,7 +1430,7 @@ dependencies = [
 
 [[package]]
 name = "workpot-cli"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "workpot-core"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "directories",
  "git2",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "workpot-git"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "git2",
  "globset",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "workpot-git-cli"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "workpot-service"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "git2",
  "libc",
