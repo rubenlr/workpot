@@ -3,12 +3,13 @@
 //! repository can change it, and what a simulated merge writes does not reach the real one.
 
 use crate::repo::{failure, stdout_of};
-use crate::unattended::{forbid_questions, read_all};
+use crate::unattended::read_all;
 use crate::{Oid, Result};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -39,7 +40,11 @@ impl Sandbox {
     /// `objects` is the object folder of the real repository.
     pub(crate) fn new(objects: &Path) -> Result<Self> {
         let sandbox = Self {
-            dir: tempfile::tempdir()?,
+            // Simulated merges write file contents here: nobody else may read them, and the
+            // temporary folder can be shared.
+            dir: tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()?,
             alternates: quoted(objects),
         };
         // Without a template: one could bring `info/attributes`.
@@ -63,7 +68,9 @@ impl Sandbox {
                 command.env_remove(name);
             }
         }
-        forbid_questions(&mut command);
+        // Nothing here can ask a question. The command stays in the process group of this process,
+        // so that Ctrl-C ends it too.
+        command.stdin(Stdio::null());
         command
             .env("HOME", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path())
@@ -196,6 +203,29 @@ fn quoted(path: &Path) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sandbox() -> Sandbox {
+        Sandbox::new(Path::new("/nonexistent/objects")).expect("sandbox")
+    }
+
+    #[test]
+    fn nobody_else_can_read_what_a_merge_writes() {
+        let sandbox = sandbox();
+        let folder = std::fs::metadata(sandbox.dir.path()).expect("metadata");
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn ctrl_c_reaches_what_runs_here() {
+        // An alias stands for a git command: it prints the process group that it runs in.
+        let mut command = sandbox().git();
+        command.args(["-c", "alias.group=!ps -o pgid= -p $$", "group"]);
+        let printed = stdout_of(&mut command).expect("ps");
+        assert_eq!(
+            String::from_utf8_lossy(&printed).trim(),
+            rustix::process::getpgrp().as_raw_nonzero().to_string()
+        );
+    }
 
     #[test]
     fn a_path_is_one_entry_whatever_it_holds() {

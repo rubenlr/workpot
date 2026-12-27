@@ -564,10 +564,12 @@ fn deleted_file_is_found_and_a_conflict_over_it_is_no_proof() {
     repo.git(&["switch", "-q", "-c", "feat", "main"]);
     repo.git(&["rm", "-q", "old"]);
     repo.git(&["commit", "-q", "-m", "remove"]);
-    commit_file(&repo, "g", "g");
     // The merge of this conflicts, and keeps the file as the target has it.
     on_main(&repo, &[("old", "changed")]);
     assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+    repo.git(&["switch", "-q", "feat"]);
+    commit_file(&repo, "g", "g");
+    repo.git(&["switch", "-q", "main"]);
 
     repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
     repo.git(&["push", "-q", "--force", "origin", "main"]);
@@ -671,6 +673,12 @@ fn every_target_is_asked() {
     // A check that fails for one target does not take away the proof of another.
     remove_object(&repo, "origin/main:other");
     assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+    // It does fail for `main`: without a proof from another target, that is told.
+    branch(&repo, "open", "main~1", &[("i", "i")]);
+    let found = Repo::discover(&repo.work).expect("repo");
+    let branches = Branches::read(&found, &[]).expect("branches");
+    let mut checker = Checker::new(&found, &branches).expect("checker");
+    assert!(checker.check(commit_of(&repo, "open")).is_err());
 }
 
 fn remove_object(repo: &Fixture, name: &str) {
@@ -682,12 +690,12 @@ fn remove_object(repo: &Fixture, name: &str) {
 #[test]
 fn only_a_squashed_branch_above_makes_a_stack() {
     let repo = squashed_stack(&[("g", "g")]);
-    branch(
-        &repo,
-        "beside",
-        "lower~1",
-        &[("f", &changed("c\n", "C\n")), ("i", "i")],
-    );
+    branch(&repo, "beside", "lower~1", &[("f", &changed("c\n", "C\n"))]);
+    // With the message of `lower`, made within the same second, it would be the same commit.
+    repo.git(&["switch", "-q", "beside"]);
+    repo.git(&["commit", "-q", "--amend", "-m", "beside"]);
+    commit_file(&repo, "i", "i");
+    repo.git(&["switch", "-q", "main"]);
     let found = Repo::discover(&repo.work).expect("repo");
     let branches = Branches::read(&found, &[]).expect("branches");
     let mut checker = Checker::new(&found, &branches).expect("checker");
@@ -710,6 +718,7 @@ fn only_a_squashed_branch_above_makes_a_stack() {
     assert_eq!(stacked(&mut checker, lower, &rebased), None);
     // Same content where it changed something, but not below the squashed branch.
     let beside = commit_of(&repo, "beside~1");
+    assert_ne!(beside, lower);
     assert_eq!(stacked(&mut checker, beside, &proof), None);
 }
 
@@ -785,4 +794,148 @@ fn partial_clone_is_told_and_nothing_is_fetched_for_it() {
     assert_eq!(listing.branches[0].label.name(), "local");
     assert_eq!(listing.unchecked.len(), 1, "{:?}", listing.unchecked);
     assert_eq!(repo.git_in(&partial, &["count-objects", "-v"]), before);
+}
+
+/// `name` with two commits, pushed with itself as the upstream.
+fn pushed(repo: &Fixture, name: &str, files: [&str; 2]) {
+    branch(repo, name, "main", &files.map(|file| (file, file)));
+    repo.git(&["push", "-q", "-u", "origin", name]);
+}
+
+#[test]
+fn pushed_branch_that_landed_is_finished_whether_its_upstream_stayed_or_not() {
+    let repo = fixture();
+    pushed(&repo, "deleted", ["a", "b"]);
+    pushed(&repo, "stayed", ["c", "d"]);
+    pushed(&repo, "partly", ["e", "f"]);
+    squash(&repo, "deleted");
+    squash(&repo, "stayed");
+    cherry_pick(&repo, "partly~2..partly~1");
+    repo.delete_on_remote("deleted");
+    repo.delete_on_remote("partly");
+    repo.git(&["fetch", "-q", "--prune"]);
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[
+            ("deleted", "squashed"),
+            ("partly", "gone"),
+            ("stayed", "squashed")
+        ])
+    );
+}
+
+#[test]
+fn branch_without_a_common_history_below_a_squashed_one_is_not_stacked() {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    repo.git(&["switch", "-q", "--orphan", "alone"]);
+    commit_file(&repo, "g", "g");
+    repo.git(&["switch", "-q", "-c", "upper", "main"]);
+    repo.git(&[
+        "merge",
+        "-q",
+        "--allow-unrelated-histories",
+        "-m",
+        "alone",
+        "alone",
+    ]);
+    repo.git(&["rm", "-q", "g"]);
+    repo.git(&["commit", "-q", "-m", "without"]);
+    commit_file(&repo, "h", "h");
+    squash(&repo, "upper");
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[("alone", "local"), ("upper", "squashed")])
+    );
+}
+
+#[test]
+fn branch_without_a_change_from_one_of_two_merge_bases_is_kept() {
+    let repo = two_merge_bases();
+    for side in ["x", "y"] {
+        // The tree of one base: the merge without the file of the other side.
+        repo.git(&["switch", "-q", "-c", &format!("only-{side}"), "feat~1"]);
+        let other = if side == "x" { "y" } else { "x" };
+        repo.git(&["rm", "-q", other]);
+        repo.git(&["commit", "-q", "-m", "back"]);
+    }
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["rm", "-q", "x", "y"]);
+    repo.git(&["commit", "-q", "-m", "neither"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+
+    assert!(check(&repo, "only-x").is_none());
+    assert!(check(&repo, "only-y").is_none());
+}
+
+#[test]
+fn stack_is_compared_from_each_merge_base() {
+    let repo = two_merge_bases();
+    // Each upper branch takes back a file that only one of the two bases shows as changed.
+    for side in ["x", "y"] {
+        let upper = format!("upper-{side}");
+        repo.git(&["switch", "-q", "-c", &upper, "feat"]);
+        repo.git(&["rm", "-q", side]);
+        repo.git(&["commit", "-q", "-m", "without"]);
+    }
+    repo.git(&["switch", "-q", "main"]);
+    let found = Repo::discover(&repo.work).expect("repo");
+    let branches = Branches::read(&found, &[]).expect("branches");
+    let mut checker = Checker::new(&found, &branches).expect("checker");
+    let lower = commit_of(&repo, "feat");
+
+    for side in ["x", "y"] {
+        let upper = commit_of(&repo, &format!("upper-{side}"));
+        // As if it had been squashed: only the comparison of the two is asked for here.
+        let proof = Proof {
+            how: How::Squashed,
+            target: branches.targets[0].clone(),
+            commit: None,
+        };
+        let found = checker.stacked(lower, &[(upper, proof)]).expect("stacked");
+        assert!(found.is_none(), "{side}");
+    }
+}
+
+#[test]
+fn later_commit_with_the_same_patch_id_is_also_tried() {
+    let block = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+    let new = block.replace("four\n", "FOUR\n");
+    let file = |top: &str, bottom: &str| format!("{top}{BASE}{bottom}{BASE}");
+    let repo = fixture();
+    on_main(&repo, &[("f", &file(block, block))]);
+    branch(&repo, "feat", "main", &[("f", &file(&new, block))]);
+    // First in the other block, then where the branch changed it.
+    on_main(
+        &repo,
+        &[("f", &file(block, &new)), ("f", &file(&new, &new))],
+    );
+
+    assert_eq!(labels(&repo), expected(&[("feat", "merged")]));
+    let proof = check(&repo, "feat").expect("proof");
+    assert_eq!(proof.commit, Some(commit_of(&repo, "main")));
+}
+
+#[test]
+fn match_in_a_history_that_has_nothing_in_common_is_passed_over() {
+    let repo = fixture();
+    repo.git(&["switch", "-q", "--orphan", "alone"]);
+    commit_file(&repo, "g", "g");
+    repo.git(&["switch", "-q", "main"]);
+    branch(&repo, "feat", "main", &[("g", "g")]);
+    repo.git(&[
+        "merge",
+        "-q",
+        "--allow-unrelated-histories",
+        "-m",
+        "alone",
+        "alone",
+    ]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["branch", "-q", "-D", "alone"]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+    assert_eq!(check(&repo, "feat").expect("proof").commit, None);
 }
