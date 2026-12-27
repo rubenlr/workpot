@@ -2,6 +2,7 @@
 
 use crate::branches::{LocalBranch, RemoteBranch, Skipped, Upstream};
 use crate::repo::Repo;
+use crate::unattended::printable;
 use crate::{Oid, Result};
 
 /// Where git keeps local branches.
@@ -46,7 +47,10 @@ pub(crate) fn remote_branches(
     let mut defaults = Vec::new();
     for (refname, fields) in refs(repo, REMOTES, "%(objectname)%00%(symref)")? {
         let Some([tip, points_to]) = fields.as_deref() else {
-            log::warn!("cannot read the remote branch {refname}: its name is not UTF-8");
+            log::warn!(
+                "cannot read the remote branch {}: its name is not UTF-8",
+                printable(&refname)
+            );
             continue;
         };
         let Some((remote, name)) = split_remote(&refname, remotes) else {

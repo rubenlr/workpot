@@ -184,6 +184,24 @@ fn work_in_a_local_main_has_not_landed() {
 }
 
 #[test]
+fn work_on_a_remote_that_is_not_configured_has_not_landed() {
+    let repo = fixture();
+    repo.branch_with_commit("feat");
+    repo.git(&["update-ref", "refs/remotes/stale/main", "feat"]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+}
+
+#[test]
+fn another_name_for_a_branch_is_not_listed() {
+    let repo = fixture();
+    repo.branch_with_commit("feat");
+    repo.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/feat"]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+}
+
+#[test]
 fn upstream_of_another_name_is_not_the_own_one() {
     let repo = fixture();
     repo.git(&["switch", "-q", "-c", "feat", "origin/main"]);
@@ -216,6 +234,10 @@ fn protected_branches_are_not_listed() {
     repo.git(&["config", "workpot-git.protected", "keep/*"]);
     repo.git(&["config", "--add", "workpot-git.protected", "unused"]);
     repo.git(&["branch", "other"]);
+    // The name of a target is protected, also when the target is a configured one.
+    repo.git(&["push", "-q", "origin", "main:integration"]);
+    repo.git(&["config", "workpot-git.target", "integration"]);
+    repo.git(&["branch", "integration"]);
 
     let found = Repo::discover(&repo.work).expect("repo");
     let branches = Branches::read(&found, &["of-the-host".to_string()]).expect("branches");
@@ -267,17 +289,21 @@ fn local_tag_stays_when_the_user_prunes_tags() {
 #[test]
 fn remote_that_would_prune_local_branches_is_not_fetched() {
     let repo = fixture();
-    repo.git(&["branch", "only-here"]);
+    repo.git(&["branch", "mirror/only-here"]);
     repo.git(&[
         "config",
         "--add",
         "remote.origin.fetch",
-        "+refs/heads/*:refs/heads/*",
+        "+refs/heads/*:refs/heads/mirror/*",
     ]);
     let found = Repo::discover(&repo.work).expect("repo");
 
     assert_eq!(fetch(&found), ["origin"]);
-    assert!(!repo.git(&["branch", "--list", "only-here"]).is_empty());
+    assert!(
+        !repo
+            .git(&["branch", "--list", "mirror/only-here"])
+            .is_empty()
+    );
 }
 
 #[test]
@@ -290,6 +316,206 @@ fn remote_that_cannot_be_reached_leaves_the_last_known_refs() {
     assert_eq!(fetch(&found), ["away"]);
     let branches = Branches::read(&found, &[]).expect("branches");
     assert_eq!(list(&found, &branches).branches.len(), 1);
+}
+
+#[test]
+fn deleted_upstream_of_another_name_says_nothing_about_a_branch() {
+    let repo = fixture();
+    repo.git(&["push", "-q", "origin", "main:shared"]);
+    repo.git(&["fetch", "-q"]);
+    repo.git(&["branch", "-q", "--track", "empty", "origin/shared"]);
+    repo.git(&["switch", "-q", "--track", "-c", "working", "origin/shared"]);
+    repo.commit("work");
+    repo.delete_on_remote("shared");
+
+    // Neither `merged`, which would delete it, nor `gone`.
+    assert_eq!(
+        labels(&repo),
+        expected(&[("empty", "new"), ("working", "local")])
+    );
+}
+
+#[test]
+fn commit_after_a_reset_counts_as_work_again() {
+    let repo = fixture();
+    repo.branch_with_commit("again");
+    repo.git(&["switch", "-q", "again"]);
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    repo.commit("second-try");
+    repo.git(&["switch", "-q", "main"]);
+    repo.land("again");
+
+    assert_eq!(labels(&repo), expected(&[("again", "merged")]));
+}
+
+#[test]
+fn reset_off_commits_that_are_gone_by_now_keeps_the_branch() {
+    let repo = fixture();
+    repo.branch_with_commit("feat");
+    repo.land("feat");
+    repo.git(&["switch", "-q", "feat"]);
+    repo.commit("thrown-away");
+    let thrown_away = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git(&["switch", "-q", "main"]);
+    let (folder, file) = thrown_away.split_at(2);
+    std::fs::remove_file(repo.work.join(".git/objects").join(folder).join(file))
+        .expect("remove the commit");
+
+    // Without the reset it would be `merged`, for the commit that landed.
+    let listed = listing(&repo).branches;
+
+    assert_eq!(listed[0].label.name(), "new", "{:?}", listed[0]);
+}
+
+#[test]
+fn branch_whose_history_cannot_be_read_is_skipped() {
+    let repo = fixture();
+    repo.branch_with_commit("whole");
+    repo.branch_with_commit("broken");
+    let first = repo.git(&["rev-parse", "broken"]);
+    repo.git(&["switch", "-q", "broken"]);
+    repo.commit("second");
+    repo.git(&["switch", "-q", "main"]);
+    let (folder, file) = first.split_at(2);
+    std::fs::remove_file(repo.work.join(".git/objects").join(folder).join(file))
+        .expect("remove the commit");
+    let found = Repo::discover(&repo.work).expect("repo");
+
+    let listing = list(&found, &Branches::read(&found, &[]).expect("branches"));
+
+    let skipped: Vec<_> = listing.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(skipped, ["broken"]);
+    assert_eq!(listing.branches.len(), 1);
+    assert_eq!(listing.branches[0].name, "whole");
+}
+
+#[test]
+fn every_remote_counts_also_one_with_a_slash_in_its_name() {
+    let repo = fixture();
+    repo.git_in(
+        repo.dir.path(),
+        &["clone", "-q", "--bare", "remote.git", "fork.git"],
+    );
+    repo.git(&["remote", "add", "team/fork", "../fork.git"]);
+    repo.branch_with_commit("landed-on-fork");
+    repo.git(&["push", "-q", "team/fork", "landed-on-fork:release/2"]);
+    repo.branch_with_commit("on-fork");
+    repo.git(&["push", "-q", "-u", "team/fork", "on-fork"]);
+    repo.branch_with_commit("gone-from-fork");
+    repo.git(&["push", "-q", "-u", "team/fork", "gone-from-fork"]);
+    repo.git_in(
+        &repo.dir.path().join("fork.git"),
+        &["branch", "-q", "-D", "gone-from-fork"],
+    );
+
+    let listed: Vec<_> = listing(&repo)
+        .branches
+        .into_iter()
+        .map(|b| (b.name, b.label.name(), b.own_upstream))
+        .collect();
+
+    let upstream = |name: &str| Some(format!("team/fork/{name}"));
+    assert_eq!(
+        listed,
+        [
+            (
+                "gone-from-fork".to_string(),
+                "gone",
+                upstream("gone-from-fork")
+            ),
+            ("landed-on-fork".to_string(), "merged", None),
+            ("on-fork".to_string(), "tracked", upstream("on-fork")),
+        ]
+    );
+}
+
+#[test]
+fn linked_worktree_and_bare_repository_are_judged_as_well() {
+    let repo = fixture();
+    repo.branch_with_commit("landed");
+    repo.land("landed");
+    repo.branch_with_commit("open");
+    repo.git(&["worktree", "add", "-q", "../linked", "open"]);
+
+    let linked = Repo::discover(&repo.dir.path().join("linked")).expect("repo");
+    assert!(linked.git_dir().ends_with(".git/worktrees/linked"));
+    assert!(
+        linked
+            .work_tree()
+            .is_some_and(|tree| tree.ends_with("linked"))
+    );
+    let branches = Branches::read(&linked, &[]).expect("branches");
+    let names = |repo: &Repo, branches: &Branches| -> Vec<(String, &str)> {
+        let listed = list(repo, branches).branches.into_iter();
+        listed.map(|b| (b.name, b.label.name())).collect()
+    };
+    assert_eq!(
+        names(&linked, &branches),
+        expected(&[("landed", "merged"), ("open", "local")])
+    );
+
+    repo.git_in(
+        repo.dir.path(),
+        &["clone", "-q", "--bare", "work", "bare.git"],
+    );
+    let folder = repo.dir.path().join("bare.git");
+    repo.git_in(&folder, &["remote", "set-url", "origin", "../remote.git"]);
+    repo.git_in(
+        &folder,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    let bare = Repo::discover(&folder).expect("repo");
+    assert_eq!(bare.work_tree(), None);
+    assert_eq!(fetch(&bare), Vec::<String>::new());
+    let branches = Branches::read(&bare, &[]).expect("branches");
+    // The clone has no reflogs.
+    assert_eq!(
+        names(&bare, &branches),
+        expected(&[("landed", "new"), ("open", "local")])
+    );
+}
+
+#[test]
+fn later_commands_do_not_inherit_where_the_repo_was_looked_for() {
+    let repo = fixture();
+    let found = Repo::discover(&repo.work).expect("repo");
+
+    for command in [found.git(), found.git_for_the_user()] {
+        for name in ["GIT_DIR", "GIT_WORK_TREE"] {
+            let removed = command
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_none());
+            assert!(removed, "{name}");
+        }
+    }
+    let takes_the_terminal =
+        |command: std::process::Command| command.get_envs().any(|(key, _)| key == "GPG_TTY");
+    assert!(takes_the_terminal(found.git()));
+    assert!(!takes_the_terminal(found.git_for_the_user()));
+}
+
+#[test]
+fn fetch_for_a_user_prunes_and_says_what_failed() {
+    let repo = fixture();
+    repo.branch_with_commit("feat");
+    repo.git(&["push", "-q", "-u", "origin", "feat"]);
+    repo.delete_on_remote("feat");
+    repo.git(&["remote", "add", "away", "../nowhere.git"]);
+    repo.git(&["tag", "mine"]);
+    repo.git(&["config", "fetch.pruneTags", "true"]);
+    let found = Repo::discover(&repo.work).expect("repo");
+
+    let unfetched = fetch_all(&found, Asking::User).expect("fetch");
+
+    let failed: Vec<_> = unfetched.iter().map(|f| f.remote.as_str()).collect();
+    assert_eq!(failed, ["away"]);
+    assert_eq!(repo.git(&["branch", "-r", "--list", "origin/feat"]), "");
+    assert_eq!(repo.git(&["tag"]), "mine");
 }
 
 #[test]

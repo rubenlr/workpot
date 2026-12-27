@@ -23,5 +23,6 @@ workpot-git = { path = "../workpot-git" }
 
 [dev-dependencies]
 assert_cmd = "2"
+rustix = { version = "1.1", features = ["fs", "pty"] }
 serde_json = "1"
 tempfile = "3"

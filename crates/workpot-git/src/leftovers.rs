@@ -4,6 +4,7 @@ use crate::branches::{Branches, LocalBranch, Skipped, Upstream};
 use crate::reflog;
 use crate::refs::HEADS;
 use crate::repo::Repo;
+use crate::unattended::printable;
 use crate::{Oid, Result};
 
 /// What is left of a branch.
@@ -131,7 +132,8 @@ fn dropped_work(repo: &Repo, branches: &Branches, entry: &reflog::Entry) -> bool
         Ok(dropped) => !dropped.is_empty(),
         // The commits may be gone by now. Without them nothing shows that they had landed.
         Err(e) => {
-            log::warn!("cannot read what {} was: {e}", entry.old);
+            let reason = printable(&e.to_string());
+            log::warn!("cannot read what {} was: {reason}", entry.old);
             true
         }
     }
