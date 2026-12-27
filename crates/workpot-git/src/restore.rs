@@ -5,12 +5,12 @@ use crate::Oid;
 use crate::refs::HEADS;
 use crate::unattended::{printable, redact_urls};
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// One `git config` entry of a branch: the full key and its value.
-pub(crate) type Setting = (String, String);
+pub(crate) type Setting = (String, OsString);
 
 /// A branch that was deleted: what it takes to have it again.
 pub(crate) struct Lost<'a> {
@@ -24,7 +24,7 @@ pub(crate) struct Lost<'a> {
 /// what may be left, the others are added to it.
 pub(crate) fn writes<'a>(
     settings: impl IntoIterator<Item = &'a Setting>,
-) -> impl Iterator<Item = (&'static str, &'a str, &'a str)> {
+) -> impl Iterator<Item = (&'static str, &'a str, &'a OsStr)> {
     let mut seen = HashSet::new();
     settings.into_iter().map(move |(key, value)| {
         let how = if seen.insert(key) {
@@ -32,7 +32,7 @@ pub(crate) fn writes<'a>(
         } else {
             "--add"
         };
-        (how, key.as_str(), value.as_str())
+        (how, key.as_str(), value.as_os_str())
     })
 }
 
@@ -60,21 +60,24 @@ fn create(git: &str, name: &str, tip: Oid) -> String {
     format!("{git} branch {} {tip}", word(OsStr::new(name)))
 }
 
-fn set(git: &str, how: &str, key: &str, value: &str) -> String {
+fn set(git: &str, how: &str, key: &str, value: &OsStr) -> String {
     let key = word(OsStr::new(key));
     // `$(...)` drops the line breaks at the end of a word of `printf`, so an `x` is put after
     // them, and taken off again. `git branch --edit-description` ends its value with one.
-    if value.ends_with('\n') {
-        let value = word(OsStr::new(&format!("{value}x")));
+    if value.as_bytes().ends_with(b"\n") {
+        let mut marked = value.to_os_string();
+        marked.push("x");
+        let value = word(&marked);
         return format!("value={value} && {git} config {how} {key} \"${{value%x}}\"");
     }
-    let value = word(OsStr::new(value));
+    let value = word(value);
     format!("{git} config {how} {key} {value}")
 }
 
 /// Printing it would put a password on the screen.
-fn holds_password(value: &str) -> bool {
-    value.contains("://") && redact_urls(value) != value
+fn holds_password(value: &OsStr) -> bool {
+    let value = value.to_string_lossy();
+    value.contains("://") && redact_urls(&value) != value
 }
 
 /// One word of a shell command. Text that would not survive being shown, such as with characters
@@ -135,7 +138,7 @@ mod tests {
         assert!(!word(OsStr::new("a\u{202e}b")).contains('\u{202e}'));
         let settings = [(
             "branch.a.remote".to_string(),
-            "https://me:secret@git.example.com/x".to_string(),
+            "https://me:secret@git.example.com/x".into(),
         )];
 
         let lost = Lost {

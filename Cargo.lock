@@ -1493,9 +1493,11 @@ dependencies = [
  "assert_cmd",
  "clap",
  "env_logger",
+ "log",
  "rustix",
  "serde",
  "serde_json",
+ "signal-hook",
  "tempfile",
  "workpot-git",
 ]

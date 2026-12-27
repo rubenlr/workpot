@@ -8,6 +8,7 @@ use common::{Fixture, REPO_ENV, environment};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 
 fn leftovers(repo: &Fixture, folder: &Path) -> Command {
@@ -1239,4 +1240,77 @@ fn restore_command_works_after_the_worktree_of_the_run_is_gone() {
     repo.git(&["worktree", "remove", path]);
     paste(&repo, restores(&stdout).first().expect("command"));
     assert_eq!(repo.git(&["rev-parse", "a"]), tip);
+}
+
+/// Also where `--json` keeps the report for the end: a run that Ctrl-C ends has told of what it
+/// deleted. The signal comes after git has deleted `a`, and before the command has said so.
+#[test]
+fn ctrl_c_during_a_delete_waits_for_the_restore_command() {
+    for arguments in [["--delete", "-y"].as_slice(), &["--delete", "-y", "--json"]] {
+        let repo = with_three_finished_branches();
+        let tip = repo.git(&["rev-parse", "a"]);
+        let path = path_with_git(
+            &repo,
+            "case \"$*\" in *'branch -D -- a'*) \"$git\" \"$@\"; kill -INT $PPID; exit 0;; esac",
+        );
+
+        let output = binary(&repo)
+            .env("PATH", path)
+            .arg("--no-fetch")
+            .args(arguments)
+            .output()
+            .expect("run");
+
+        assert_eq!(output.status.signal(), Some(2), "{output:?}");
+        assert_eq!(branches(&repo), "b c main open");
+        let said = if arguments.contains(&"--json") {
+            &output.stderr
+        } else {
+            &output.stdout
+        };
+        let said = String::from_utf8_lossy(said);
+        paste(&repo, restores(&said).first().expect("command"));
+        assert_eq!(repo.git(&["rev-parse", "a"]), tip);
+    }
+}
+
+/// Such as when a hook hangs: the first signal waits, the second one does not.
+#[test]
+fn second_ctrl_c_does_not_wait_for_the_delete() {
+    let repo = with_three_finished_branches();
+    // Signals until the command is gone, for five seconds at most.
+    let path = path_with_git(
+        &repo,
+        "case \"$*\" in *'branch -D -- a'*) n=0; while kill -INT $PPID 2>/dev/null && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done; exit 1;; esac",
+    );
+
+    let output = binary(&repo)
+        .env("PATH", path)
+        .args(["--delete", "-y", "--no-fetch"])
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.signal(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("kept a"), "{stderr}");
+    assert_eq!(branches(&repo), "a b c main open");
+}
+
+#[test]
+fn closed_stderr_does_not_end_the_run() {
+    let repo = with_three_finished_branches();
+    let tree = repo.dir.path().join("tree");
+    repo.git(&["worktree", "add", "-q", tree.to_str().expect("path"), "a"]);
+
+    let output = binary(&repo)
+        .args(["--delete", "-y", "--json", "--no-fetch"])
+        .stderr(closed_pipe())
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(report["kept"][0]["name"], "a");
+    assert_eq!(report["deleted"][1]["name"], "c");
+    assert_eq!(branches(&repo), "a main open");
 }

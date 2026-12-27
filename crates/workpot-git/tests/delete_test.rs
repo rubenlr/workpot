@@ -736,3 +736,48 @@ fn finished_branch_stays_when_the_open_work_cannot_be_read() {
     assert!(outcome.is_err(), "{outcome:?}");
     assert!(exists(&repo, "parent"));
 }
+
+/// Where the file system ignores case, `git switch A` puts `refs/heads/A` in `HEAD` for the branch
+/// `a`, and `git branch -D a` does not see that it is in use.
+#[test]
+fn branch_that_a_worktree_names_in_another_case_is_kept() {
+    let repo = fixture();
+    repo.branch_with_commit("feat");
+    repo.land("feat");
+    repo.git(&["config", "core.ignorecase", "true"]);
+    let path = repo.dir.path().join("tree");
+    let tree = path.to_str().expect("path");
+    repo.git(&["worktree", "add", "-q", "--detach", tree]);
+    repo.git(&["-C", tree, "symbolic-ref", "HEAD", "refs/heads/FEAT"]);
+
+    let kept = Read::of(&repo).kept("feat");
+
+    assert!(matches!(kept, Kept::CheckedOut { .. }), "{kept}");
+    assert!(exists(&repo, "feat"));
+}
+
+#[test]
+fn setting_that_is_not_utf8_is_restored_byte_for_byte() {
+    let repo = fixture();
+    repo.branch_with_commit("feat");
+    repo.land("feat");
+    let config = repo.work.join(".git/config");
+    let mut text = std::fs::read(&config).expect("config");
+    text.extend_from_slice(b"[branch \"feat\"]\n\tdescription = \"caf\xe9\\n\"\n");
+    std::fs::write(&config, text).expect("config");
+    let description = || {
+        let mut git = Command::new("git");
+        isolate(&mut git, repo.dir.path());
+        git.current_dir(&repo.work)
+            .args(["config", "branch.feat.description"])
+            .output()
+            .expect("git")
+            .stdout
+    };
+    let before = description();
+
+    let deleted = Read::of(&repo).deleted("feat");
+
+    restore(&repo, &deleted.restore);
+    assert_eq!(description(), before);
+}

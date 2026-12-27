@@ -1,6 +1,7 @@
 //! `--delete`: asks about each finished branch, deletes, and says what happened.
 
-use crate::Args;
+use crate::interrupt::Interrupts;
+use crate::{Args, say};
 use std::io::{self, BufRead, IsTerminal, Write};
 use workpot_git::delete::{Deleted, Deleter, Outcome};
 use workpot_git::leftovers::{Leftover, Listing};
@@ -32,9 +33,10 @@ pub(crate) fn delete(
     // With JSON the list is printed at the end, so there is nothing to answer from.
     let can_ask = !args.json && io::stdin().is_terminal() && io::stderr().is_terminal();
     if !args.yes && !can_ask {
-        eprintln!("nothing deleted: without a terminal to ask on, or with --json, add -y");
+        say("nothing deleted: without a terminal to ask on, or with --json, add -y");
         return Ok(None);
     }
+    let interrupts = Interrupts::watch()?;
     let mut removal = Removal::default();
     let mut all = args.yes;
     let finished = listing
@@ -57,19 +59,22 @@ pub(crate) fn delete(
             Answer::All => all = true,
             Answer::Quit => break,
         }
-        removal.delete(deleter, branch, !args.json)?;
+        interrupts.held_back(|| removal.delete(deleter, branch, args.json))?;
     }
     Ok(Some(removal))
 }
 
 impl Removal {
-    /// Delete the branch, and print it at once when `tell`: a later one may fail.
-    fn delete(&mut self, deleter: &Deleter<'_>, branch: &Leftover, tell: bool) -> io::Result<()> {
+    /// Delete the branch, and print it at once: the run may not reach its end. With `json`,
+    /// stdout is for the report, so it goes to stderr.
+    fn delete(&mut self, deleter: &Deleter<'_>, branch: &Leftover, json: bool) -> io::Result<()> {
         match deleter.delete(branch) {
             Ok(Outcome::Deleted(gone)) => {
-                if tell {
-                    let told = told(&gone);
-                    writeln!(io::stdout().lock(), "{told}").inspect_err(|_| eprintln!("{told}"))?;
+                let told = told(&gone);
+                if json {
+                    say(&told);
+                } else {
+                    print(&told).inspect_err(|_| say(&told))?;
                 }
                 self.deleted.push(gone);
             }
@@ -81,9 +86,15 @@ impl Removal {
 
     fn keep(&mut self, name: &str, reason: String) {
         let reason = printable(&reason);
-        eprintln!("kept {}: {reason}", printable_line(name));
+        say(&format!("kept {}: {reason}", printable_line(name)));
         self.kept.push((name.to_string(), reason));
     }
+}
+
+fn print(line: &str) -> io::Result<()> {
+    let out = &mut io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()
 }
 
 /// Why the branch stays, before the user is asked about it.
@@ -126,7 +137,7 @@ fn answer(line: &str) -> Option<Answer> {
 }
 
 /// The lines for a branch that was deleted.
-pub(crate) fn told(gone: &Deleted) -> String {
+fn told(gone: &Deleted) -> String {
     let upstream = gone
         .upstream
         .as_deref()

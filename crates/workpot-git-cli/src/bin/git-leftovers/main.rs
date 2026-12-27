@@ -1,12 +1,13 @@
 //! `git leftovers`: lists local branches, each with a label, and deletes the finished ones. It
 //! parses arguments, asks and prints; `workpot-git` decides.
 
+mod interrupt;
 mod remove;
 mod report;
 
 use clap::Parser;
-use remove::{Removal, told};
-use std::io::{self, IsTerminal};
+use remove::Removal;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -48,7 +49,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("error: {}", printable(&format!("{e:#}")));
+            say(&format!("error: {}", printable(&format!("{e:#}"))));
             ExitCode::FAILURE
         }
     }
@@ -63,8 +64,8 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         fetch(&repo)?
     };
     if args.no_fetch && args.delete {
-        eprintln!(
-            "warning: not fetched: branches are judged by the remote branches as they were last fetched"
+        say(
+            "warning: not fetched: branches are judged by the remote branches as they were last fetched",
         );
     }
     let branches = Branches::read(&repo, &[])?;
@@ -81,19 +82,21 @@ fn run(args: &Args) -> anyhow::Result<bool> {
     let asked_nobody = removed.is_none();
     let removal = removed.unwrap_or_default();
     if args.json {
-        report::print_json(&listing, &unfetched, &removal).inspect_err(|_| {
-            // The only record of what is gone.
-            removal
-                .deleted
-                .iter()
-                .for_each(|gone| eprintln!("{}", told(gone)));
-        })?;
+        report::print_json(&listing, &unfetched, &removal)?;
     }
     Ok(listing.skipped.is_empty()
         && listing.unchecked.is_empty()
         && unfetched.is_empty()
         && removal.kept.is_empty()
         && !asked_nobody)
+}
+
+/// A line on stderr. Unlike `eprintln!`, it does not panic when stderr is closed: a run that has
+/// deleted branches has to go on and tell of them.
+fn say(line: &str) {
+    if let Err(e) = writeln!(io::stderr().lock(), "{line}") {
+        log::debug!("cannot write to stderr: {e}");
+    }
 }
 
 /// As git reads `-C`: each one starts from the one before.
@@ -114,11 +117,11 @@ fn fetch(repo: &Repo) -> anyhow::Result<Vec<Unfetched>> {
     };
     let unfetched = fetch_all(repo, asking)?;
     for failed in &unfetched {
-        eprintln!(
+        say(&format!(
             "warning: cannot fetch {}, so what is known of it may be old: {}",
             printable_line(&failed.remote),
             printable(&failed.reason)
-        );
+        ));
     }
     Ok(unfetched)
 }

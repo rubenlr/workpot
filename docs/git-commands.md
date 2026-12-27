@@ -78,7 +78,7 @@ Any other answer asks again. Questions are printed on stderr. They need a termin
 
 A finished branch is kept, and the reason is printed, when:
 
-- a worktree has it checked out: switch to another branch there first. Git also refuses a branch that is being rebased or bisected in a worktree. For a worktree that is gone from disk, run `git worktree prune`. In a bare repository, the branch that `HEAD` names stays.
+- a worktree has it checked out: switch to another branch there first. Where the file system ignores case (`core.ignorecase`), a worktree on `FEAT` counts for the branch `feat`. Git also refuses a branch that is being rebased or bisected in a worktree. For a worktree that is gone from disk, run `git worktree prune`. In a bare repository, the branch that `HEAD` names stays.
 - open work is built on it (see below).
 - it is no longer at the commit that was checked.
 - git refuses, for example because a `reference-transaction` hook says so.
@@ -101,7 +101,9 @@ deleted feature/search (was 1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d, upstream o
   restore: git --git-dir='/code/api/.git' branch 'feature/search' 1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d && ...
 ```
 
-The command is for a POSIX shell, such as `sh`, `bash` or `zsh`. A name with characters that cannot be shown safely is written as `"$(printf '...')"`. A setting whose value is a URL with a password is left out, and the output says so. Run the command soon: without the branch and its reflog, git removes the commits after a while.
+The command is for a POSIX shell, such as `sh`, `bash` or `zsh`. A name with characters that cannot be shown safely is written as `"$(printf '...')"`. A setting whose value is a URL with a password is left out, and the output says so.
+
+Each one is printed as soon as the branch is gone, not at the end of the run. With `--json` it goes to stderr, and the report on stdout holds it too. Ctrl-C (or `SIGTERM`) during a delete waits until the branch is printed; a second one does not wait. Run the command soon: without the branch and its reflog, git removes the commits after a while.
 
 The branch is deleted with your `git branch -D`, so your hooks run. That command cannot be told which commit it has to find: if the branch moves between the last check and the delete, it is created again where it was, and reported as kept.
 

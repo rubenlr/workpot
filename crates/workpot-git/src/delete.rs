@@ -112,12 +112,18 @@ impl<'a> Deleter<'a> {
             .args(["-c", "core.abbrev=no", "branch", "-D", "--", &branch.name])
             .env("LC_ALL", "C")
             .output()?;
-        // A hook can veto, and git can delete the branch and still fail to clean its settings.
-        if self.tip_of(&branch.name)?.is_some() {
+        // Git says which commit it deleted only when it did. A hook can veto. Once git has said
+        // it, nothing may stand between the user and the restore command.
+        let said = deleted_commit(&output);
+        if said.is_none() && self.tip_of(&branch.name)?.is_some() {
             return Ok(Outcome::Kept(Kept::Refused(failure(&output).to_string())));
         }
-        let was = deleted_commit(&output).unwrap_or_else(|| {
-            let name = printable_line(&branch.name);
+        let name = printable_line(&branch.name);
+        // It can delete the branch and still fail to clean its settings.
+        if !output.status.success() {
+            log::warn!("deleting {name}: {}", failure(&output));
+        }
+        let was = said.unwrap_or_else(|| {
             log::warn!("git did not say which commit of {name} it deleted");
             branch.tip
         });
@@ -168,7 +174,7 @@ impl<'a> Deleter<'a> {
             )));
         }
         for (how, key, value) in restore::writes(lost.settings) {
-            if let Err(e) = stdout_of(self.repo.git().args(["config", how, key, value])) {
+            if let Err(e) = stdout_of(self.repo.git().args(["config", how, key]).arg(value)) {
                 let key = printable_line(key);
                 log::warn!("cannot restore the setting {key}: {e}");
             }
@@ -189,10 +195,20 @@ impl<'a> Deleter<'a> {
     /// Whether a worktree has the branch checked out.
     fn in_use(&self, worktrees: &[worktrees::Worktree], name: &str) -> Result<Option<Kept>> {
         let refname = format!("{HEADS}{name}");
-        if let Some(worktree) = worktrees
-            .iter()
-            .find(|worktree| worktree.branch.as_deref() == Some(&refname))
-        {
+        // Where the file system ignores case, `git switch FEAT` puts `refs/heads/FEAT` in `HEAD`
+        // for the branch `feat`, and git deletes `feat` then.
+        let ignore_case = self.ignores_case()?;
+        let names_it = |found: &[u8]| {
+            found == refname.as_bytes()
+                || (ignore_case
+                    && String::from_utf8_lossy(found).to_lowercase() == refname.to_lowercase())
+        };
+        if let Some(worktree) = worktrees.iter().find(|worktree| {
+            worktree
+                .branch
+                .as_deref()
+                .is_some_and(|branch| names_it(branch.as_bytes()))
+        }) {
             return Ok(Some(Kept::CheckedOut {
                 at: worktree.path.clone(),
                 prunable: worktree.prunable,
@@ -203,8 +219,16 @@ impl<'a> Deleter<'a> {
         }
         let bare = git2::Repository::open(self.repo.history().commondir())?;
         let head = bare.find_reference("HEAD")?;
-        let named = head.symbolic_target_bytes() == Some(refname.as_bytes());
+        let named = head.symbolic_target_bytes().is_some_and(names_it);
         Ok(named.then_some(Kept::BareHead))
+    }
+
+    fn ignores_case(&self) -> Result<bool> {
+        match self.repo.history().config()?.get_bool("core.ignorecase") {
+            Ok(ignores) => Ok(ignores),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The settings of the branch in the config of the repository, which `git branch -D` removes.
@@ -231,11 +255,11 @@ fn upstream_in(name: &str, settings: &[Setting]) -> Option<String> {
             .iter()
             .rev()
             .find(|(found, _)| *found == key)
-            .map(|(_, value)| value.as_str())
+            .map(|(_, value)| value.to_string_lossy())
     };
     let merge = value("merge")?;
-    let branch = merge.strip_prefix(HEADS).unwrap_or(merge);
-    match value("remote")? {
+    let branch = merge.strip_prefix(HEADS).unwrap_or(&merge);
+    match value("remote")?.as_ref() {
         "." => Some(branch.to_string()),
         // A URL can stand in place of a name, with a password.
         remote => Some(format!("{}/{branch}", printable(remote))),

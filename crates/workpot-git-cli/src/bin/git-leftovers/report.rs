@@ -1,6 +1,7 @@
 //! The table, its warnings, and the JSON output.
 
 use crate::remove::Removal;
+use crate::say;
 use serde::Serialize;
 use std::io::{self, Write};
 use workpot_git::branches::Skipped;
@@ -46,11 +47,11 @@ fn print_table(out: &mut impl Write, listing: &Listing) -> io::Result<()> {
 
 fn warn(what: &str, branches: &[Skipped]) {
     for branch in branches {
-        eprintln!(
+        say(&format!(
             "warning: {what} {}: {}",
             printable_line(&branch.name),
             printable_line(&branch.reason)
-        );
+        ));
     }
 }
 
