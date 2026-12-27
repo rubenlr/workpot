@@ -79,11 +79,7 @@ impl Finder<'_> {
                 continue;
             }
             let reason = Reason::Explicit(by);
-            let tips = if self.branches.is_protected(&found.branch) {
-                vec![found.tip]
-            } else {
-                self.base_tips(subject, &found, &reason)?
-            };
+            let tips = self.base_tips(subject, &found, &reason)?;
             match self.fork(subject.tip, &tips)? {
                 Some(fork) => direct.links.push(found.link(fork, reason, position)),
                 None => direct.notes.push(Note::NoCommonHistory {

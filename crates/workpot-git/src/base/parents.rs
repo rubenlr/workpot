@@ -41,7 +41,8 @@ pub(super) struct Possible {
 }
 
 impl Finder<'_> {
-    /// The parent of R. `passed` are finished branches that led here: none of them is one.
+    /// The parent of R. `passed` are R and the finished branches that led here: none of them is
+    /// one.
     pub(super) fn parent(&mut self, subject: &Subject, passed: &[String]) -> Result<Chosen> {
         let unlanded = self.unlanded(subject.tip)?;
         // Without work of its own, R shares no unlanded commit with any branch.
@@ -77,11 +78,7 @@ impl Finder<'_> {
         let names: Vec<String> = self
             .groups
             .keys()
-            .filter(|name| {
-                !self.branches.is_protected(name)
-                    && !passed.contains(name)
-                    && own.name.as_ref() != Some(*name)
-            })
+            .filter(|name| !self.branches.is_protected(name) && !passed.contains(name))
             .cloned()
             .collect();
         let mut possible = Vec::new();

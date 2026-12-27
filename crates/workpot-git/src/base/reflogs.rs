@@ -156,7 +156,7 @@ impl Finder<'_> {
             if self.contains(entry.new, entry.old)? {
                 continue;
             }
-            if entry.amended() || (entry.rebase_moved() && self.carried_over(entry)?) {
+            if entry.amended() || (entry.rebase_moved() && self.rebased_away(entry)?) {
                 log.replaced.push(Replaced {
                     old: entry.old,
                     new: entry.new,
@@ -171,8 +171,14 @@ impl Finder<'_> {
         Ok(())
     }
 
-    /// Whether a rebase replaced commits, and did not only move the branch elsewhere: one of the
-    /// new commits has the author and the author date of one that was left behind.
+    /// Whether a rebase replaced commits, and did not only move the branch elsewhere: it carried
+    /// one over, or what it left behind had landed, which a rebase drops.
+    fn rebased_away(&mut self, entry: &Entry) -> Result<bool> {
+        Ok(self.carried_over(entry)? || self.has_landed(entry.old)?)
+    }
+
+    /// Whether one of the new commits has the author and the author date of one that was left
+    /// behind.
     fn carried_over(&mut self, entry: &Entry) -> Result<bool> {
         let (old, new) = (self.unlanded(entry.old)?, self.unlanded(entry.new)?);
         let author = |commit: &Oid| -> Result<(Vec<u8>, i64)> {

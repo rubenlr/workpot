@@ -152,7 +152,7 @@ impl Finder<'_> {
     }
 
     /// In a target as it is, or by a rebase or a squash.
-    fn has_landed(&mut self, commit: Oid) -> Result<bool> {
+    pub(super) fn has_landed(&mut self, commit: Oid) -> Result<bool> {
         Ok(self.unlanded(commit)?.is_empty() || self.proof(commit)?.is_some())
     }
 }

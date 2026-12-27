@@ -245,3 +245,30 @@ fn a_child_without_its_reflog_has_a_contained_parent() {
     let contained = Reason::Contained;
     assert_base(&fixture, "child", "parent", "parent", &contained);
 }
+
+#[test]
+fn a_rebase_that_dropped_landed_commits_replaced_them() {
+    let fixture = fixture();
+    create(&fixture, "parent", "main");
+    fixture.commit("p1");
+    create(&fixture, "child", "main");
+    fixture.commit("c1");
+    fixture.git(&["merge", "-q", "--no-edit", "--no-ff", "parent"]);
+    switch(&fixture, "main");
+    fixture.git(&["merge", "-q", "--squash", "parent"]);
+    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    fixture.git(&["push", "-q", "origin", "main"]);
+    // Nothing is left to carry over: the parent is at the target.
+    switch(&fixture, "parent");
+    fixture.git(&["rebase", "-q", "origin/main"]);
+    assert_eq!(rev(&fixture, "parent"), rev(&fixture, "origin/main"));
+
+    // Its work is in `main`, which takes its place.
+    assert_eq!(base_of(&fixture, "child").name, "origin/main");
+
+    // With new work it is a base again, with what was merged from it.
+    switch(&fixture, "parent");
+    fixture.commit("p2");
+    let graph = assert_bases(&fixture, "child", &["origin/main", "parent"], &["parent"]);
+    assert!(!graph.must_skip(), "{graph:#?}");
+}

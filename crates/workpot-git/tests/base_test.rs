@@ -1241,3 +1241,109 @@ fn the_default_branch_of_any_remote_settles_a_tie_when_all_agree() {
     let default = Reason::Tie;
     assert_base(&fixture, "feat", "one/main", "main", &default);
 }
+
+#[test]
+fn a_rewritten_protected_base_counts_with_its_earlier_tip_as_source_and_as_explicit_base() {
+    let fixture = fixture();
+    fixture.git(&["config", "workpot-git.protected", "keep"]);
+    create(&fixture, "keep", "main");
+    fixture.commit("k1");
+    create(&fixture, "child", "keep");
+    fixture.commit("c1");
+    let old = rev(&fixture, "keep");
+    switch(&fixture, "keep");
+    fixture.git(&["commit", "-q", "--amend", "-m", "k1 again"]);
+
+    for explicit in [false, true] {
+        if explicit {
+            fixture.git(&["config", "branch.child.base", "keep"]);
+        }
+        let base = base_of(&fixture, "child");
+        assert_eq!(
+            (base.name.as_str(), base.fork.to_string()),
+            ("keep", old.clone()),
+            "explicit: {explicit}"
+        );
+        assert_replays(&fixture, "child", &["c1"]);
+    }
+}
+
+#[test]
+fn a_pushed_copy_that_is_behind_is_still_the_branch_itself() {
+    let fixture = fixture();
+    create(&fixture, "mine", "main");
+    fixture.commit("c1");
+    fixture.git(&["push", "-q", "-u", "origin", "mine"]);
+    fixture.commit("c2");
+    forget_reflogs(&fixture);
+
+    assert_base(&fixture, "mine", "origin/main", "main", &Reason::Target);
+}
+
+/// `other` was at a commit of `mine`, then held all of `mine`, and was rebased off it: its tips
+/// disagree about the direction, so it is no parent for having been part of `mine`.
+#[test]
+fn a_branch_that_contained_the_ref_before_a_rebase_is_of_unknown_relation() {
+    let fixture = fixture();
+    create(&fixture, "mine", "main");
+    commit_at(&fixture, "m1", 1);
+    let first = rev(&fixture, "mine");
+    commit_at(&fixture, "m2", 2);
+    create(&fixture, "other", &first);
+    fixture.git(&["commit", "-q", "--amend", "-m", "m1 again"]);
+    fixture.git(&["merge", "-q", "--no-edit", "mine"]);
+    commit_at(&fixture, "o1", 3);
+    advance_main(&fixture, "m3");
+    switch(&fixture, "other");
+    fixture.git(&["rebase", "-q", "main"]);
+    for log in ["logs/HEAD", "logs/refs/heads/mine"] {
+        std::fs::remove_file(fixture.work.join(".git").join(log)).expect("log");
+    }
+
+    assert_ambiguous(&fixture, "mine", &["other", "origin/main"]);
+}
+
+/// The lower branch of a squashed stack is finished also when `main` has changed its file since:
+/// only the branch above shows that.
+#[test]
+fn a_parent_that_landed_only_as_part_of_a_squashed_stack_is_finished() {
+    let fixture = fixture();
+    stack(&fixture);
+    create(&fixture, "top", "parent");
+    fixture.commit("t1");
+    switch(&fixture, "main");
+    squash(&fixture, "child");
+    std::fs::write(fixture.work.join("p1"), "changed since").expect("write");
+    fixture.git(&["commit", "-q", "-a", "-m", "change p1"]);
+    fixture.git(&["push", "-q", "origin", "main"]);
+
+    assert_past(
+        &fixture,
+        "top",
+        &["parent"],
+        "origin/main",
+        "parent",
+        &CREATED,
+    );
+}
+
+#[test]
+fn a_base_is_below_one_that_it_is_a_base_of_through_others() {
+    let fixture = fixture();
+    create(&fixture, "a", "main");
+    fixture.commit("a1");
+    create(&fixture, "b", "a");
+    fixture.commit("b1");
+    create(&fixture, "c", "b");
+    fixture.commit("c1");
+    create(&fixture, "mine", "c");
+    fixture.commit("own1");
+    // `b` is left out of the list: `a` is below `c` all the same.
+    for name in ["c", "a"] {
+        fixture.git(&["config", "--add", "branch.mine.base", name]);
+    }
+
+    let graph = assert_bases(&fixture, "mine", &["a", "c"], &["c"]);
+
+    assert_eq!(named(&graph, "c").below, ["a"]);
+}

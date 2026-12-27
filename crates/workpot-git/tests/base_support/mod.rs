@@ -218,3 +218,12 @@ pub fn add_upstream(fixture: &Fixture) {
     fixture.git(&["remote", "add", "upstream", "../up.git"]);
     fixture.git(&["fetch", "-q", "upstream"]);
 }
+
+/// `asked` of a thread of its own, so that a walk that never ends fails the test that names it.
+#[track_caller]
+pub fn within_a_minute<T: Send + 'static>(asked: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(asked()));
+    let answer = receive.recv_timeout(std::time::Duration::from_secs(60));
+    answer.expect("no answer within a minute")
+}

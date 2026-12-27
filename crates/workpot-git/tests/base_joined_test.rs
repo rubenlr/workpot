@@ -706,3 +706,165 @@ fn without_the_reflog_a_part_that_was_merged_back_is_joined_until_that_is_in_dou
     let graph = self::graph(&fixture, "mine");
     assert!(graph.must_skip(), "{graph:#?}");
 }
+
+/// `x` with a commit of its own, merged into `mine` with `message`; `other` lacks that commit.
+fn merged_with(message: &str) -> Fixture {
+    let fixture = fixture();
+    side(&fixture, "x", "main");
+    side(&fixture, "other", "main");
+    create(&fixture, "mine", "main");
+    fixture.commit("own1");
+    fixture.git(&["merge", "-q", "-m", message, "x"]);
+    fixture
+}
+
+#[test]
+fn a_message_that_names_another_branch_never_selects_it() {
+    // A real branch, a target, a name that no branch has, and one that is odd.
+    for name in ["other", "main", "gone", "$(touch${IFS}pwned)"] {
+        let fixture = merged_with(&format!("Merge branch '{name}' into mine"));
+        // The reflog says what was merged.
+        assert_bases(&fixture, "mine", &["origin/main", "x"], &["x"]);
+
+        forget_reflogs(&fixture);
+        let graph = graph(&fixture, "mine");
+        assert!(graph.must_skip(), "{name}: {graph:#?}");
+        let selected: Vec<&str> = graph.bases.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(selected, ["origin/main"], "{name}");
+        let listed: Vec<&str> = graph.ambiguous[0]
+            .candidates
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert!(listed.contains(&"x"), "{name}: {listed:?}");
+    }
+}
+
+#[test]
+fn a_message_that_names_the_branch_itself_is_that_of_a_pull() {
+    let fixture = merged_with("Merge branch 'mine' of git.example.com:acme/platform into mine");
+    assert_bases(&fixture, "mine", &["origin/main", "x"], &["x"]);
+
+    // Without the reflog it reads as a merge of the own branch: nothing of another one is taken.
+    forget_reflogs(&fixture);
+    assert_bases(&fixture, "mine", &["origin/main"], &["origin/main"]);
+}
+
+#[test]
+fn a_merge_of_a_commit_by_its_id_joins_the_branch_that_has_it() {
+    let fixture = fixture();
+    side(&fixture, "x", "main");
+    create(&fixture, "mine", "main");
+    fixture.commit("own1");
+    let commit = rev(&fixture, "x");
+    merge(&fixture, &["--no-ff", &commit]);
+    assert_bases(&fixture, "mine", &["origin/main", "x"], &["x"]);
+
+    forget_reflogs(&fixture);
+    let graph = assert_bases(&fixture, "mine", &["origin/main", "x"], &["x"]);
+    assert!(!graph.must_skip(), "{graph:#?}");
+}
+
+/// Git itself, on a copy: merging the top bases in their order gives a branch that has every one
+/// of them.
+#[test]
+fn merging_the_top_bases_in_order_brings_every_base() {
+    let fixture = fixture();
+    example(&fixture);
+    advance_main(&fixture, "m2");
+    switch(&fixture, "release/2.0");
+    fixture.commit("r2");
+    push(&fixture, "release/2.0");
+    switch(&fixture, FEATURE);
+    fixture.commit("f2");
+    switch(&fixture, "mine");
+    let graph = assert_example(&fixture, 2);
+
+    for base in graph.top() {
+        merge(&fixture, &[&base.refname]);
+    }
+
+    for name in [RELEASE, FEATURE] {
+        let missing = format!("HEAD..{name}");
+        assert_eq!(
+            fixture.git(&["rev-list", "--count", &missing]),
+            "0",
+            "{name}"
+        );
+    }
+    // `m2` is not in a top base: it arrives when the lower one has merged it.
+    let of_main = fixture.git(&["log", "--format=%s", "HEAD..origin/main"]);
+    assert_eq!(of_main, "m2");
+}
+
+#[test]
+fn a_merged_commit_that_no_branch_and_no_name_claims_is_said_unless_it_landed() {
+    for landed in [false, true] {
+        let fixture = fixture();
+        side(&fixture, "x", "main");
+        create(&fixture, "mine", "main");
+        fixture.commit("own1");
+        let commit = rev(&fixture, "x");
+        fixture.git(&["merge", "-q", "-m", "work", &commit]);
+        if landed {
+            switch(&fixture, "main");
+            squash(&fixture, "x");
+            fixture.git(&["push", "-q", "origin", "main"]);
+        }
+        fixture.git(&["branch", "-q", "-D", "x"]);
+        forget_reflogs(&fixture);
+
+        let graph = graph(&fixture, "mine");
+        let gone = Note::MergedGone {
+            name: None,
+            commit: rev(&fixture, "mine").parse().expect("oid"),
+        };
+        let expected = if landed { vec![] } else { vec![gone] };
+        assert_eq!(graph.notes, expected, "landed: {landed}: {graph:#?}");
+    }
+}
+
+#[test]
+fn bases_that_were_merged_into_each_other_end_the_way_down() {
+    let fixture = fixture();
+    side(&fixture, "x", "main");
+    side(&fixture, "y", "main");
+    switch(&fixture, "x");
+    merge(&fixture, &["--no-ff", "y~0"]);
+    switch(&fixture, "y");
+    merge(&fixture, &["--no-ff", "x~1"]);
+    create(&fixture, "mine", "main");
+    fixture.commit("own1");
+    merge(&fixture, &["--no-ff", "x"]);
+    merge(&fixture, &["--no-ff", "y"]);
+
+    let graph = within_a_minute(move || self::graph(&fixture, "mine"));
+
+    let names: Vec<&str> = graph.bases.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["origin/main", "x", "y"], "{graph:#?}");
+    let [each_other] = &graph.unordered[..] else {
+        panic!("{graph:#?}");
+    };
+    assert!(each_other.contains(&"x".to_string()) && each_other.contains(&"y".to_string()));
+}
+
+/// A name that was used again: the reflogs say that each was made from the other.
+#[test]
+fn branches_that_were_created_from_each_other_end_the_search_for_parts() {
+    let fixture = fixture();
+    create(&fixture, "a", "main");
+    fixture.commit("a1");
+    create(&fixture, "b", "a");
+    fixture.commit("b1");
+    switch(&fixture, "main");
+    fixture.git(&["branch", "-q", "-D", "a"]);
+    create(&fixture, "a", "b");
+    fixture.commit("a2");
+    create(&fixture, "mine", "main");
+    fixture.commit("own1");
+    merge(&fixture, &["--no-ff", "a"]);
+
+    let graph = within_a_minute(move || self::graph(&fixture, "mine"));
+
+    assert!(graph.bases.iter().any(|b| b.name == "a"), "{graph:#?}");
+}
