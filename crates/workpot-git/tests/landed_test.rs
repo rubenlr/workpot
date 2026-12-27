@@ -542,7 +542,8 @@ fn whole_change_in_another_identical_block_is_kept() {
     let block = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
     let first = block.replace("four\n", "FOUR\n");
     let both = first.replace("five\n", "FIVE\n");
-    let file = |top: &str, bottom: &str| format!("{top}{BASE}{bottom}");
+    // The same lines follow both blocks, so that the diffs have the same context.
+    let file = |top: &str, bottom: &str| format!("{top}{BASE}{bottom}{BASE}");
     let repo = fixture();
     on_main(&repo, &[("f", &file(block, block))]);
     branch(
