@@ -1,0 +1,247 @@
+.TH GIT\-LEFTOVERS 1 "2026-12-27" "Workpot" "Git commands"
+.SH NAME
+git\-leftovers \- list local branches with a label, and delete the finished ones
+.SH SYNOPSIS
+.B git leftovers
+.RB [ \-C
+.IR path ]
+.RB [ \-\-delete
+.RB [ \-y ]]
+.RB [ \-\-no\-fetch ]
+.RB [ \-\-json ]
+.SH DESCRIPTION
+Lists the local branches, each with one label.
+Without
+.B \-\-delete
+it only lists: no local branch and no file of yours changes.
+The fetch updates and prunes the remote\-tracking branches, and can add tags,
+as
+.B git fetch
+does.
+Protected branches are not listed.
+.SH OPTIONS
+.TP
+.BI \-C " path"
+Run as if git was started in this folder.
+.TP
+.B \-\-delete
+Delete the branches with the label
+.BR merged ,
+.B squashed
+or
+.BR stacked ,
+asking for each.
+See
+.BR DELETE .
+.TP
+.BR \-y ", " \-\-yes
+With
+.BR \-\-delete :
+do not ask.
+.TP
+.B \-\-no\-fetch
+Use the remote branches as they were last fetched.
+.TP
+.B \-\-json
+Print one JSON object.
+See
+.BR JSON .
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options.
+Git opens this page for
+.BR "git leftovers \-\-help" .
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH WORDS
+.TP
+.B Target
+A remote branch where work lands: the default branch of a remote,
+.BR main ,
+.B master
+and
+.B release/*
+on any remote, and what
+.B workpot\-git.target
+names.
+.TP
+.B Protected
+A branch with the name of a target,
+.BR main ,
+.B master
+or
+.BR release/* ,
+or one that
+.B workpot\-git.protected
+names.
+.TP
+.B Own upstream
+The upstream of a branch, if it has the same name and is not protected.
+A branch made with
+.B git switch \-c feat origin/main
+has none.
+.TP
+.B Unlanded
+A commit that no target contains.
+Work that is only in a local
+.B main
+has not landed.
+.SH LABELS
+.TP
+.B merged
+All commits are in a target, as they are or rebased.
+.TP
+.B squashed
+The whole change is in a target.
+.TP
+.B stacked
+Lower branch of a stack whose upper branch is
+.BR squashed .
+.TP
+.B gone
+The own upstream was deleted, but nothing proves that the work landed.
+.TP
+.B new
+No unlanded commits, and no sign that it ever had work.
+.TP
+.B local
+Has unlanded commits and no own upstream.
+.TP
+.B tracked
+Has unlanded commits and an own upstream.
+.PP
+A branch without unlanded commits had work of its own if its reflog shows a
+commit that was made on it, or if its own upstream is gone.
+A fast\-forward is not a commit, and what a copy took over from its source does
+not count.
+If a reset, a forced move or
+.B git update\-ref
+took the branch off commits that no target contains, and no commit was made on
+it since, it is
+.BR new ,
+and the output shows the last of those commits.
+.SH BRANCHES THAT LANDED BY A SQUASH OR A REBASE
+A branch with unlanded commits is compared with each target, in this order.
+Without proof it stays
+.BR gone ,
+.B local
+or
+.BR tracked .
+.IP 1. 4
+A branch with no difference to the point where it left the target, such as work
+and its revert, has nothing to prove.
+.IP 2. 4
+.BR merged ,
+if the branch has no merge commit and each of its commits is in the target with
+the same patch\-id
+.RB ( "git patch\-id \-\-verbatim" ,
+so whitespace counts).
+.IP 3. 4
+.BR squashed ,
+if one commit of the target has the patch\-id of the whole change.
+Not used with more than one merge base.
+.IP 4. 4
+.BR squashed ,
+if a simulated merge of the branch into the target changes nothing.
+.PP
+A match of 2 or 3 counts only if a simulated merge of the branch into the
+matched commit gives the tree of that commit.
+A branch is
+.B stacked
+if it is below a
+.B squashed
+branch and every path that it changed has the same content in both.
+.PP
+The comparisons run in an empty temporary repository that reads the objects of
+yours, so your config and attributes change nothing.
+.SH DELETE
+Nothing is deleted on a remote.
+For each finished branch it asks
+.BR "delete <name> (<label>)? [y/N/all/quit]" :
+.BR y " or " yes
+deletes it,
+.BR n ", " no
+or an empty line keeps it,
+.BR a " or " all
+deletes it and every finished branch after it,
+.BR q ", " quit
+or the end of input keeps it and all that follow.
+The questions need a terminal for stdin and stderr: without one, and with
+.BR \-\-json ,
+.B \-\-delete
+without
+.B \-y
+deletes nothing, lists, and exits with 1.
+.PP
+A finished branch is kept, and the reason is printed, when a worktree has it
+checked out, when open work is built on it, when it is no longer at the commit
+that was checked, or when git refuses.
+A
+.BR squashed ,
+.B stacked
+or rebased branch stays while another local branch, or the detached HEAD of a
+worktree, shares commits of it and does not have the work as it landed.
+Merge the target into that branch, or rebase it onto the target.
+.PP
+Each deleted branch is printed with its full hash, its upstream and a command,
+for a POSIX shell, that creates it again.
+Run the command soon: without the branch and its reflog, git removes the
+commits after a while.
+The branch is deleted with your
+.BR "git branch \-D" ,
+so your hooks run.
+.SH CONFIGURATION
+Both keys can be repeated, and add to the built\-in names.
+A pattern is matched against the name of the branch without the remote, and
+.B *
+also matches
+.BR / .
+.TP
+.B workpot\-git.target
+A branch where work lands, such as
+.BR develop .
+.TP
+.B workpot\-git.protected
+A branch that is never deleted, such as
+.BR deploy/* .
+.SH FETCH
+All remotes are fetched with
+.BR "\-\-prune \-\-no\-prune\-tags" .
+If a remote cannot be reached, a warning says so and the last known remote
+branches are used.
+A remote whose fetch refspec writes outside
+.B refs/remotes/
+is not fetched.
+.SH JSON
+Stdout holds one object with the keys
+.BR schema ,
+.BR branches ,
+.BR skipped ,
+.BR unfetched ,
+.BR unchecked ,
+.B deleted
+and
+.BR kept .
+Every key is always there, and a value that does not apply is
+.BR null .
+Names are as git has them: remove control characters before you print them.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+A branch was skipped or could not be checked, a remote was not fetched, or
+.B \-\-delete
+kept a finished branch or had nobody to ask; or the repository cannot be
+judged: a shallow clone, no remote or no target, or git older than 2.39; or
+another error, such as a folder that is not in a repository.
+.TP
+.B 2
+Wrong arguments.
+.SH SEE ALSO
+.BR git\-branch (1),
+.BR git\-fetch (1)
+.PP
+https://github.com/rubenlr/workpot/blob/master/docs/git\-commands.md

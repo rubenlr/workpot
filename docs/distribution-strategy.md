@@ -12,6 +12,8 @@
 - **D-21:** The Linux binary is built on Ubuntu 24.04 and needs glibc 2.39 or newer. That is also the oldest version on which Homebrew gives full support. Ubuntu 22.04 would allow glibc 2.35, but GitHub ends its runner image on 17 April 2027. zlib is linked in, and OpenSSL is not used. `scripts/check-release-binary.sh` fails the build when a runner image changes any of this.
 - **D-22:** The switch from the cask is done by hand; [INSTALL.md](../INSTALL.md#switch-from-the-menu-bar-app-009-or-older) describes it. See below why there is no `tap_migrations.json`.
 - **D-23:** `keep_alive true` in the service block. A second `workpot serve` waits for the lock instead of exiting, so a service that a command has started causes no restart loop.
+- **D-24:** The git commands are a second formula, `workpot-git`, in the same tap, with a tarball of their own per target: `workpot-git-<version>-<target>.tar.gz` with `bin/`, `man/man1/` and `LICENSE`. They install without Workpot, and `workpot` stays as it was. `scripts/git-commands.txt` lists them.
+- **D-25:** `workpot-git` has `uses_from_macos "git", since: :sonoma`. The commands need git 2.39. From Sonoma on that is the git of the Command Line Tools, which Homebrew requires. On Linux, where the git of the distribution may be older, and on older macOS, Homebrew installs its own.
 
 ### Moving from the cask to the formula
 
@@ -41,6 +43,7 @@ Homebrew chooses `on-failure` over `always` on purpose, so that `systemctl stop`
 | ----------------------------------------------- | --------------------------------------- |
 | `workpot-X.Y.Z-aarch64-apple-darwin.tar.gz`     | `workpot` for macOS on Apple silicon    |
 | `workpot-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `workpot` for Linux on x86_64           |
+| `workpot-git-X.Y.Z-<target>.tar.gz`, per target | The git commands with their man pages   |
 | Each of them with `.sha256`                     | SHA-256 checksum, copied to the formula |
 
 Homebrew checks the checksum on every install and upgrade. That detects a changed or broken download; it does not prove who built the file.

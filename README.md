@@ -31,7 +31,7 @@ Cursor is the default editor. Set `launch_cmd` in `config.toml` to use VS Code, 
 
 Built with Rust, `git2` and SQLite.
 
-The repository also has git commands that work without Workpot. The first, `git leftovers`, lists your local branches, says which are finished, and deletes those when you ask. It is not part of a release yet; see [docs/git-commands.md](docs/git-commands.md).
+The repository also has git commands that work without Workpot. The first, `git leftovers`, lists your local branches, says which are finished, and deletes those when you ask. Install them with `brew install rubenlr/workpot/workpot-git`; see [docs/git-commands.md](docs/git-commands.md).
 
 ## Documentation
 

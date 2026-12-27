@@ -2,9 +2,14 @@
 
 Homebrew tap for [Workpot](https://github.com/rubenlr/workpot): a local service and CLI that keep track of your git repositories. For macOS on Apple silicon and Linux on x86_64.
 
+| Formula       | Installs                                                                                                                                |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `workpot`     | The `workpot` command and its service                                                                                                   |
+| `workpot-git` | [Git commands](https://github.com/rubenlr/workpot/blob/master/docs/git-commands.md), such as `git leftovers`. They work without Workpot |
+
 The release workflow of the main repository writes the files here. Change them there, in `docs/homebrew-tap-files`.
 
-## Install
+## Install Workpot
 
 ```sh
 brew install rubenlr/workpot/workpot
@@ -26,6 +31,14 @@ brew services restart workpot
 brew services stop workpot
 workpot serve --stop
 brew uninstall workpot
+```
+
+## Git commands
+
+```sh
+brew install rubenlr/workpot/workpot-git
+brew upgrade workpot-git
+brew uninstall workpot-git
 ```
 
 More in [INSTALL.md](https://github.com/rubenlr/workpot/blob/master/INSTALL.md).

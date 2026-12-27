@@ -54,7 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tagpr.outputs.tag }}
-          EXPECTED: 4 # two tarballs and two checksum files
+          EXPECTED: 8 # per target two tarballs and their checksum files
         run: |
           set -euo pipefail
           count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"

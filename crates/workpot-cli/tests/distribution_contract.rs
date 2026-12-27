@@ -1,6 +1,6 @@
-//! Distribution — repo invariants: CLI tarballs for two targets and a Homebrew formula with a
-//! service. Guards against the return of the desktop app, the cask, `workpot update`, DMG artifacts
-//! or install.sh.
+//! Distribution — repo invariants: tarballs of the CLI and of the git commands for two targets, a
+//! Homebrew formula with a service for the one and a formula for the other. Guards against the
+//! return of the desktop app, the cask, `workpot update`, DMG artifacts or install.sh.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -102,6 +102,9 @@ fn install_md_is_homebrew_only() {
     assert!(install.contains("brew services start workpot"));
     assert!(install.contains("brew upgrade workpot"));
     assert!(install.contains("brew services restart workpot"));
+    assert!(install.contains("brew install rubenlr/workpot/workpot-git"));
+    assert!(install.contains("brew upgrade workpot-git"));
+    assert!(install.contains("brew uninstall workpot-git"));
     assert!(!install.contains("install.sh"));
     assert!(!install.contains("workpot update"));
     assert!(
@@ -133,7 +136,7 @@ fn install_md_names_the_glibc_version_that_the_release_checks() {
 #[test]
 fn distribution_strategy_records_all_decisions() {
     let doc = read_repo_file("docs/distribution-strategy.md");
-    for n in 1..=23 {
+    for n in 1..=25 {
         assert!(
             doc.contains(&format!("D-{n:02}")),
             "docs/distribution-strategy.md missing D-{n:02}"
@@ -161,6 +164,47 @@ fn homebrew_formula_installs_the_cli_and_runs_the_service() {
             formula.lines().any(|l| l.trim() == line),
             "formula lacks {line}"
         );
+    }
+    // Its users get the same archives as before the git commands had a formula.
+    for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        let url = format!(
+            "url \"https://github.com/rubenlr/workpot/releases/download/v@VERSION@/workpot-@VERSION@-{target}.tar.gz\""
+        );
+        assert!(
+            formula.lines().any(|l| l.trim() == url),
+            "formula lacks {url}"
+        );
+    }
+    assert!(!formula.contains("workpot-git"));
+}
+
+/// Others install the git commands without Workpot. A new command is not named in the formula.
+#[test]
+fn homebrew_formula_of_the_git_commands_needs_nothing_of_workpot() {
+    let formula = read_repo_file("docs/homebrew-tap-files/Formula/workpot-git.rb");
+    for line in [
+        "class WorkpotGit < Formula",
+        "uses_from_macos \"git\", since: :sonoma",
+        "depends_on arch: :arm64",
+        "depends_on arch: :x86_64",
+        "sha256 \"@SHA256:aarch64-apple-darwin@\"",
+        "sha256 \"@SHA256:x86_64-unknown-linux-gnu@\"",
+        "bin.install Dir[\"bin/*\"]",
+        "man1.install Dir[\"man/man1/*\"]",
+        // `brew test` runs every command that was installed and looks for its man page.
+        "commands = bin.glob(\"git-*\")",
+        "refute_empty commands",
+        "assert_equal \"#{name.tr(\"-\", \" \")} #{version}\", shell_output(\"#{command} --version\").strip",
+        "assert_path_exists man1/\"#{name}.1\"",
+    ] {
+        assert!(
+            formula.lines().any(|l| l.trim() == line),
+            "formula lacks {line}"
+        );
+    }
+    assert!(!formula.contains("depends_on \"workpot"));
+    for command in read_repo_file("scripts/git-commands.txt").split_whitespace() {
+        assert!(!formula.contains(command), "{command} belongs in the list");
     }
 }
 
@@ -288,7 +332,7 @@ fn release_yml_rehearses_the_tap_update_without_the_published_formula() {
     let (before_update, _) = rehearsal
         .split_once("update-homebrew-tap.sh")
         .expect("rehearsal");
-    assert!(before_update.contains("rm -f \"$tap/Formula/workpot.rb\""));
+    assert!(before_update.contains("rm -f \"$tap\"/Formula/*.rb"));
 }
 
 /// Inputs reach a script through `env`, never as text inside it.
@@ -375,12 +419,86 @@ fn workpot_git_stands_alone_and_is_not_published() {
     assert!(read_repo_file("Cargo.toml").contains("\npublish = false\n"));
 }
 
+/// The words of an array such as `TARGETS=(a b)` in a script.
+fn array_of(script: &str, name: &str) -> Vec<String> {
+    read_repo_file(&format!("scripts/{script}"))
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}=("))?.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("{script} has no {name}"))
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The archives of a target are the formulas of the tap. Every place that counts or matches the
+/// published files follows from them and from the targets.
+#[test]
+fn release_workflows_know_every_archive_of_every_target() {
+    let targets = array_of("check-release-artifacts.sh", "TARGETS");
+    let archives = array_of("check-release-artifacts.sh", "ARCHIVES");
+    assert_eq!(archives, ["workpot", "workpot-git"]);
+    assert_eq!(archives, array_of("update-homebrew-tap.sh", "FORMULAE"));
+
+    let built: Vec<String> = release_job("build")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- target: "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(built, targets);
+
+    // A pattern starts with the name and the version, so it matches one archive only.
+    let patterns: String = archives
+        .iter()
+        .map(|name| format!("--pattern \"{name}-${{VERSION}}-*\" "))
+        .collect();
+    let download = release_job("tap-update");
+    assert!(download.contains(&format!("{patterns}--dir artifacts")));
+    assert_eq!(download.matches("--pattern ").count(), archives.len());
+
+    // The smoke build shows and parses the formula of each.
+    let rehearsal = format!("for name in {}; do", archives.join(" "));
+    assert!(release_job("check").contains(&rehearsal));
+
+    // Each archive has a checksum file.
+    let files = targets.len() * archives.len() * 2;
+    assert!(workflow_text("tagpr.yml").contains(&format!("\n          EXPECTED: {files} #")));
+}
+
+/// The binaries of both archives come from the one checkout of the job, and each is checked.
+#[test]
+fn release_yml_builds_and_checks_the_git_commands_like_the_cli() {
+    let build = release_job("build");
+    assert_eq!(build.matches("actions/checkout@").count(), 1);
+    for line in [
+        "cargo build --release --locked -p workpot-cli --target \"$TARGET\"",
+        "cargo build --release --locked -p workpot-git-cli --target \"$TARGET\"",
+        "bash scripts/check-release-binary.sh \"target/$TARGET/release/$binary\"",
+        "printed=\"$(\"target/$TARGET/release/$binary\" --version)\"",
+        "bash scripts/package-release.sh \"$VERSION\" \"$TARGET\" \"target/$TARGET/release\" dist",
+    ] {
+        assert!(build.contains(line), "build lacks {line}");
+    }
+    // The checks and the run cover `workpot` and every command of the list.
+    assert_eq!(
+        build
+            .matches("commands=\"$(cat scripts/git-commands.txt)\"")
+            .count(),
+        2
+    );
+    assert_eq!(
+        build.matches("for binary in workpot $commands; do").count(),
+        2
+    );
+}
+
 #[test]
 fn releasing_md_documents_the_tarballs_without_legacy_artifacts() {
     let doc = read_repo_file("docs/releasing.md");
     for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
         assert!(doc.contains(&format!("`workpot-X.Y.Z-{target}.tar.gz`")));
         assert!(doc.contains(&format!("`workpot-X.Y.Z-{target}.tar.gz.sha256`")));
+        assert!(doc.contains(&format!("`workpot-git-X.Y.Z-{target}.tar.gz`")));
+        assert!(doc.contains(&format!("`workpot-git-X.Y.Z-{target}.tar.gz.sha256`")));
     }
     assert!(doc.contains("v0.0.0-smoke"));
     assert!(doc.contains("dry_run"));

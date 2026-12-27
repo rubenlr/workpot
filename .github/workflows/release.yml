@@ -1,7 +1,8 @@
 name: release
 
-# Builds the `workpot` CLI for macOS (arm64) and Linux (x86_64) as tarballs with checksums,
-# then uploads them to an existing GitHub Release and updates the Homebrew tap.
+# Builds the `workpot` CLI and the git commands for macOS (arm64) and Linux (x86_64), each as a
+# tarball with a checksum, then uploads them to an existing GitHub Release and updates the Homebrew
+# tap. scripts/git-commands.txt lists the git commands.
 # Invoked by: tagpr.yml (after tagging) or workflow_dispatch (dry_run for a smoke build).
 # Not run on pull requests: they do not use macOS runners.
 
@@ -133,27 +134,41 @@ jobs:
           install_args: rust
           cache: "false"
 
-      - name: Build release CLI binary
+      - name: Build the release binaries
         env:
           # Link zlib into the binary instead of depending on whichever one the runner has.
           LIBZ_SYS_STATIC: "1"
-        run: cargo build --release --locked -p workpot-cli --target "$TARGET"
-
-      - name: Check what the binary needs
-        run: bash scripts/check-release-binary.sh "target/$TARGET/release/workpot"
-
-      - name: Run the binary
+        # One cargo run each: together they would share their features.
         run: |
           set -euo pipefail
-          printed="$("target/$TARGET/release/workpot" --version)"
-          expected="workpot $(bash scripts/read-workspace-version.sh)"
-          if [ "$printed" != "$expected" ]; then
-            echo "the binary prints '$printed', expected '$expected'" >&2
-            exit 1
-          fi
+          cargo build --release --locked -p workpot-cli --target "$TARGET"
+          cargo build --release --locked -p workpot-git-cli --target "$TARGET"
 
-      - name: Pack tarball and checksum
-        run: bash scripts/package-release.sh "$VERSION" "$TARGET" "target/$TARGET/release/workpot" dist
+      - name: Check what the binaries need
+        run: |
+          set -euo pipefail
+          commands="$(cat scripts/git-commands.txt)"
+          for binary in workpot $commands; do
+            bash scripts/check-release-binary.sh "target/$TARGET/release/$binary"
+          done
+
+      - name: Run the binaries
+        run: |
+          set -euo pipefail
+          version="$(bash scripts/read-workspace-version.sh)"
+          commands="$(cat scripts/git-commands.txt)"
+          for binary in workpot $commands; do
+            printed="$("target/$TARGET/release/$binary" --version)"
+            # git-leftovers calls itself `git leftovers`.
+            expected="${binary/#git-/git } $version"
+            if [ "$printed" != "$expected" ]; then
+              echo "$binary prints '$printed', expected '$expected'" >&2
+              exit 1
+            fi
+          done
+
+      - name: Pack tarballs and checksums
+        run: bash scripts/package-release.sh "$VERSION" "$TARGET" "target/$TARGET/release" dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -181,7 +196,7 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Require two tarballs and two checksum files
+      - name: Require the tarballs and checksum files of both targets
         run: |
           ls -l artifacts
           bash scripts/check-release-artifacts.sh "$VERSION" artifacts
@@ -197,11 +212,13 @@ jobs:
           tap="$RUNNER_TEMP/tap"
           git clone --quiet https://github.com/rubenlr/homebrew-workpot "$tap"
           # The script keeps a newer formula, so without this a smoke version would test nothing.
-          rm -f "$tap/Formula/workpot.rb"
+          rm -f "$tap"/Formula/*.rb
           bash scripts/update-homebrew-tap.sh "$VERSION" artifacts "$tap"
           git -C "$tap" show --stat
-          cat "$tap/Formula/workpot.rb"
-          ruby -c "$tap/Formula/workpot.rb"
+          for name in workpot workpot-git; do
+            cat "$tap/Formula/$name.rb"
+            ruby -c "$tap/Formula/$name.rb"
+          done
           bash scripts/update-homebrew-tap.sh "$VERSION" artifacts "$tap"
 
   github-release:
@@ -247,7 +264,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "workpot-${VERSION}-*" --dir artifacts
+            --pattern "workpot-${VERSION}-*" --pattern "workpot-git-${VERSION}-*" --dir artifacts
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,7 +272,7 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-workpot
 
-      - name: Commit and push the formula
+      - name: Commit and push the formulas
         env:
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: github-actions[bot]@users.noreply.github.com

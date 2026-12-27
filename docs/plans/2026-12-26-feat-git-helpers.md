@@ -348,7 +348,7 @@ Only `merged`, `squashed` and `stacked` can be deleted. `gone`, `new`, `local` a
 
 ### S5: Release the git commands as their own archive and Homebrew formula
 
-status: active
+status: done
 risk: high
 
 #### Deliverable
