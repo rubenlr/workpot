@@ -469,21 +469,26 @@ fn tap_update_refuses_an_archive_without_the_binary() {
 
 #[test]
 fn tap_update_refuses_a_git_archive_without_a_man_page_or_with_more() {
-    let expected = "must contain LICENSE bin/git-leftovers";
+    let expected = "must contain LICENSE bin/git-";
+    let complete: Vec<String> = std::iter::once("LICENSE".to_string())
+        .chain(
+            git_commands()
+                .into_iter()
+                .flat_map(|name| [format!("bin/{name}"), format!("man/man1/{name}.1")]),
+        )
+        .collect();
+    let complete: Vec<&str> = complete.iter().map(String::as_str).collect();
+
+    // The last one is a man page.
     let release = Release::packed();
-    release.repack("workpot-git", MACOS, &["LICENSE", "bin/git-leftovers"]);
+    release.repack("workpot-git", MACOS, &complete[..complete.len() - 1]);
     release.assert_tap_refuses(expected);
 
     let release = Release::packed();
     release.repack(
         "workpot-git",
         MACOS,
-        &[
-            "LICENSE",
-            "bin/git-leftovers",
-            "man/man1/git-leftovers.1",
-            "bin/workpot",
-        ],
+        &[&complete[..], &["bin/workpot"]].concat(),
     );
     release.assert_tap_refuses(expected);
 }
