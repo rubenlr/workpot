@@ -9,6 +9,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod error;
+mod refs;
 
 pub mod branches;
 pub mod fetch;

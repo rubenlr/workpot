@@ -1,7 +1,7 @@
 //! Brings the remote-tracking branches up to date.
 
 use crate::Result;
-use crate::branches::{REMOTES, remotes};
+use crate::refs::{REMOTES, remotes};
 use crate::repo::Repo;
 use crate::unattended::{
     Patience, expect_nobody, printable, run_interactive, run_within, use_ssh_batch_mode,

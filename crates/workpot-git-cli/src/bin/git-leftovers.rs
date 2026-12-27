@@ -18,6 +18,9 @@ const FETCH_LIMIT: Duration = Duration::from_secs(120);
 
 const SHORT_HASH: usize = 12;
 
+/// The length of the longest label.
+const LABEL_WIDTH: usize = 7;
+
 /// Of the JSON output.
 const SCHEMA: u32 = 1;
 
@@ -97,7 +100,11 @@ fn fetch(repo: &Repo) -> anyhow::Result<Vec<Unfetched>> {
 fn print_table(out: &mut impl Write, listing: &Listing) -> io::Result<()> {
     for branch in &listing.branches {
         let label = branch.label.name();
-        write!(out, "{label:<7}  {}", printable_line(&branch.name))?;
+        write!(
+            out,
+            "{label:<LABEL_WIDTH$}  {}",
+            printable_line(&branch.name)
+        )?;
         if let Label::New {
             dropped: Some(commit),
         } = branch.label

@@ -8,6 +8,9 @@ use std::process::{Command, Output};
 /// The oldest git with every option that this library uses: `fetch --no-prune-tags`.
 pub const MIN_GIT_VERSION: (u32, u32) = (2, 17);
 
+/// The exit status of `git config --get-regexp` when no key matches.
+const NO_KEY_MATCHES: i32 = 1;
+
 /// A repository, found once. The commands that are run in it later do not look at `GIT_DIR` or
 /// `GIT_WORK_TREE` again.
 pub struct Repo {
@@ -89,8 +92,7 @@ impl Repo {
             .git()
             .args(["config", "--null", "--get-regexp", key_regex])
             .output()?;
-        // 1: no key matches.
-        if output.status.code() == Some(1) {
+        if output.status.code() == Some(NO_KEY_MATCHES) {
             return Ok(Vec::new());
         }
         if !output.status.success() {

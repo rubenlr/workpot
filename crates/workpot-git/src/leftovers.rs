@@ -1,7 +1,8 @@
 //! Labels the local branches that are not protected.
 
-use crate::branches::{Branches, HEADS, LocalBranch, Skipped, Upstream};
+use crate::branches::{Branches, LocalBranch, Skipped, Upstream};
 use crate::reflog;
+use crate::refs::HEADS;
 use crate::repo::Repo;
 use crate::{Oid, Result};
 
@@ -75,9 +76,14 @@ pub fn list(repo: &Repo, branches: &Branches) -> Listing {
 
 fn judge(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Leftover> {
     let upstream = branches.own_upstream(branch);
-    let gone = upstream.is_some_and(Upstream::is_deleted);
     let label = if branches.unlanded(repo, branch.tip)?.is_empty() {
-        label_landed(repo, branches, &branch.name, gone)?
+        match label_by_reflog(repo, branches, &branch.name)? {
+            // A branch whose own upstream is gone had work, whatever its reflog shows.
+            Label::New { dropped: None } if upstream.is_some_and(Upstream::is_deleted) => {
+                Label::Merged
+            }
+            label => label,
+        }
     } else {
         label_unlanded(upstream)
     };
@@ -98,8 +104,8 @@ fn label_unlanded(own_upstream: Option<&Upstream>) -> Label {
     }
 }
 
-/// The label of a branch without unlanded commits. `gone`: its own upstream was deleted.
-fn label_landed(repo: &Repo, branches: &Branches, name: &str, gone: bool) -> Result<Label> {
+/// The label of a branch without unlanded commits, as far as its reflog tells.
+fn label_by_reflog(repo: &Repo, branches: &Branches, name: &str) -> Result<Label> {
     let mut made_commit = false;
     for entry in reflog::entries(repo, &format!("{HEADS}{name}"))? {
         if entry.made_commit() {
@@ -112,7 +118,7 @@ fn label_landed(repo: &Repo, branches: &Branches, name: &str, gone: bool) -> Res
             });
         }
     }
-    Ok(if gone || made_commit {
+    Ok(if made_commit {
         Label::Merged
     } else {
         Label::New { dropped: None }
