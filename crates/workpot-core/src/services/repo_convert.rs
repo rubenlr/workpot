@@ -3,7 +3,6 @@ use crate::domain::{BRANCH_UNBORN, Config, RepoRecord};
 use crate::error::{Result, WorkpotError};
 use crate::infra::db::DbPool;
 use crate::infra::git::{self, SyncBlocker};
-use crate::infra::unattended::{self, printable};
 use crate::services::catalog::{self, is_bare_repo};
 use git2::Repository;
 use rusqlite::{Connection, params};
@@ -16,6 +15,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use workpot_git::unattended::{self, printable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

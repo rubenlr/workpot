@@ -1,12 +1,12 @@
 //! Shows notifications on the desktop of the user, with the program that the system has for that.
 
 use crate::infra::remote_provider::{Wanted, resolve_cli};
-use crate::infra::unattended::{self, Patience, printable_line};
 use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 use thiserror::Error;
+use workpot_git::unattended::{self, Patience, printable_line};
 
 /// Both programs hand the text to the system and end within a second.
 const TIME_LIMIT: Duration = Duration::from_secs(10);

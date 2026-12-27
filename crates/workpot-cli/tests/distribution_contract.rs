@@ -81,14 +81,16 @@ fn cli_dependencies_exclude_update_crates() {
 
 /// Everything that ships is in the `workpot` binary, which cargo alone can build.
 #[test]
-fn workspace_is_the_three_crates_of_the_binary() {
+fn workspace_is_the_four_crates_of_the_binary() {
     let manifest = read_repo_file("Cargo.toml");
     let members = manifest
         .lines()
         .find_map(|line| line.strip_prefix("members = "));
     assert_eq!(
         members,
-        Some(r#"["crates/workpot-core", "crates/workpot-service", "crates/workpot-cli"]"#)
+        Some(
+            r#"["crates/workpot-git", "crates/workpot-core", "crates/workpot-service", "crates/workpot-cli"]"#
+        )
     );
     assert_path_missing("package.json");
 }
@@ -345,7 +347,12 @@ fn version_file_and_cargo_agree() {
 #[test]
 fn crates_do_not_repeat_the_workspace_version() {
     assert!(read_repo_file(".tagpr").contains("versionFile = version,Cargo.toml\n"));
-    for name in ["workpot-core", "workpot-service", "workpot-cli"] {
+    for name in [
+        "workpot-git",
+        "workpot-core",
+        "workpot-service",
+        "workpot-cli",
+    ] {
         let manifest = read_repo_file(&format!("crates/{name}/Cargo.toml"));
         assert!(
             manifest.contains("\nversion.workspace = true\n"),
@@ -355,6 +362,16 @@ fn crates_do_not_repeat_the_workspace_version() {
             assert!(!line.contains("version"), "{name}: {line}");
         }
     }
+}
+
+/// Others are to use the library without Workpot. Cargo alone would allow a dev-dependency on it.
+#[test]
+fn workpot_git_stands_alone_and_is_not_published() {
+    let manifest = read_repo_file("crates/workpot-git/Cargo.toml");
+    assert!(manifest.contains("\npublish.workspace = true\n"));
+    assert!(manifest.contains("\n[lints]\nworkspace = true\n"));
+    assert!(!manifest.contains("path ="), "depends on a local crate");
+    assert!(read_repo_file("Cargo.toml").contains("\npublish = false\n"));
 }
 
 #[test]

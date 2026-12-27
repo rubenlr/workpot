@@ -3,10 +3,10 @@
 use crate::domain::Config;
 use crate::domain::config::{ClonePolicy, RemoteSource};
 use crate::error::Result;
-use crate::infra::unattended::printable;
 use crate::services::remote_catalog::{CLONED_EXISTS, LastRun, last_run};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use workpot_git::unattended::printable;
 
 const RUN_OK: &str = "ok";
 

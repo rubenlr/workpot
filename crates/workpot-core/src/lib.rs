@@ -36,11 +36,11 @@ pub use crate::domain::GitState;
 pub use crate::domain::RepoRecord;
 pub use crate::error::{Result, WorkpotError};
 pub use crate::infra::repo_turn::RepoTurn;
-pub use crate::infra::unattended::{printable, printable_line};
 pub use crate::services::branches::{BranchListItem, BranchTracking};
 pub use crate::services::repo_priority::{SectionedRepos, section_sort};
 pub use crate::services::repo_sync::{SyncDirection, SyncedBranch, sync_branch};
 pub use crate::services::resolve::{ResolveError, resolve_repo_identifier};
+pub use workpot_git::unattended::{printable, printable_line};
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

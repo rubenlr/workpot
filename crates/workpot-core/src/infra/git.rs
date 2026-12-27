@@ -4,48 +4,8 @@ use git2::{
     ErrorCode, IndexEntryExtendedFlag, IndexEntryFlag, Repository, RepositoryState, Status,
     StatusOptions,
 };
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-/// Clear hook-injected `GIT_*` so a subprocess uses its `-C`/cwd repo, not the parent checkout.
-///
-/// A git hook sets `GIT_DIR` / `GIT_WORK_TREE` on the test process; without scrubbing,
-/// `git -C {path} fetch` can succeed against the wrong repo and leave remotes empty.
-pub fn scrub_git_env(cmd: &mut Command) {
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-    ] {
-        cmd.env_remove(key);
-    }
-}
-
-fn program_is_git(program: &str) -> bool {
-    Path::new(program)
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name == "git" || name.eq_ignore_ascii_case("git.exe"))
-}
-
-/// Scrub hook `GIT_*` and, for `git`, allow bare repos under `safe.bareRepository=explicit`.
-///
-/// Newer git may set `safe.bareRepository=explicit`, which rejects even `git -C <bare> …`
-/// unless `--git-dir` is used. Workpot routinely targets bare repos; `-c safe.bareRepository=all`
-/// keeps fetch/convert/sync working. Git takes no lock that it can do without.
-pub fn prepare_git_command(cmd: &mut Command, program: &str) {
-    scrub_git_env(cmd);
-    if program_is_git(program) {
-        cmd.args(["-c", "safe.bareRepository=all"]);
-        // `git status` would otherwise lock the index to refresh it, and make a commit that the
-        // user runs at the same time fail.
-        cmd.env("GIT_OPTIONAL_LOCKS", "0");
-    }
-}
+pub use workpot_git::unattended::{prepare_git_command, scrub_git_env};
 
 /// Canonical absolute path to the shared git directory (D-05).
 pub fn resolve_git_common_dir(path: &Path) -> Result<PathBuf> {

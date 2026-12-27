@@ -10,4 +10,3 @@ pub mod paths;
 pub mod remote_provider;
 pub(crate) mod repo_turn;
 pub mod store;
-pub(crate) mod unattended;

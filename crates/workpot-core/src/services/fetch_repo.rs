@@ -1,7 +1,7 @@
-use crate::infra::unattended::{self, Patience};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
+use workpot_git::unattended::{self, Patience};
 
 /// Longer than any fetch that gets somewhere. Ends one whose connection is dead.
 const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);

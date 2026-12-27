@@ -1,7 +1,7 @@
 //! Runs commands, mostly git, where nobody can answer a question. They fail instead of waiting.
 
-use crate::infra::git::prepare_git_command;
 use rustix::process::{Pid, Signal, kill_process_group};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
@@ -22,34 +22,73 @@ const TIME_TO_CLEAN_UP: Duration = Duration::from_secs(2);
 
 /// How long to wait for a command that could hang, such as one that uses the network.
 #[derive(Clone, Copy)]
-pub(crate) struct Patience<'a> {
+pub struct Patience<'a> {
     pub limit: Duration,
     /// Asked again and again while the command runs.
     pub wanted: &'a dyn Fn() -> bool,
 }
 
-pub(crate) struct Finished {
+pub struct Finished {
     pub status: ExitStatus,
     /// The end of what the command printed on both outputs, safe to show and to log.
     pub printed: String,
 }
 
+/// Clear hook-injected `GIT_*` so a subprocess uses its `-C`/cwd repo, not the parent checkout.
+///
+/// A git hook sets `GIT_DIR` / `GIT_WORK_TREE` on the test process; without scrubbing,
+/// `git -C {path} fetch` can succeed against the wrong repo and leave remotes empty.
+pub fn scrub_git_env(cmd: &mut Command) {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
+fn program_is_git(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name == "git" || name.eq_ignore_ascii_case("git.exe"))
+}
+
+/// Scrub hook `GIT_*` and, for `git`, allow bare repos under `safe.bareRepository=explicit`.
+///
+/// Newer git may set `safe.bareRepository=explicit`, which rejects even `git -C <bare> …`
+/// unless `--git-dir` is used. Callers can target bare repos; `-c safe.bareRepository=all` keeps git
+/// working in them. Git takes no lock that it can do without.
+pub fn prepare_git_command(cmd: &mut Command, program: &str) {
+    scrub_git_env(cmd);
+    if program_is_git(program) {
+        cmd.args(["-c", "safe.bareRepository=all"]);
+        // `git status` would otherwise lock the index to refresh it, and make a commit that the
+        // user runs at the same time fail.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+}
+
 /// `git` with no terminal, no editor and no prompt.
-pub(crate) fn git() -> Command {
+pub fn git() -> Command {
     let mut command = Command::new("git");
     prepare_git_command(&mut command, "git");
     forbid_questions(&mut command);
     command
 }
 
-pub(crate) fn git_in(folder: &Path) -> Command {
+pub fn git_in(folder: &Path) -> Command {
     let mut command = git();
     command.arg("-C").arg(folder);
     command
 }
 
 /// Take away every way to ask the user something, except programs that git is configured to use.
-pub(crate) fn forbid_questions(command: &mut Command) {
+pub fn forbid_questions(command: &mut Command) {
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
@@ -72,7 +111,7 @@ pub(crate) fn forbid_questions(command: &mut Command) {
 }
 
 /// For git commands that no user waits for: a credential manager must not open a window.
-pub(crate) fn expect_nobody(command: &mut Command) {
+pub fn expect_nobody(command: &mut Command) {
     command.env("GCM_INTERACTIVE", "never");
 }
 
@@ -80,7 +119,7 @@ pub(crate) fn expect_nobody(command: &mut Command) {
 ///
 /// Leaves it alone when the user has a command of their own for it: that one would be replaced.
 /// It has no terminal to ask on either. `repo` is `None` for one that is still to be cloned.
-pub(crate) fn use_ssh_batch_mode(command: &mut Command, repo: Option<&Path>) {
+pub fn use_ssh_batch_mode(command: &mut Command, repo: Option<&Path>) {
     if !has_own_ssh_command(repo) {
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
@@ -112,12 +151,12 @@ fn has_own_ssh_command(repo: Option<&Path>) -> bool {
 }
 
 /// Run a command that [`forbid_questions`] has prepared, for as long as it takes.
-pub(crate) fn run(command: Command) -> io::Result<Finished> {
+pub fn run(command: Command) -> io::Result<Finished> {
     run_and_wait(command, Child::wait)
 }
 
 /// As [`run`], but ends the command when the patience does. That is an error.
-pub(crate) fn run_within(command: Command, patience: Patience<'_>) -> io::Result<Finished> {
+pub fn run_within(command: Command, patience: Patience<'_>) -> io::Result<Finished> {
     run_and_wait(command, |child| wait_within(child, patience))
 }
 
@@ -144,7 +183,7 @@ fn run_and_wait(
 }
 
 /// Run a command that [`forbid_questions`] has prepared, and return all of its output.
-pub(crate) fn output_within(mut command: Command, patience: Patience<'_>) -> io::Result<Output> {
+pub fn output_within(mut command: Command, patience: Patience<'_>) -> io::Result<Output> {
     // Files, because nobody would read from pipes while this waits.
     let (mut stdout, mut stderr) = (tempfile::tempfile()?, tempfile::tempfile()?);
     command
@@ -289,7 +328,7 @@ fn skip_ansi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
 
 /// Replace what may be a password or a token in every URL: the user part, and parameters whose
 /// name says so. Rather too much than too little.
-pub(crate) fn redact_urls(text: &str) -> String {
+fn redact_urls(text: &str) -> String {
     const SCHEME_END: &str = "://";
     let mut redacted = String::with_capacity(text.len());
     let mut rest = text;
@@ -376,9 +415,10 @@ mod tests {
     fn command_that_hangs_is_ended_with_all_that_it_has_started() {
         let dir = tempfile::tempdir().expect("tempdir");
         let pid_file = dir.path().join("pid");
-        // The shell cleans up, as git does with its locks.
+        // The shell cleans up, as git does with its locks. It must not reach the end of the script:
+        // bash 3.2, the `sh` of macOS, can then drop a signal that still waits for its trap.
         let script = format!(
-            "trap 'touch {0}/clean; exit 1' TERM; sleep 60 & echo $! > {0}/new; mv {0}/new {0}/pid; wait",
+            "trap 'touch {0}/clean; exit 1' TERM; sleep 60 & echo $! > {0}/new; mv {0}/new {0}/pid; while :; do wait; sleep 0.1; done",
             dir.path().display()
         );
         let started = Instant::now();
@@ -490,6 +530,36 @@ mod tests {
         assert_eq!(value("GIT_TERMINAL_PROMPT"), Some(Some("0".as_ref())));
         assert_eq!(value("SSH_ASKPASS_REQUIRE"), Some(Some("never".as_ref())));
         assert_eq!(value("GIT_ASKPASS"), Some(None), "taken away");
+    }
+
+    #[test]
+    fn only_git_gets_its_settings_and_every_program_loses_the_repo_of_a_hook() {
+        for (program, is_git) in [("git", true), ("/usr/bin/git", true), ("gh", false)] {
+            let mut command = Command::new(program);
+            prepare_git_command(&mut command, program);
+            let value = |name: &str| {
+                let mut envs = command.get_envs();
+                envs.find(|(key, _)| *key == name).map(|(_, v)| v)
+            };
+            for name in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_COMMON_DIR",
+            ] {
+                assert_eq!(value(name), Some(None), "{program}: {name}");
+            }
+            let args: Vec<_> = command.get_args().collect();
+            if is_git {
+                assert_eq!(args, ["-c", "safe.bareRepository=all"], "{program}");
+                assert_eq!(value("GIT_OPTIONAL_LOCKS"), Some(Some("0".as_ref())));
+            } else {
+                assert!(args.is_empty(), "{program}: {args:?}");
+                assert_eq!(value("GIT_OPTIONAL_LOCKS"), None, "{program}");
+            }
+        }
     }
 
     #[test]
