@@ -3,6 +3,11 @@
 use super::{Finder, Subject};
 use crate::refs::{HEADS, REMOTES};
 
+/// Where git keeps tags.
+const TAGS: &str = "refs/tags/";
+/// Git reads no shorter word as the hash of a commit.
+const SHORTEST_HASH: usize = 4;
+
 /// The branches in the first line of a merge message, as git and the hosts write them.
 pub(super) fn named_in_subject(subject: &str) -> Vec<String> {
     let mut words = subject.split_whitespace();
@@ -10,20 +15,8 @@ pub(super) fn named_in_subject(subject: &str) -> Vec<String> {
         return Vec::new();
     }
     let words: Vec<&str> = words.collect();
-    // `Merge pull request #1 from owner/branch`, or `... from branch to target`.
     if words.starts_with(&["pull", "request"]) {
-        let Some(at) = words.iter().position(|word| *word == "from") else {
-            return Vec::new();
-        };
-        let Some(from) = words.get(at + 1) else {
-            return Vec::new();
-        };
-        let name = if words.get(at + 2) == Some(&"to") {
-            Some(*from)
-        } else {
-            from.split_once('/').map(|(_, branch)| branch)
-        };
-        return name.map(str::to_string).into_iter().collect();
+        return pull_request_branch(&words).into_iter().collect();
     }
     // `Merge branch 'a', tag 'v1' and remote-tracking branch 'origin/b' into c`.
     let mut names = Vec::new();
@@ -35,30 +28,40 @@ pub(super) fn named_in_subject(subject: &str) -> Vec<String> {
         match word {
             "branch" | "branches" => of_a_branch = true,
             "tag" | "tags" | "commit" | "commits" => of_a_branch = false,
-            _ => {
-                let quoted = word
-                    .trim_end_matches(',')
-                    .strip_prefix('\'')
-                    .and_then(|rest| rest.strip_suffix('\''));
-                if let Some(name) = quoted.filter(|_| of_a_branch) {
-                    names.push(name.to_string());
-                }
-            }
+            _ => names.extend(quoted(word).filter(|_| of_a_branch).map(str::to_string)),
         }
     }
     names
+}
+
+/// `'a'` or `'a',` as `a`.
+fn quoted(word: &str) -> Option<&str> {
+    let word = word.trim_end_matches(',');
+    word.strip_prefix('\'')?.strip_suffix('\'')
+}
+
+/// The branch of `Merge pull request #1 from owner/branch`, or of `... from branch to target`.
+fn pull_request_branch(words: &[&str]) -> Option<String> {
+    let at = words.iter().position(|word| *word == "from")?;
+    let from = words.get(at + 1)?;
+    let name = if words.get(at + 2) == Some(&"to") {
+        Some(*from)
+    } else {
+        from.split_once('/').map(|(_, branch)| branch)
+    };
+    name.map(str::to_string)
 }
 
 /// The remote and the refs among the arguments of a `merge` or a `pull`: without the options,
 /// and without the values of those that take the next word.
 fn refs_of<'m>(words: impl Iterator<Item = &'m str>) -> Vec<&'m str> {
     let mut refs = Vec::new();
-    let mut value = false;
+    let mut takes_value = false;
     for word in words {
-        if value {
-            value = false;
+        if takes_value {
+            takes_value = false;
         } else if word.starts_with('-') {
-            value = matches!(word, "-s" | "--strategy" | "-X" | "--strategy-option");
+            takes_value = matches!(word, "-s" | "--strategy" | "-X" | "--strategy-option");
         } else {
             refs.push(word);
         }
@@ -112,12 +115,9 @@ impl Finder<'_> {
         let history = self.repo.history();
         let expression = written.contains(['~', '^', ':']) || written.contains("@{");
         let tag = history
-            .find_reference(&format!(
-                "refs/tags/{}",
-                written.trim_start_matches("refs/tags/")
-            ))
+            .find_reference(&format!("{TAGS}{}", written.trim_start_matches(TAGS)))
             .is_ok();
-        let commit = written.len() >= 4
+        let commit = written.len() >= SHORTEST_HASH
             && written.bytes().all(|byte| byte.is_ascii_hexdigit())
             && history.revparse_single(written).is_ok();
         !(expression || tag || commit || matches!(written, "HEAD" | "FETCH_HEAD" | "ORIG_HEAD"))

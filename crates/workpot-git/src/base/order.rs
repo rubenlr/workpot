@@ -5,7 +5,7 @@
 //! targets, then the source, then the joined ones in the order of their merges. Branches that are
 //! each other's base have no order.
 
-use super::direct::{Direct, Link};
+use super::link::Link;
 use super::{Ambiguity, Base, Behind, Doubt, Finder, Graph, Subject, short_name};
 use crate::Result;
 use std::collections::{BTreeSet, VecDeque};
@@ -22,58 +22,60 @@ impl Finder<'_> {
     pub(super) fn graph(&mut self, subject: &Subject, explicit: &[&str]) -> Result<Graph> {
         let mut path: Vec<String> = subject.name.iter().cloned().collect();
         let direct = self.direct(subject, explicit, &path)?;
-        let direct = self.replaced(subject, &direct, &mut path)?;
+        let direct = self.without_finished(subject, &direct, &mut path)?;
         let links = &direct.links;
         let mut below = Vec::new();
         for link in links {
             below.push(self.below(subject, &link.branch)?);
         }
-        let under: Vec<Vec<usize>> = below
-            .iter()
-            .enumerate()
-            .map(|(at, below)| {
-                (0..links.len())
-                    .filter(|other| *other != at && below.names.contains(&links[*other].branch))
-                    .collect()
-            })
-            .collect();
+        let layers = Layers::new(links, &below);
         let mut ambiguous = direct.ambiguous.clone();
         ambiguous.extend(self.order_doubts(subject, links, &below));
         Ok(Graph {
-            bases: self.bases(links, &under)?,
+            bases: self.bases(&layers)?,
             ambiguous,
-            unordered: unordered(subject, links, &below, &under),
+            unordered: unordered(subject, &below, &layers),
             notes: direct.notes,
         })
     }
 
     /// The names of the branches below `name`. R ends the way down.
     fn below(&mut self, subject: &Subject, name: &str) -> Result<Below> {
-        let own = subject.remote.as_deref();
-        let default = self.default_name(own).map(str::to_string);
+        let default = self
+            .default_name(subject.remote.as_deref())
+            .map(str::to_string);
         let mut below = Below::default();
         let mut queue = VecDeque::from([name.to_string()]);
         let mut seen = BTreeSet::from([name.to_string()]);
         while let Some(branch) = queue.pop_front() {
-            let next: Vec<String> = if self.is_target(&branch) {
+            let next = if self.is_target(&branch) {
                 default.iter().filter(|d| **d != branch).cloned().collect()
             } else if self.branches.is_protected(&branch) {
                 Vec::new()
             } else {
-                let mut path = vec![branch.clone()];
-                let direct = self.direct_of(&branch, own, &path)?;
-                let theirs: Direct = self.replaced(subject, &direct, &mut path)?;
-                below.doubts.extend(theirs.ambiguous);
-                theirs.links.into_iter().map(|link| link.branch).collect()
+                self.bases_of(subject, &branch, &mut below.doubts)?
             };
-            for lower in next {
-                below.names.insert(lower.clone());
-                if Some(&lower) != subject.name.as_ref() && seen.insert(lower.clone()) {
-                    queue.push_back(lower);
-                }
-            }
+            below.names.extend(next.iter().cloned());
+            queue.extend(
+                next.into_iter()
+                    .filter(|l| Some(l) != subject.name.as_ref() && seen.insert(l.clone())),
+            );
         }
         Ok(below)
+    }
+
+    /// The names of the bases of `branch`, which is neither a target nor protected.
+    fn bases_of(
+        &mut self,
+        subject: &Subject,
+        branch: &str,
+        doubts: &mut Vec<Ambiguity>,
+    ) -> Result<Vec<String>> {
+        let mut path = vec![branch.to_string()];
+        let direct = self.direct_of(branch, subject.remote.as_deref(), &path)?;
+        let theirs = self.without_finished(subject, &direct, &mut path)?;
+        doubts.extend(theirs.ambiguous);
+        Ok(theirs.links.into_iter().map(|link| link.branch).collect())
     }
 
     /// Where the bases of a base are not clear, another base of R may be below it.
@@ -103,18 +105,19 @@ impl Finder<'_> {
     }
 
     /// In the order of rule 7.
-    fn bases(&mut self, links: &[Link], under: &[Vec<usize>]) -> Result<Vec<Base>> {
-        // Strictly below: not each other's base.
-        let lower = |of: usize| {
-            under[of]
-                .iter()
-                .copied()
-                .filter(move |other| !under[*other].contains(&of))
-        };
-        let name = |at: usize| short_name(&links[at].refname).to_string();
-        let mut left: Vec<usize> = (0..links.len()).collect();
+    fn bases(&self, layers: &Layers<'_>) -> Result<Vec<Base>> {
+        self.merge_order(layers)
+            .into_iter()
+            .map(|at| self.base(layers, at))
+            .collect()
+    }
+
+    /// Bases below others first. Those that are not below each other: targets, then the source,
+    /// then the joined ones in the order of their merges.
+    fn merge_order(&self, layers: &Layers<'_>) -> Vec<usize> {
+        let mut left: Vec<usize> = (0..layers.links.len()).collect();
         left.sort_by_key(|at| {
-            let link = &links[*at];
+            let link = &layers.links[*at];
             (
                 !self.is_target(&link.branch),
                 link.joined,
@@ -122,61 +125,107 @@ impl Finder<'_> {
                 link.branch.clone(),
             )
         });
-        let mut bases = Vec::new();
+        let mut order = Vec::new();
         while !left.is_empty() {
             let next = left
                 .iter()
-                .position(|at| lower(*at).all(|other| !left.contains(&other)))
+                .position(|at| {
+                    layers
+                        .strictly_below(*at)
+                        .all(|other| !left.contains(&other))
+                })
                 .unwrap_or(0);
-            let at = left.remove(next);
-            let link = &links[at];
-            let mut behind = Vec::new();
-            for other in lower(at) {
-                let history = self.repo.history();
-                let commits = history.graph_ahead_behind(link.tip, links[other].tip)?.1;
-                if commits > 0 {
-                    behind.push(Behind {
-                        name: name(other),
-                        commits,
-                    });
-                }
-            }
-            bases.push(Base {
-                name: name(at),
-                refname: link.refname.clone(),
-                tip: link.tip,
-                fork: link.fork,
-                reason: link.reason.clone(),
-                finished: link.finished.clone(),
-                top: (0..links.len()).all(|upper| lower(upper).all(|other| other != at)),
-                below: lower(at).map(name).collect(),
-                behind,
-            });
+            order.push(left.remove(next));
         }
-        Ok(bases)
+        order
+    }
+
+    /// The base at `at`, with what is below it, whether it is a top base, and what it is behind.
+    fn base(&self, layers: &Layers<'_>, at: usize) -> Result<Base> {
+        let link = &layers.links[at];
+        let mut behind = Vec::new();
+        for other in layers.strictly_below(at) {
+            let history = self.repo.history();
+            let commits = history
+                .graph_ahead_behind(link.tip, layers.links[other].tip)?
+                .1;
+            if commits > 0 {
+                behind.push(Behind {
+                    name: layers.name(other),
+                    commits,
+                });
+            }
+        }
+        Ok(Base {
+            name: layers.name(at),
+            refname: link.refname.clone(),
+            tip: link.tip,
+            fork: link.fork,
+            reason: link.reason.clone(),
+            finished: link.finished.clone(),
+            top: layers.is_top(at),
+            below: layers
+                .strictly_below(at)
+                .map(|other| layers.name(other))
+                .collect(),
+            behind,
+        })
+    }
+}
+
+/// The bases of R, and which of them are below which. They are told apart by their place.
+struct Layers<'l> {
+    links: &'l [Link],
+    under: Vec<Vec<usize>>,
+}
+
+impl<'l> Layers<'l> {
+    /// `below` says for each of `links` which branches are below it.
+    fn new(links: &'l [Link], below: &[Below]) -> Self {
+        let under = below
+            .iter()
+            .enumerate()
+            .map(|(at, below)| {
+                (0..links.len())
+                    .filter(|other| *other != at && below.names.contains(&links[*other].branch))
+                    .collect()
+            })
+            .collect();
+        Self { links, under }
+    }
+
+    /// The [`Base::name`] of the one at `at`.
+    fn name(&self, at: usize) -> String {
+        short_name(&self.links[at].refname).to_string()
+    }
+
+    /// The bases below `of` that it is not below itself: not each other's base.
+    fn strictly_below(&self, of: usize) -> impl Iterator<Item = usize> {
+        self.under[of]
+            .iter()
+            .copied()
+            .filter(move |other| !self.under[*other].contains(&of))
+    }
+
+    /// Below no other base of R.
+    fn is_top(&self, at: usize) -> bool {
+        (0..self.links.len()).all(|upper| self.strictly_below(upper).all(|other| other != at))
     }
 }
 
 /// The branches that are each other's base: two bases of R, or R and a base.
-fn unordered(
-    subject: &Subject,
-    links: &[Link],
-    below: &[Below],
-    under: &[Vec<usize>],
-) -> Vec<Vec<String>> {
-    let name = |at: usize| short_name(&links[at].refname).to_string();
+fn unordered(subject: &Subject, below: &[Below], layers: &Layers<'_>) -> Vec<Vec<String>> {
     let mut unordered = Vec::new();
-    for at in 0..links.len() {
+    for (at, under) in layers.under.iter().enumerate() {
         if let Some(own) = &subject.name
             && below[at].names.contains(own)
         {
-            unordered.push(vec![own.clone(), name(at)]);
+            unordered.push(vec![own.clone(), layers.name(at)]);
         }
-        for other in under[at].iter().filter(|other| **other > at) {
-            if under[*other].contains(&at) {
-                unordered.push(vec![name(at), name(*other)]);
-            }
-        }
+        let each_other = under
+            .iter()
+            .filter(|other| **other > at && layers.under[**other].contains(&at));
+        unordered.extend(each_other.map(|other| vec![layers.name(at), layers.name(*other)]));
     }
     unordered
 }

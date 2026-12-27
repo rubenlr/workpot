@@ -62,11 +62,18 @@ pub(super) struct Tips {
     pub(super) earlier: Vec<Oid>,
 }
 
+impl Tips {
+    /// The current ones, then the earlier ones.
+    pub(super) fn all(&self) -> impl Iterator<Item = Oid> {
+        self.current.iter().chain(&self.earlier).copied()
+    }
+}
+
 impl BranchReflog {
     pub(super) fn created_from(&self, name: &str) -> bool {
-        self.created.as_ref().is_some_and(|created| {
-            created.from.strip_prefix(HEADS).unwrap_or(&created.from) == name
-        })
+        self.created
+            .as_ref()
+            .is_some_and(|created| without_heads(&created.from) == name)
     }
 }
 
@@ -103,7 +110,7 @@ impl Finder<'_> {
 
     /// Whether a commit was made on R. Without a reflog that cannot be told, so it was.
     pub(super) fn committed(&mut self, subject: &Subject) -> Result<bool> {
-        match subject.name.as_deref().filter(|_| subject.local) {
+        match subject.local_name() {
             Some(name) => Ok(self.branch_reflog(name)?.committed),
             None => Ok(true),
         }
@@ -132,6 +139,12 @@ impl Finder<'_> {
             log.committed |= entry.made_commit();
             merge_of(entry, &mut log);
         }
+        self.rewrites(&entries, tip, &mut log)?;
+        Ok(log)
+    }
+
+    /// Rewritten parent: what an amend or a rebase replaced, and what was taken off the branch.
+    fn rewrites(&mut self, entries: &[Entry], tip: Oid, log: &mut BranchReflog) -> Result<()> {
         // Newest first. What is older than a copy happened to the other branch.
         for entry in entries.iter().take_while(|entry| !entry.copied()) {
             let moved = !entry.old.is_zero() && entry.old != entry.new;
@@ -155,7 +168,7 @@ impl Finder<'_> {
                 log.taken_off.extend(dropped);
             }
         }
-        Ok(log)
+        Ok(())
     }
 
     /// Whether a rebase replaced commits, and did not only move the branch elsewhere: one of the
@@ -186,12 +199,12 @@ impl Finder<'_> {
                 return Ok(());
             }
             if let Some((from, _)) = between(&entry.message, "Branch: copied ") {
-                first_name = from.strip_prefix(HEADS).unwrap_or(from);
+                first_name = without_heads(from);
                 log.copied_from
                     .get_or_insert_with(|| first_name.to_string());
             }
             if let Some((from, _)) = between(&entry.message, "Branch: renamed ") {
-                first_name = from.strip_prefix(HEADS).unwrap_or(from);
+                first_name = without_heads(from);
                 log.renamed_from.push(first_name.to_string());
             }
         }
@@ -247,6 +260,11 @@ impl Finder<'_> {
         }
         Ok(worktrees)
     }
+}
+
+/// `refs/heads/feat` as `feat`. Anything else stays as it is.
+fn without_heads(written: &str) -> &str {
+    written.strip_prefix(HEADS).unwrap_or(written)
 }
 
 /// What the entry says was merged: `merge x: ...`, `pull origin x: ...`.

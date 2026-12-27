@@ -15,9 +15,35 @@ pub(super) enum Pick {
     Diverged(Vec<RemoteBranch>),
 }
 
+/// The one ref that stands for a branch name.
+pub(super) struct Resolved {
+    /// The name of the branch, without a remote.
+    pub(super) branch: String,
+    pub(super) refname: String,
+    pub(super) tip: Oid,
+}
+
+impl Resolved {
+    pub(super) fn local(name: &str, tip: Oid) -> Self {
+        Self {
+            branch: name.to_string(),
+            refname: format!("{HEADS}{name}"),
+            tip,
+        }
+    }
+
+    pub(super) fn remote(branch: &RemoteBranch) -> Self {
+        Self {
+            branch: branch.name.clone(),
+            refname: remote_refname(branch),
+            tip: branch.tip,
+        }
+    }
+}
+
 /// The ref that speaks for a branch name.
 pub(super) enum Speaks {
-    One(String, Oid),
+    One(Resolved),
     Diverged(Vec<Candidate>),
     Nothing,
 }
@@ -29,44 +55,40 @@ impl Finder<'_> {
         branches: &[RemoteBranch],
         own: Option<&str>,
     ) -> Result<Option<Pick>> {
-        let mut heads: Vec<RemoteBranch> = Vec::new();
-        for branch in branches {
-            let mut covered = false;
-            for other in branches {
-                covered |= other.tip != branch.tip && self.contains(other.tip, branch.tip)?;
-            }
-            if !covered {
-                heads.push(branch.clone());
-            }
-        }
+        let tips: Vec<Oid> = branches.iter().map(|branch| branch.tip).collect();
+        let uncovered = self.uncovered(&tips)?;
+        let heads: Vec<&RemoteBranch> = branches
+            .iter()
+            .filter(|branch| uncovered.contains(&branch.tip))
+            .collect();
         let chosen = preferred_remotes(own)
             .find_map(|remote| heads.iter().find(|head| head.remote == remote));
         if let Some(chosen) = chosen {
-            return Ok(Some(Pick::One(chosen.clone())));
+            return Ok(Some(Pick::One((*chosen).clone())));
         }
         let Some(first) = heads.first() else {
             return Ok(None);
         };
         Ok(Some(if heads.iter().all(|head| head.tip == first.tip) {
-            Pick::One(first.clone())
+            Pick::One((*first).clone())
         } else {
-            Pick::Diverged(heads)
+            Pick::Diverged(heads.into_iter().cloned().collect())
         }))
     }
 
-    /// The ref of the branch `name`, for R whose own upstream is on `own`.
-    pub(super) fn speaks(&mut self, r: Oid, name: &str, own: Option<&str>) -> Result<Speaks> {
+    /// The ref of the branch `name`, for R at `tip` whose own upstream is on `own`.
+    pub(super) fn speaks(&mut self, tip: Oid, name: &str, own: Option<&str>) -> Result<Speaks> {
         let group = self.group(name).cloned().unwrap_or_default();
-        if let Some(tip) = group.local
-            && !(self.is_target(name))
+        if let Some(local) = group.local
+            && !self.is_target(name)
         {
-            return Ok(Speaks::One(format!("{HEADS}{name}"), tip));
+            return Ok(Speaks::One(Resolved::local(name, local)));
         }
         Ok(match self.pick(&group.remotes, own)? {
-            Some(Pick::One(branch)) => Speaks::One(remote_refname(&branch), branch.tip),
-            Some(Pick::Diverged(branches)) => Speaks::Diverged(self.candidates(r, &branches)?),
-            None => group.local.map_or(Speaks::Nothing, |tip| {
-                Speaks::One(format!("{HEADS}{name}"), tip)
+            Some(Pick::One(branch)) => Speaks::One(Resolved::remote(&branch)),
+            Some(Pick::Diverged(branches)) => Speaks::Diverged(self.candidates(tip, &branches)?),
+            None => group.local.map_or(Speaks::Nothing, |local| {
+                Speaks::One(Resolved::local(name, local))
             }),
         })
     }

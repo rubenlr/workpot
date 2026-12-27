@@ -1,13 +1,14 @@
 //! Finished base: it is replaced by its own bases, and the fork commit stays the last commit that
 //! R shares with it. `catchup` needs both, or it replays the commits of the parent again.
 
-use super::direct::{Direct, Link};
-use super::{Ambiguity, Doubt, Finder, Note, Reason, Subject, candidate};
+use super::direct::Direct;
+use super::link::Link;
+use super::{Doubt, Finder, Note, Reason, Subject, candidate};
 use crate::Result;
 
 impl Finder<'_> {
     /// `direct` without finished bases. `path` is R and the finished branches on the way here.
-    pub(super) fn replaced(
+    pub(super) fn without_finished(
         &mut self,
         subject: &Subject,
         direct: &Direct,
@@ -20,11 +21,7 @@ impl Finder<'_> {
         };
         for link in &direct.links {
             if path.contains(&link.branch) {
-                if matches!(link.reason, Reason::Explicit(_)) {
-                    let mut cycle = path.clone();
-                    cycle.push(link.branch.clone());
-                    out.notes.push(Note::Cycle(cycle));
-                }
+                out.notes.extend(cycle(path, link));
                 continue;
             }
             // A protected branch is never finished.
@@ -34,44 +31,50 @@ impl Finder<'_> {
             }
             match self.finished(&link.branch) {
                 Ok(false) => self.add(&mut out, link.clone())?,
-                Ok(true) => self.pass(subject, link, path, &mut out)?,
+                Ok(true) => {
+                    let theirs = self.bases_of_finished(subject, link, path)?;
+                    self.take_over(&mut out, theirs)?;
+                }
                 Err(e) => {
                     self.not_judged(&link.branch, &e);
-                    out.ambiguous.push(Ambiguity {
-                        doubt: Doubt::Finished(link.branch.clone()),
-                        candidates: vec![candidate(&link.refname, Some(link.fork))],
-                    });
+                    let candidates = vec![candidate(&link.refname, Some(link.fork))];
+                    out.doubt(Doubt::Finished(link.branch.clone()), candidates);
                 }
             }
         }
         Ok(out)
     }
 
-    /// Put the bases of the finished branch `link` in its place.
-    fn pass(
+    /// What takes the place of the finished branch `link`: its own bases, with its fork commit.
+    fn bases_of_finished(
         &mut self,
         subject: &Subject,
         link: &Link,
         path: &mut Vec<String>,
-        out: &mut Direct,
-    ) -> Result<()> {
+    ) -> Result<Direct> {
         path.push(link.branch.clone());
         let theirs = self.direct_of(&link.branch, subject.remote.as_deref(), path)?;
-        let theirs = self.replaced(subject, &theirs, path)?;
+        let mut theirs = self.without_finished(subject, &theirs, path)?;
         path.pop();
-        for mut base in theirs.links {
+        for base in &mut theirs.links {
             base.fork = link.fork;
             base.position = link.position;
             base.joined = link.joined;
             base.finished.insert(0, link.branch.clone());
+        }
+        let candidates = theirs.ambiguous.iter_mut().flat_map(|a| &mut a.candidates);
+        for candidate in candidates {
+            candidate.fork = Some(link.fork);
+        }
+        Ok(theirs)
+    }
+
+    /// Puts what takes the place of a finished base into `out`.
+    fn take_over(&mut self, out: &mut Direct, theirs: Direct) -> Result<()> {
+        for base in theirs.links {
             self.add(out, base)?;
         }
-        for mut ambiguity in theirs.ambiguous {
-            for candidate in &mut ambiguity.candidates {
-                candidate.fork = Some(link.fork);
-            }
-            out.ambiguous.push(ambiguity);
-        }
+        out.ambiguous.extend(theirs.ambiguous);
         out.notes.extend(theirs.notes);
         Ok(())
     }
@@ -93,4 +96,13 @@ impl Finder<'_> {
         }
         Ok(())
     }
+}
+
+/// Explicit bases that lead back to a finished branch of `path` are a cycle, which is said. Any
+/// other base ends there without a word.
+fn cycle(path: &[String], link: &Link) -> Option<Note> {
+    matches!(link.reason, Reason::Explicit(_)).then(|| {
+        let cycle = path.iter().chain([&link.branch]).cloned().collect();
+        Note::Cycle(cycle)
+    })
 }

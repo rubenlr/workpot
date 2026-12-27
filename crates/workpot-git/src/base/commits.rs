@@ -44,6 +44,21 @@ impl Finder<'_> {
         Ok(tip == commit || self.repo.history().graph_descendant_of(tip, commit)?)
     }
 
+    /// The tips that no other one contains.
+    pub(super) fn uncovered(&self, tips: &[Oid]) -> Result<Vec<Oid>> {
+        let mut heads = Vec::new();
+        for tip in tips {
+            let mut covered = false;
+            for other in tips {
+                covered |= other != tip && self.contains(*other, *tip)?;
+            }
+            if !covered {
+                heads.push(*tip);
+            }
+        }
+        Ok(heads)
+    }
+
     /// The last commit of R that the branch with `tips` has too. With several merge bases, the
     /// one that leaves the fewest unlanded commits after it, then the fewest commits.
     pub(super) fn fork(&mut self, tip: Oid, tips: &[Oid]) -> Result<Option<Oid>> {

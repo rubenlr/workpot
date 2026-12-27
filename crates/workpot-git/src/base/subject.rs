@@ -1,10 +1,29 @@
 //! What R is: a local branch, a remote branch or a commit.
 
 use super::names::Speaks;
-use super::{Candidate, Finder, Subject};
+use super::{Candidate, Finder};
 use crate::refs::HEADS;
 use crate::unattended::printable;
 use crate::{Error, Oid, Result};
+
+/// What a base is looked for.
+#[derive(Debug, Clone)]
+pub(super) struct Subject {
+    pub(super) tip: Oid,
+    /// The name of the branch, without a remote. `None` for a commit.
+    pub(super) name: Option<String>,
+    /// A local branch: it has a config and a reflog of its own.
+    local: bool,
+    /// The remote of the own upstream, or of the remote branch.
+    pub(super) remote: Option<String>,
+}
+
+impl Subject {
+    /// The name of R, when it is a local branch.
+    pub(super) fn local_name(&self) -> Option<&str> {
+        self.name.as_deref().filter(|_| self.local)
+    }
+}
 
 impl Finder<'_> {
     /// R, as git reads `revision`.
@@ -63,11 +82,13 @@ impl Finder<'_> {
             return Ok(None);
         };
         Ok(match self.speaks(any, name, own)? {
-            Speaks::One(refname, tip) => Some(Ok(Subject {
-                tip,
+            Speaks::One(found) => Some(Ok(Subject {
+                tip: found.tip,
                 name: Some(name.to_string()),
                 local: false,
-                remote: self.tracking(&refname).map(|branch| branch.remote.clone()),
+                remote: self
+                    .tracking(&found.refname)
+                    .map(|branch| branch.remote.clone()),
             })),
             Speaks::Diverged(candidates) => Some(Err(candidates)),
             Speaks::Nothing => None,

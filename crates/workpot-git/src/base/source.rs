@@ -1,27 +1,32 @@
 //! Rule 3: the source is the branch that R was created from, according to the reflog. It is a
-//! base also when it contains R or has moved on.
+//! base also when it contains R or has moved on. When R was moved off it since, and it still has
+//! the commit that R was created at, that is a doubt.
 
-use super::direct::{Direct, Link};
+use super::direct::Direct;
+use super::link::Link;
 use super::{Finder, Note, Subject};
 use crate::{Oid, Result};
 use std::collections::HashSet;
 
+/// The branch that the reflog says R was created from.
+pub(super) struct Start {
+    pub(super) name: String,
+    /// The commit that R was created at.
+    pub(super) at: Oid,
+}
+
 /// What the reflog says about where R started.
 pub(super) enum Source {
-    Branch {
-        name: String,
-        /// The commit that R was created at.
-        at: Oid,
-    },
+    Branch(Start),
     /// The branch no longer exists.
-    Gone { name: String, at: Oid },
+    Gone(Start),
     /// Nothing, or a commit, a tag or another copy of R: rule 5 finds the source.
     Unsaid,
 }
 
 impl Finder<'_> {
     pub(super) fn source(&mut self, subject: &Subject) -> Result<Source> {
-        let Some(name) = subject.name.as_deref().filter(|_| subject.local) else {
+        let Some(name) = subject.local_name() else {
             return Ok(Source::Unsaid);
         };
         let log = self.branch_reflog(name)?;
@@ -36,9 +41,9 @@ impl Finder<'_> {
         Ok(if from == name {
             Source::Unsaid
         } else if self.group(&from).is_some() {
-            Source::Branch { name: from, at }
+            Source::Branch(Start { name: from, at })
         } else if self.may_be_a_branch(&created.from) {
-            Source::Gone { name: from, at }
+            Source::Gone(Start { name: from, at })
         } else {
             Source::Unsaid
         })
@@ -56,7 +61,7 @@ impl Finder<'_> {
             let Some(Ok(subject)) = self.subject_named(&current, None)? else {
                 break;
             };
-            let Source::Branch { name, .. } = self.source(&subject)? else {
+            let Source::Branch(Start { name, .. }) = self.source(&subject)? else {
                 break;
             };
             if name == of {
@@ -74,12 +79,12 @@ impl Finder<'_> {
         }
         let names: Vec<String> = self.branches.local.iter().map(|b| b.name.clone()).collect();
         for name in names {
-            let was = self
+            let had_the_name = self
                 .branch_reflog(&name)?
                 .renamed_from
                 .iter()
                 .any(|w| w == from);
-            if was && self.has(&name, at)? {
+            if had_the_name && self.has(&name, at)? {
                 return Ok(Some(name));
             }
         }
@@ -92,7 +97,7 @@ impl Finder<'_> {
             return Ok(false);
         }
         let tips = self.counted_tips(name)?;
-        for tip in tips.current.into_iter().chain(tips.earlier) {
+        for tip in tips.all() {
             if self.contains(tip, commit)? {
                 return Ok(true);
             }
@@ -102,7 +107,9 @@ impl Finder<'_> {
 
     /// Whether R was taken off the source since it was created: it lacks the commit it was
     /// created at, while the source, which is not finished, still has it.
-    pub(super) fn moved_off(&mut self, subject: &Subject, name: &str, at: Oid) -> Result<bool> {
+    pub(super) fn moved_off(&mut self, subject: &Subject, start: &Start) -> Result<bool> {
+        let Start { name, at } = start;
+        let at = *at;
         if self.repo.history().find_commit(at).is_err() || self.contains(subject.tip, at)? {
             return Ok(false);
         }
@@ -127,10 +134,11 @@ impl Finder<'_> {
     pub(super) fn gone_source(
         &mut self,
         subject: &Subject,
-        name: &str,
-        at: Oid,
+        start: &Start,
         direct: &mut Direct,
     ) -> Result<()> {
+        let Start { name, at } = start;
+        let at = *at;
         if self.repo.history().find_commit(at).is_err()
             || self.unlanded(at)?.is_empty()
             || !self.contains(subject.tip, at)?
@@ -138,21 +146,20 @@ impl Finder<'_> {
             return Ok(());
         }
         if self.proof(at)?.is_none() {
-            direct.notes.push(Note::SourceGone {
-                name: name.to_string(),
-            });
+            direct.notes.push(Note::SourceGone { name: name.clone() });
             return Ok(());
         }
         for link in &mut direct.links {
             if self.contains(at, link.fork)? {
-                past(link, name, at);
+                begin_after(link, name, at);
             }
         }
         Ok(())
     }
 }
 
-fn past(link: &mut Link, name: &str, at: Oid) {
+/// The work of R begins after `at`, the last commit of the finished source `name`.
+fn begin_after(link: &mut Link, name: &str, at: Oid) {
     link.fork = at;
     link.finished.insert(0, name.to_string());
 }

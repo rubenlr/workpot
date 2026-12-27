@@ -1,29 +1,14 @@
 //! The bases of one branch as rules 1 to 5 give them, before a finished one is replaced by its
 //! own bases and before they are put in order.
 
-use super::joined::Merge;
-use super::link::Wanted;
+use super::link::{Link, Wanted};
+use super::names::Speaks;
 use super::nearest::Chosen;
 use super::source::Source;
-use super::{Ambiguity, Doubt, Finder, Note, Reason, Subject, candidate};
+use super::{Ambiguity, Candidate, Doubt, Finder, Note, Reason, Subject, candidate};
+use crate::Result;
 use crate::branches::Skipped;
-use crate::{Oid, Result};
 use std::rc::Rc;
-
-/// One base.
-#[derive(Debug, Clone)]
-pub(super) struct Link {
-    /// The name of the branch, without a remote.
-    pub(super) branch: String,
-    pub(super) refname: String,
-    pub(super) tip: Oid,
-    pub(super) fork: Oid,
-    pub(super) reason: Reason,
-    pub(super) position: usize,
-    /// It sorts with the joined bases, after the source. An explicit one does too.
-    pub(super) joined: bool,
-    pub(super) finished: Vec<String>,
-}
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Direct {
@@ -31,6 +16,12 @@ pub(super) struct Direct {
     pub(super) ambiguous: Vec<Ambiguity>,
     pub(super) notes: Vec<Note>,
     pub(super) unjudged: Vec<Skipped>,
+}
+
+impl Direct {
+    pub(super) fn doubt(&mut self, doubt: Doubt, candidates: Vec<Candidate>) {
+        self.ambiguous.push(Ambiguity { doubt, candidates });
+    }
 }
 
 impl Finder<'_> {
@@ -42,10 +33,9 @@ impl Finder<'_> {
         passed: &[String],
     ) -> Result<Direct> {
         let outer = std::mem::take(&mut self.unjudged);
-        let mut direct = Direct::default();
-        let result = self.rules(subject, explicit, passed, &mut direct);
-        direct.unjudged = std::mem::replace(&mut self.unjudged, outer);
-        result.map(|()| direct)
+        let result = self.rules(subject, explicit, passed);
+        let unjudged = std::mem::replace(&mut self.unjudged, outer);
+        result.map(|direct| Direct { unjudged, ..direct })
     }
 
     /// As [`Self::direct`] for the branch `name`, once. A protected branch has none.
@@ -63,13 +53,11 @@ impl Finder<'_> {
             Some(Ok(subject)) if !self.branches.is_protected(name) => {
                 self.direct(&subject, &[], passed)?
             }
-            Some(Err(candidates)) => Direct {
-                ambiguous: vec![Ambiguity {
-                    doubt: Doubt::Ref(name.to_string()),
-                    candidates,
-                }],
-                ..Direct::default()
-            },
+            Some(Err(candidates)) => {
+                let mut direct = Direct::default();
+                direct.doubt(Doubt::Ref(name.to_string()), candidates);
+                direct
+            }
             _ => Direct::default(),
         };
         let direct = Rc::new(direct);
@@ -77,69 +65,65 @@ impl Finder<'_> {
         Ok(direct)
     }
 
-    fn rules(
-        &mut self,
-        subject: &Subject,
-        explicit: &[&str],
-        passed: &[String],
-        direct: &mut Direct,
-    ) -> Result<()> {
+    /// Rules 2 to 5, in their order. Rule 1 is [`Self::find`] and [`Self::direct_of`].
+    fn rules(&mut self, subject: &Subject, caller: &[&str], passed: &[String]) -> Result<Direct> {
+        let mut direct = Direct::default();
         // Rule 2: explicit bases are the whole list.
-        if let Some((names, by)) = self.explicit_bases(subject, explicit)? {
-            return self.explicit(subject, &names, by, direct);
+        if let Some(explicit) = self.explicit_bases(subject, caller)? {
+            self.explicit(subject, &explicit, &mut direct)?;
+            return Ok(direct);
         }
         // Rule 3: the source, from the reflog.
         let source = self.source(subject)?;
         // Rule 4: the merges of R.
         let merges = self.merges(subject, &source)?;
         match &source {
-            Source::Branch { name, at } => self.created(subject, name, *at, passed, direct)?,
+            // A source that R was moved off, and that still has the commit R started at, is a
+            // doubt: R may have been rebased away from it.
+            Source::Branch(start) if self.moved_off(subject, start)? => {
+                let candidates = self.moved_off_candidates(subject, &start.name, passed)?;
+                direct.doubt(Doubt::Source, candidates);
+            }
+            Source::Branch(start) => {
+                let wanted = Wanted {
+                    name: &start.name,
+                    reason: Reason::CreatedFrom,
+                    position: 0,
+                };
+                self.link(subject, &wanted, &mut direct)?;
+            }
             // Rule 5: without a source from the reflog.
-            Source::Unsaid | Source::Gone { .. } => {
-                self.without_reflog(subject, passed, direct)?;
+            Source::Unsaid | Source::Gone(_) => {
+                self.without_reflog(subject, passed, &mut direct)?;
             }
         }
-        if let Source::Gone { name, at } = &source {
-            self.gone_source(subject, name, *at, direct)?;
+        if let Source::Gone(start) = &source {
+            self.gone_source(subject, start, &mut direct)?;
         }
-        self.join(subject, merges, direct)
+        self.join(subject, merges, &mut direct)?;
+        Ok(direct)
     }
 
-    /// Rule 3. A source that R was moved off, and that still has the commit R started at, is a
-    /// doubt: R may have been rebased away from it.
-    fn created(
+    /// The source `name` that R was moved off, and what rule 5 would take instead.
+    fn moved_off_candidates(
         &mut self,
         subject: &Subject,
         name: &str,
-        at: Oid,
         passed: &[String],
-        direct: &mut Direct,
-    ) -> Result<()> {
-        if self.moved_off(subject, name, at)? {
-            let mut candidates = Vec::new();
-            self.candidate_for(subject, name, &mut candidates)?;
-            let mut other = Direct::default();
-            self.without_reflog(subject, passed, &mut other)?;
-            candidates.extend(
-                other
-                    .links
-                    .iter()
-                    .filter(|link| link.branch != name)
-                    .map(|link| candidate(&link.refname, Some(link.fork))),
-            );
-            candidates.extend(other.ambiguous.into_iter().flat_map(|a| a.candidates));
-            direct.ambiguous.push(Ambiguity {
-                doubt: Doubt::Source,
-                candidates,
-            });
-            return Ok(());
-        }
-        let wanted = Wanted {
-            name,
-            reason: Reason::CreatedFrom,
-            position: 0,
-        };
-        self.link(subject, &wanted, direct)
+    ) -> Result<Vec<Candidate>> {
+        let mut candidates = Vec::new();
+        self.candidate_for(subject, name, &mut candidates)?;
+        let mut other = Direct::default();
+        self.without_reflog(subject, passed, &mut other)?;
+        candidates.extend(
+            other
+                .links
+                .iter()
+                .filter(|link| link.branch != name)
+                .map(|link| candidate(&link.refname, Some(link.fork))),
+        );
+        candidates.extend(other.ambiguous.into_iter().flat_map(|a| a.candidates));
+        Ok(candidates)
     }
 
     /// Rule 5: the nearest parent, else the target that R left last.
@@ -157,43 +141,19 @@ impl Finder<'_> {
             Chosen::One { name, reason, tips } => {
                 let speaks = self.speaks(subject.tip, &name, subject.remote.as_deref())?;
                 match (speaks, self.fork(subject.tip, &tips)?) {
-                    (super::names::Speaks::One(refname, tip), Some(fork)) => {
-                        direct.links.push(Link {
-                            branch: name,
-                            refname,
-                            tip,
-                            fork,
-                            reason,
-                            position: 0,
-                            joined: false,
-                            finished: Vec::new(),
-                        });
+                    (Speaks::One(found), Some(fork)) => {
+                        direct.links.push(found.link(fork, reason, 0));
                     }
-                    (super::names::Speaks::Diverged(candidates), _) => {
-                        direct.ambiguous.push(Ambiguity {
-                            doubt: Doubt::Ref(name),
-                            candidates,
-                        });
+                    (Speaks::Diverged(candidates), _) => {
+                        direct.doubt(Doubt::Ref(name), candidates);
                     }
                     _ => direct
                         .notes
                         .push(Note::NoCommonHistory { name: Some(name) }),
                 }
             }
-            Chosen::Ambiguous(candidates) => direct.ambiguous.push(Ambiguity {
-                doubt: Doubt::Source,
-                candidates,
-            }),
+            Chosen::Ambiguous(candidates) => direct.doubt(Doubt::Source, candidates),
             Chosen::Nothing => direct.notes.push(Note::NoCommonHistory { name: None }),
-        }
-        Ok(())
-    }
-
-    /// Rule 4: the merged branches beside the source.
-    fn join(&mut self, subject: &Subject, merges: Vec<Merge>, direct: &mut Direct) -> Result<()> {
-        let source: Vec<String> = direct.links.iter().map(|l| l.branch.clone()).collect();
-        for merge in self.not_of_the_source(merges, &source)? {
-            self.add_merge(subject, merge, direct)?;
         }
         Ok(())
     }

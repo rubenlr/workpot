@@ -70,12 +70,12 @@ impl Finder<'_> {
             let Some(pick) = self.pick(&shared, subject.remote.as_deref())? else {
                 continue;
             };
-            let of = match &pick {
+            let picked = match &pick {
                 Pick::One(branch) => std::slice::from_ref(branch),
                 Pick::Diverged(branches) => branches,
             };
             let mut count = chain.len();
-            for branch in of {
+            for branch in picked {
                 count = count.min(self.beyond(&chain, branch.tip)?);
             }
             near.push(Near {
@@ -137,7 +137,7 @@ impl Finder<'_> {
         defaults.sort_unstable();
         defaults.dedup();
         match defaults[..] {
-            [at] => Some(at),
+            [only] => Some(only),
             _ => None,
         }
     }

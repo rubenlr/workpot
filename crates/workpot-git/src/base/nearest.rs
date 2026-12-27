@@ -59,19 +59,24 @@ impl Finder<'_> {
         }
         // Without a parent, the target is a choice too.
         if without_parent {
-            match self.target(subject)? {
-                Chosen::One { name, tips, .. } => {
-                    let fork = self.fork(subject.tip, &tips)?;
-                    let speaks = self.speaks(subject.tip, &name, subject.remote.as_deref())?;
-                    if let Speaks::One(refname, _) = speaks {
-                        candidates.push(candidate(&refname, fork));
-                    }
-                }
-                Chosen::Ambiguous(targets) => candidates.extend(targets),
-                Chosen::Nothing => {}
-            }
+            candidates.extend(self.target_candidates(subject)?);
         }
         Ok(Chosen::Ambiguous(candidates))
+    }
+
+    /// What rule 5.4 would take, as candidates.
+    fn target_candidates(&mut self, subject: &Subject) -> Result<Vec<Candidate>> {
+        Ok(match self.target(subject)? {
+            Chosen::One { name, tips, .. } => {
+                let fork = self.fork(subject.tip, &tips)?;
+                match self.speaks(subject.tip, &name, subject.remote.as_deref())? {
+                    Speaks::One(found) => vec![candidate(&found.refname, fork)],
+                    Speaks::Diverged(_) | Speaks::Nothing => Vec::new(),
+                }
+            }
+            Chosen::Ambiguous(targets) => targets,
+            Chosen::Nothing => Vec::new(),
+        })
     }
 
     /// The local branch, else every remote one.

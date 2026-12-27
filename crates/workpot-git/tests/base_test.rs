@@ -195,8 +195,7 @@ fn a_finished_parent_hands_on_its_base_and_keeps_the_fork() {
     let fixture = fixture();
     stack(&fixture);
     switch(&fixture, "main");
-    fixture.git(&["merge", "-q", "--squash", "parent"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "parent");
     fixture.git(&["push", "-q", "origin", "main"]);
 
     let target = CREATED;
@@ -218,8 +217,7 @@ fn a_finished_parent_is_one_without_the_reflog_too() {
     switch(&fixture, "parent");
     fixture.commit("p3");
     switch(&fixture, "main");
-    fixture.git(&["merge", "-q", "--squash", "parent"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "parent");
     fixture.git(&["push", "-q", "origin", "main"]);
     forget_reflogs(&fixture);
 
@@ -694,8 +692,7 @@ fn a_finished_ref_has_no_parent_for_being_finished() {
     fixture.commit("p3");
     switch(&fixture, "main");
     for branch in ["parent", "child"] {
-        fixture.git(&["merge", "-q", "--squash", branch]);
-        fixture.git(&["commit", "-q", "-m", branch]);
+        squash(&fixture, branch);
     }
     fixture.git(&["push", "-q", "origin", "main"]);
     forget_reflogs(&fixture);
@@ -828,8 +825,7 @@ fn a_finished_parent_on_diverged_remotes_is_no_guess() {
     diverged_parent_on_remotes(&fixture);
     switch(&fixture, "main");
     for branch in ["one/parent", "two/parent"] {
-        fixture.git(&["merge", "-q", "--squash", branch]);
-        fixture.git(&["commit", "-q", "-m", branch]);
+        squash(&fixture, branch);
     }
     fixture.git(&["push", "-q", "one", "main"]);
 
@@ -846,8 +842,7 @@ fn a_finished_parent_on_remotes_is_the_tip_that_contains_the_others() {
     fixture.git(&["push", "-q", "upstream", "parent"]);
     fixture.git(&["branch", "-q", "-D", "parent"]);
     switch(&fixture, "main");
-    fixture.git(&["merge", "-q", "--squash", "upstream/parent"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "upstream/parent");
     fixture.git(&["push", "-q", "origin", "main"]);
 
     let target = Reason::Target;
@@ -1065,8 +1060,7 @@ fn one_finder_answers_as_a_new_one_each_time() {
     create(&fixture, "top", "HEAD");
     fixture.commit("t1");
     switch(&fixture, "main");
-    fixture.git(&["merge", "-q", "--squash", "parent"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "parent");
     fixture.git(&["push", "-q", "origin", "main"]);
     fixture.git(&["branch", "lone", "child~1"]);
     fixture.git(&["config", "branch.lone.base", "lone"]);
@@ -1094,8 +1088,7 @@ fn the_lower_branch_of_a_squashed_stack_is_finished_too() {
     fixture.commit("t1");
     switch(&fixture, "main");
     // `parent` and `child` land as one commit, which leaves `parent` `stacked`.
-    fixture.git(&["merge", "-q", "--squash", "child"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "child");
     fixture.git(&["push", "-q", "origin", "main"]);
 
     let passed = ["child", "parent"];

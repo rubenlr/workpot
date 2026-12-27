@@ -49,9 +49,9 @@
 mod answer;
 mod commits; // What the rules ask of the history: chains, unlanded commits and fork commits.
 mod direct; // Rules 1 to 5 for one branch.
-mod direction; // Rule 5.2.
 mod explicit; // Rule 2.
 mod finished; // Whether a branch is finished.
+mod finished_base; // Finished base: its own bases take its place.
 mod joined; // Rule 4: the merges of R.
 mod link; // One base: its ref and its fork commit. Rewritten parent.
 mod merged; // Rule 4: which branch was merged.
@@ -59,9 +59,8 @@ mod message; // Rule 4: what a merge commit and a reflog call the merged branch.
 mod names; // Rule 6: which ref speaks for a branch name.
 mod nearest; // Rule 5.3.
 mod order; // Rule 7, top bases and what they are behind.
-mod parents; // Rule 5.1, and the order of rules 5.1 to 5.3.
+mod parents; // Rules 5.1 and 5.2, and the order of rules 5.1 to 5.3.
 mod reflogs; // Rewritten parent, and created from.
-mod replaced; // Finished base.
 mod source; // Rule 3.
 mod subject; // What R is.
 mod targets; // Rule 5.4.
@@ -79,18 +78,7 @@ use crate::{Error, Oid, Result};
 use direct::Direct;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-
-/// What a base is looked for.
-#[derive(Debug, Clone)]
-struct Subject {
-    tip: Oid,
-    /// The name of the branch, without a remote. `None` for a commit.
-    name: Option<String>,
-    /// A local branch: it has a config and a reflog of its own.
-    local: bool,
-    /// The remote of the own upstream, or of the remote branch.
-    remote: Option<String>,
-}
+use subject::Subject;
 
 /// All refs of one branch name: the local branch and the remote ones.
 #[derive(Debug, Default, Clone)]
@@ -160,7 +148,7 @@ impl<'a> Finder<'a> {
     pub fn find(&mut self, revision: &str, explicit: &[&str]) -> Result<Found> {
         self.unjudged.clear();
         let subject = self.subject(revision)?;
-        let branch = subject.name.clone().filter(|_| subject.local);
+        let branch = subject.local_name().map(str::to_string);
         // Rule 1: a protected branch has no base.
         let answer = if subject
             .name

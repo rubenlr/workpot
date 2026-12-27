@@ -117,6 +117,12 @@ pub fn advance_main(fixture: &Fixture, file: &str) {
     fixture.git(&["push", "-q", "origin", "main"]);
 }
 
+/// The work of `branch` as one commit on the branch that is checked out.
+pub fn squash(fixture: &Fixture, branch: &str) {
+    fixture.git(&["merge", "-q", "--squash", branch]);
+    fixture.git(&["commit", "-q", "-m", "squashed"]);
+}
+
 /// `parent` with `p1` and `p2`, and `child` from `parent` with `c1`.
 pub fn stack(fixture: &Fixture) {
     create(fixture, "parent", "main");

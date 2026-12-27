@@ -24,8 +24,7 @@ fn history(fixture: &Fixture) {
     switch(fixture, "amended");
     fixture.git(&["commit", "-q", "--amend", "-m", "a1 again"]);
     switch(fixture, "main");
-    fixture.git(&["merge", "-q", "--squash", "parent"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(fixture, "parent");
     fixture.git(&["push", "-q", "origin", "main"]);
 }
 

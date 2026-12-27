@@ -39,21 +39,6 @@ impl<'a> Finder<'a> {
         Ok(label.is_finished())
     }
 
-    /// The tips that no other one contains.
-    fn uncovered(&self, tips: &[Oid]) -> Result<Vec<Oid>> {
-        let mut heads = Vec::new();
-        for tip in tips {
-            let mut covered = false;
-            for other in tips {
-                covered |= other != tip && self.contains(*other, *tip)?;
-            }
-            if !covered {
-                heads.push(*tip);
-            }
-        }
-        Ok(heads)
-    }
-
     /// How the unlanded commits of `tip` landed, also as a lower part of a squashed stack.
     pub(super) fn proof(&mut self, tip: Oid) -> Result<Option<Proof>> {
         if let Some(known) = self.proofs.get(&tip) {
@@ -61,17 +46,21 @@ impl<'a> Finder<'a> {
         }
         let mut proof = self.checker()?.check(tip)?;
         if proof.is_none() && !self.unlanded(tip)?.is_empty() {
-            // Only a branch above it can have taken it along.
-            let mut uppers = Vec::new();
-            for upper in self.tips_above(tip)? {
-                if let Some(proof) = self.checker()?.check(upper)? {
-                    uppers.push((upper, proof));
-                }
-            }
-            proof = self.checker()?.stacked(tip, &uppers)?;
+            proof = self.stacked_proof(tip)?;
         }
         self.proofs.insert(tip, proof.clone());
         Ok(proof)
+    }
+
+    /// Only a branch above `tip` can have taken its work along.
+    fn stacked_proof(&mut self, tip: Oid) -> Result<Option<Proof>> {
+        let mut uppers = Vec::new();
+        for upper in self.tips_above(tip)? {
+            if let Some(proof) = self.checker()?.check(upper)? {
+                uppers.push((upper, proof));
+            }
+        }
+        self.checker()?.stacked(tip, &uppers)
     }
 
     fn tips_above(&mut self, tip: Oid) -> Result<Vec<Oid>> {

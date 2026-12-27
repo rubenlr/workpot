@@ -333,8 +333,7 @@ fn a_merged_branch_that_is_gone_is_said_only_when_its_work_has_not_landed() {
     assert_eq!(graph.notes, [Note::MergedGone { name, commit }]);
     assert!(!graph.must_skip());
 
-    fixture.git(&["merge", "-q", "--squash", "mine~0^2"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "mine~0^2");
     push(&fixture, "main");
     let graph = assert_bases(&fixture, "mine", &["origin/main"], &["origin/main"]);
     assert!(graph.notes.is_empty(), "{graph:#?}");
@@ -373,10 +372,8 @@ fn a_finished_merged_branch_is_replaced_by_its_bases() {
     fixture.commit("own1");
     merge(&fixture, &["x"]);
     switch(&fixture, "main");
-    fixture.git(&["merge", "-q", "--squash", "x~1"]);
-    fixture.git(&["commit", "-q", "-m", "parent"]);
-    fixture.git(&["merge", "-q", "--squash", "x"]);
-    fixture.git(&["commit", "-q", "-m", "x"]);
+    squash(&fixture, "x~1");
+    squash(&fixture, "x");
     fixture.git(&["branch", "-q", "-D", "parent"]);
     push(&fixture, "main");
 
@@ -511,8 +508,7 @@ fn a_source_that_was_deleted_after_it_landed_gives_the_fork_at_the_start() {
     let name = "parent".to_string();
     assert_eq!(graph.notes, [Note::SourceGone { name }]);
 
-    fixture.git(&["merge", "-q", "--squash", "child~1"]);
-    fixture.git(&["commit", "-q", "-m", "squashed"]);
+    squash(&fixture, "child~1");
     push(&fixture, "main");
     let graph = assert_bases(&fixture, "child", &["origin/main"], &["origin/main"]);
     assert!(graph.notes.is_empty(), "{graph:#?}");
