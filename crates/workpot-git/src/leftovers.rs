@@ -178,7 +178,7 @@ fn failed_check(branch: &Leftover, error: &crate::Error) -> Skipped {
     }
 }
 
-fn judge(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Leftover> {
+pub(crate) fn judge(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Leftover> {
     let upstream = branches.own_upstream(branch);
     let label = if branches.unlanded(repo, branch.tip)?.is_empty() {
         match label_by_reflog(repo, branches, &branch.name)? {
