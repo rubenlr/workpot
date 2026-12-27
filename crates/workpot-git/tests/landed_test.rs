@@ -939,3 +939,29 @@ fn match_in_a_history_that_has_nothing_in_common_is_passed_over() {
     assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
     assert_eq!(check(&repo, "feat").expect("proof").commit, None);
 }
+
+#[test]
+fn branch_that_a_stack_proves_after_a_failed_check_is_not_unchecked() {
+    let repo = fixture();
+    on_main(&repo, &[("f", "one\n")]);
+    branch(
+        &repo,
+        "lower",
+        "main",
+        &[("f", "between\n"), ("f", "two\n")],
+    );
+    branch(&repo, "side", "main", &[("g", "g")]);
+    // With a merge commit, `upper` is not compared commit by commit, which would fail too.
+    repo.git(&["switch", "-q", "-c", "upper", "lower"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "side", "side"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "side"]);
+    squash(&repo, "upper");
+    on_main(&repo, &[("f", "three\n")]);
+    remove_object(&repo, "lower~1:f");
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[("lower", "stacked"), ("upper", "squashed")])
+    );
+}
