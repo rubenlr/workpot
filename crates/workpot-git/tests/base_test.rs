@@ -10,7 +10,7 @@ mod common;
 use base_support::*;
 use common::{Fixture, fixture};
 use workpot_git::Error;
-use workpot_git::base::{Answer, Finder, Reason, Setting, TieBreak};
+use workpot_git::base::{Answer, Doubt, Finder, Note, Reason, Setting};
 use workpot_git::branches::Branches;
 use workpot_git::repo::Repo;
 
@@ -26,10 +26,11 @@ fn parent_and_child_that_both_moved_on_need_the_reflog() {
     assert_replays(&fixture, "child", &["c1"]);
 
     forget_reflogs(&fixture);
-    let Answer::Ambiguous(candidates) = find(&fixture, "child").answer else {
-        panic!("ambiguous without the reflog");
-    };
-    let found: Vec<_> = candidates
+    let graph = graph(&fixture, "child");
+    assert!(graph.bases.is_empty(), "{graph:#?}");
+    assert_eq!(graph.ambiguous[0].doubt, Doubt::Source);
+    let found: Vec<_> = graph.ambiguous[0]
+        .candidates
         .iter()
         .map(|c| (c.name.as_str(), c.fork.map(|fork| fork.to_string())))
         .collect();
@@ -62,7 +63,7 @@ fn a_stack_of_three_gives_the_nearest_parent() {
     assert_base(&fixture, "top", "child", "child", &CREATED);
     assert_replays(&fixture, "top", &["t1"]);
     assert_base(&fixture, "child", "parent", "parent", &CREATED);
-    assert_base(&fixture, "parent", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "parent", "origin/main", "main", &CREATED);
 }
 
 #[test]
@@ -72,7 +73,7 @@ fn a_leftover_sibling_from_the_same_commit_is_no_parent() {
     create(&fixture, "feat", "main");
     fixture.commit("f1");
 
-    assert_base(&fixture, "feat", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "origin/main", "main", &CREATED);
     forget_reflogs(&fixture);
     assert_base(&fixture, "feat", "origin/main", "main", &Reason::Target);
 }
@@ -91,11 +92,18 @@ fn a_child_that_merged_main_after_its_parent_did_keeps_the_fork_on_the_parent() 
     switch(&fixture, "child");
     fixture.git(&["merge", "-q", "--no-edit", "main"]);
 
-    assert_base(&fixture, "child", "parent", "child~1~1", &CREATED);
+    // `main` is a base too, below the parent.
+    let graph = assert_bases(&fixture, "child", &["origin/main", "parent"], &["parent"]);
+    let parent = named(&graph, "parent");
+    assert_eq!(
+        (parent.fork.to_string(), &parent.reason),
+        (rev(&fixture, "child~1~1"), &CREATED)
+    );
+    assert_eq!(parent.below, ["origin/main"]);
 }
 
 #[test]
-fn a_sibling_that_was_merged_into_the_branch_is_no_parent() {
+fn a_sibling_that_was_merged_into_the_branch_is_joined_and_not_the_source() {
     let fixture = fixture();
     create(&fixture, "sibling", "main");
     fixture.commit("s1");
@@ -103,7 +111,15 @@ fn a_sibling_that_was_merged_into_the_branch_is_no_parent() {
     fixture.commit("f1");
     fixture.git(&["merge", "-q", "--no-edit", "sibling"]);
 
-    assert_base(&fixture, "feat", "origin/main", "main", &Reason::Target);
+    let graph = assert_bases(&fixture, "feat", &["origin/main", "sibling"], &["sibling"]);
+    assert_eq!(named(&graph, "origin/main").reason, CREATED);
+    let sibling = named(&graph, "sibling");
+    let merge = fixture.git(&["rev-parse", "feat"]);
+    assert_eq!(
+        sibling.reason.clone(),
+        Reason::Joined(merge.parse().expect("oid"))
+    );
+    assert_eq!(sibling.fork.to_string(), rev(&fixture, "sibling"));
 }
 
 #[test]
@@ -130,7 +146,7 @@ fn a_backup_made_with_switch_is_known_from_the_reflog_of_head() {
     switch(&fixture, "a-to-b");
     fixture.commit("f2");
 
-    assert_base(&fixture, "a-to-b", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "a-to-b", "origin/main", "main", &CREATED);
 }
 
 #[test]
@@ -143,8 +159,7 @@ fn a_release_cut_after_the_branch_is_not_its_base() {
     fixture.commit("r1");
     fixture.git(&["push", "-q", "origin", "release/1"]);
 
-    let tie = Reason::Tie(TieBreak::CreatedFrom);
-    assert_base(&fixture, "feat", "origin/main", "feat~1", &tie);
+    assert_base(&fixture, "feat", "origin/main", "feat~1", &CREATED);
 }
 
 #[test]
@@ -157,13 +172,7 @@ fn a_release_cut_before_the_branch_is_its_base() {
     fixture.commit("f1");
     advance_main(&fixture, "m1");
 
-    assert_base(
-        &fixture,
-        "fix",
-        "origin/release/1",
-        "release/1",
-        &Reason::Target,
-    );
+    assert_base(&fixture, "fix", "origin/release/1", "release/1", &CREATED);
 }
 
 #[test]
@@ -174,11 +183,10 @@ fn a_release_without_commits_of_its_own_wins_the_tie_by_the_reflog() {
     create(&fixture, "fix", "origin/release/1");
     fixture.commit("f1");
 
-    let created = Reason::Tie(TieBreak::CreatedFrom);
-    assert_base(&fixture, "fix", "origin/release/1", "fix~1", &created);
+    assert_base(&fixture, "fix", "origin/release/1", "fix~1", &CREATED);
 
     forget_reflogs(&fixture);
-    let default = Reason::Tie(TieBreak::DefaultBranch);
+    let default = Reason::Tie;
     assert_base(&fixture, "fix", "origin/main", "fix~1", &default);
 }
 
@@ -191,7 +199,7 @@ fn a_finished_parent_hands_on_its_base_and_keeps_the_fork() {
     fixture.git(&["commit", "-q", "-m", "squashed"]);
     fixture.git(&["push", "-q", "origin", "main"]);
 
-    let target = Reason::Target;
+    let target = CREATED;
     assert_past(
         &fixture,
         "child",
@@ -265,13 +273,13 @@ fn a_parent_moved_by_update_refs_counts_with_its_earlier_tip() {
 }
 
 #[test]
-fn a_parent_that_was_reset_is_no_rewritten_parent() {
+fn a_parent_that_was_reset_stays_the_base_and_is_no_rewritten_parent() {
     let fixture = fixture();
     stack(&fixture);
     switch(&fixture, "parent");
     fixture.git(&["reset", "-q", "--hard", "main"]);
 
-    assert_base(&fixture, "child", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "child", "parent", "main", &CREATED);
     assert_replays(&fixture, "child", &["p1", "p2", "c1"]);
 }
 
@@ -296,13 +304,7 @@ fn commits_moved_from_a_local_main_stay_with_the_new_branch() {
     fixture.git(&["branch", "moved"]);
     fixture.git(&["reset", "-q", "--hard", "origin/main"]);
 
-    assert_base(
-        &fixture,
-        "moved",
-        "origin/main",
-        "origin/main",
-        &Reason::Target,
-    );
+    assert_base(&fixture, "moved", "origin/main", "origin/main", &CREATED);
 }
 
 #[test]
@@ -313,7 +315,7 @@ fn a_rebase_that_replays_nothing_replaces_no_commit() {
     switch(&fixture, "parent");
     fixture.git(&["rebase", "-q", "--onto", "main", "parent"]);
 
-    assert_base(&fixture, "child", "origin/main", "child~3", &Reason::Target);
+    assert_base(&fixture, "child", "origin/main", "child~3", &CREATED);
 }
 
 #[test]
@@ -346,7 +348,7 @@ fn a_renamed_parent_and_a_linked_worktree_keep_their_reflogs() {
     fixture.git_in(&tree, &["switch", "-q", "-c", "in-tree"]);
     fixture.git_in(&tree, &["commit", "-q", "--allow-empty", "-m", "i1"]);
 
-    assert_base(&fixture, "child", "renamed", "child~1", &CONTAINED);
+    assert_base(&fixture, "child", "renamed", "child~1", &CREATED);
     assert_base(&fixture, "in-tree", "renamed", "renamed", &CREATED);
 }
 
@@ -368,7 +370,7 @@ fn a_new_branch_and_a_commit_are_based_on_the_target() {
     switch(&fixture, "main");
     advance_main(&fixture, "m1");
 
-    assert_base(&fixture, "new", "origin/main", "new", &Reason::Target);
+    assert_base(&fixture, "new", "origin/main", "new", &CREATED);
     stack(&fixture);
     // A commit of the child is on top of the parent, at the tip of the child and below it.
     let commit = rev(&fixture, "child");
@@ -383,7 +385,7 @@ fn an_upstream_of_another_name_is_no_part_of_the_branch() {
     create(&fixture, "feat", "origin/main");
     fixture.commit("f1");
 
-    assert_base(&fixture, "feat", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "origin/main", "main", &CREATED);
 }
 
 #[test]
@@ -394,7 +396,7 @@ fn a_pushed_copy_is_the_branch_itself() {
     fixture.git(&["push", "-q", "origin", "feat"]);
     fixture.commit("f2");
 
-    assert_base(&fixture, "feat", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "origin/main", "main", &CREATED);
     assert_base(
         &fixture,
         "origin/feat",
@@ -412,7 +414,7 @@ fn a_fork_keeps_upstream_as_the_base_after_a_push_to_origin() {
     fixture.commit("f1");
     fixture.git(&["push", "-q", "-u", "origin", "feat"]);
 
-    assert_base(&fixture, "feat", "upstream/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "upstream/main", "main", &CREATED);
 }
 
 #[test]
@@ -423,7 +425,7 @@ fn of_two_remotes_the_one_that_contains_the_other_is_the_base() {
     create(&fixture, "feat", "main");
     fixture.commit("f1");
 
-    assert_base(&fixture, "feat", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "origin/main", "main", &CREATED);
 
     // They have diverged: `upstream` comes first.
     create(&fixture, "other", "upstream/main");
@@ -431,7 +433,7 @@ fn of_two_remotes_the_one_that_contains_the_other_is_the_base() {
     fixture.git(&["push", "-q", "upstream", "other:main"]);
     switch(&fixture, "main");
     fixture.git(&["branch", "-q", "-D", "other"]);
-    assert_base(&fixture, "feat", "upstream/main", "main~1", &Reason::Target);
+    assert_base(&fixture, "feat", "upstream/main", "main~1", &CREATED);
 }
 
 #[test]
@@ -440,16 +442,19 @@ fn an_explicit_base_wins_and_the_config_wins_over_the_caller() {
     stack(&fixture);
     fixture.git(&["branch", "develop", "main"]);
     let explicit = |answer: Answer| match answer {
-        Answer::Base(base) => (base.name, base.reason),
+        Answer::Bases(graph) => {
+            let base = only_base(graph);
+            (base.name, base.reason)
+        }
         other => panic!("{other:?}"),
     };
 
-    let found = find_with(&fixture, "child", Some("develop"));
+    let found = find_with(&fixture, "child", &["develop"]);
     let caller = Reason::Explicit(Setting::Caller);
     assert_eq!(explicit(found.answer), ("develop".to_string(), caller));
 
     fixture.git(&["config", "branch.child.base", "main"]);
-    let found = find_with(&fixture, "child", Some("develop"));
+    let found = find_with(&fixture, "child", &["develop"]);
     let config = Reason::Explicit(Setting::Config);
     assert_eq!(found.branch.as_deref(), Some("child"));
     assert_eq!(
@@ -467,16 +472,18 @@ fn an_explicit_base_that_is_gone_or_the_branch_itself_is_said() {
     stack(&fixture);
 
     fixture.git(&["config", "branch.child.base", "nowhere"]);
-    let answer = find(&fixture, "child").answer;
+    let answer = graph(&fixture, "child");
+    assert!(answer.bases.is_empty() && answer.must_skip());
     assert!(
-        matches!(&answer, Answer::ExplicitGone { name, .. } if name == "nowhere"),
+        matches!(&answer.notes[..], [Note::ExplicitGone { name, .. }] if name == "nowhere"),
         "{answer:?}"
     );
     for itself in ["child", "refs/heads/child"] {
         fixture.git(&["config", "branch.child.base", itself]);
-        let answer = find(&fixture, "child").answer;
+        let answer = graph(&fixture, "child");
+        assert!(answer.bases.is_empty() && answer.must_skip());
         assert!(
-            matches!(answer, Answer::ExplicitItself { .. }),
+            matches!(&answer.notes[..], [Note::ExplicitItself { .. }]),
             "{answer:?}"
         );
     }
@@ -490,7 +497,7 @@ fn an_explicit_base_that_is_finished_hands_on_its_base() {
     fixture.land("parent");
     fixture.git(&["config", "branch.child.base", "parent"]);
 
-    let target = Reason::Target;
+    let target = CREATED;
     assert_past(
         &fixture,
         "child",
@@ -510,8 +517,9 @@ fn finished_branches_that_name_each_other_are_a_cycle() {
     fixture.git(&["config", "branch.child.base", "parent"]);
     fixture.git(&["config", "branch.parent.base", "child"]);
 
-    let answer = find(&fixture, "child").answer;
-    assert!(matches!(answer, Answer::Cycle(_)), "{answer:?}");
+    let answer = graph(&fixture, "child");
+    assert!(answer.bases.is_empty() && answer.must_skip());
+    assert!(matches!(&answer.notes[..], [Note::Cycle(_)]), "{answer:?}");
 }
 
 #[test]
@@ -520,12 +528,13 @@ fn a_branch_without_common_history_has_no_base() {
     fixture.git(&["switch", "-q", "--orphan", "alone"]);
     fixture.commit("a1");
 
-    let answer = find(&fixture, "alone").answer;
-    assert!(matches!(answer, Answer::NoCommonHistory), "{answer:?}");
+    let answer = graph(&fixture, "alone");
+    assert!(answer.bases.is_empty() && answer.ambiguous.is_empty());
+    assert_eq!(answer.notes, [Note::NoCommonHistory { name: None }]);
 }
 
 #[test]
-fn a_sibling_merged_into_a_stacked_branch_does_not_replace_the_parent() {
+fn a_sibling_merged_into_a_stacked_branch_is_the_top_base_above_the_parent() {
     let fixture = fixture();
     stack(&fixture);
     create(&fixture, "sibling", "parent");
@@ -533,11 +542,13 @@ fn a_sibling_merged_into_a_stacked_branch_does_not_replace_the_parent() {
     switch(&fixture, "child");
     fixture.git(&["merge", "-q", "--no-edit", "sibling"]);
 
-    assert_base(&fixture, "child", "parent", "parent", &CREATED);
+    let graph = assert_bases(&fixture, "child", &["parent", "sibling"], &["sibling"]);
+    assert_eq!(named(&graph, "parent").reason, CREATED);
 
-    // Without the reflog, it looks like a parent that moved on and was merged.
+    // Without the reflog, the merge still says which one was merged.
     forget_reflogs(&fixture);
-    assert_eq!(candidates(&fixture, "child"), ["sibling", "parent"]);
+    let graph = assert_bases(&fixture, "child", &["parent", "sibling"], &["sibling"]);
+    assert_eq!(named(&graph, "parent").reason, CONTAINED);
 }
 
 #[test]
@@ -550,7 +561,12 @@ fn a_parent_that_moved_on_and_was_merged_is_still_the_parent() {
     fixture.git(&["merge", "-q", "--no-edit", "parent"]);
     forget_reflogs(&fixture);
 
-    assert_base(&fixture, "child", "parent", "parent", &CONTAINED);
+    // It is joined, above the target that the child was left with.
+    let graph = assert_bases(&fixture, "child", &["origin/main", "parent"], &["parent"]);
+    assert_eq!(
+        named(&graph, "parent").fork.to_string(),
+        rev(&fixture, "parent")
+    );
 }
 
 #[test]
@@ -562,8 +578,9 @@ fn a_finished_parent_whose_config_names_the_child_is_a_cycle() {
     fixture.git(&["config", "branch.child.base", "parent"]);
     fixture.git(&["config", "branch.parent.base", "child"]);
 
-    let answer = find(&fixture, "child").answer;
-    assert!(matches!(answer, Answer::Cycle(_)), "{answer:?}");
+    let answer = graph(&fixture, "child");
+    assert!(answer.bases.is_empty() && answer.must_skip());
+    assert!(matches!(&answer.notes[..], [Note::Cycle(_)]), "{answer:?}");
 }
 
 #[test]
@@ -614,10 +631,9 @@ fn a_commit_on_main_is_based_on_the_target() {
     );
 }
 
-/// Rule 5.2, "or equal to it", as the plan has it: a new branch without commits of its own, whose
-/// parent moved on, is contained in the parent and so has the target as its base.
+/// The branch that it was created from stays the base of a branch without commits of its own.
 #[test]
-fn a_new_child_without_commits_whose_parent_moved_on_gets_the_target() {
+fn a_new_child_without_commits_whose_parent_moved_on_has_the_parent() {
     let fixture = fixture();
     create(&fixture, "parent", "main");
     fixture.commit("p1");
@@ -625,7 +641,7 @@ fn a_new_child_without_commits_whose_parent_moved_on_gets_the_target() {
     switch(&fixture, "parent");
     fixture.commit("p2");
 
-    assert_base(&fixture, "child", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "child", "parent", "child", &CREATED);
 }
 
 #[test]
@@ -650,7 +666,7 @@ fn two_parents_at_the_same_distance_are_told_apart_by_the_reflog_only() {
 
     assert_base(&fixture, "child", "parent", "parent", &CREATED);
     // The copy was made from the parent, so the parent is not based on it.
-    assert_base(&fixture, "copy", "origin/main", "main", &Reason::Target);
+    assert_base(&fixture, "copy", "origin/main", "main", &CREATED);
 
     forget_reflogs(&fixture);
     assert_ambiguous(&fixture, "child", &["copy", "parent"]);
@@ -699,20 +715,26 @@ fn finished_parents_that_lead_back_are_a_cycle() {
     fixture.git(&["config", "branch.child.base", "parent"]);
     fixture.git(&["config", "branch.parent.base", "child"]);
 
-    let answer = find(&fixture, "top").answer;
+    let answer = graph(&fixture, "top");
+    assert!(answer.bases.is_empty() && answer.must_skip());
     assert!(
-        matches!(&answer, Answer::Cycle(names) if names == &["top", "child", "parent", "child"]),
+        matches!(&answer.notes[..], [Note::Cycle(names)] if names == &["top", "child", "parent", "child"]),
         "{answer:?}"
     );
 }
 
 #[test]
-fn only_some_tips_of_a_branch_containing_the_ref_is_unknown() {
+fn only_some_tips_of_a_branch_containing_the_ref_need_the_reflog() {
     let fixture = fixture();
     stack(&fixture);
     // The child was merged into the parent on the host, not in the local branch.
     fixture.git(&["push", "-q", "origin", "child:parent"]);
 
+    // The source is known, and the work of the child stays its own.
+    assert_base(&fixture, "child", "parent", "parent", &CREATED);
+    assert_replays(&fixture, "child", &["c1"]);
+
+    forget_reflogs(&fixture);
     assert_ambiguous(&fixture, "child", &["parent", "origin/main"]);
 }
 
@@ -763,7 +785,7 @@ fn the_remote_of_the_own_upstream_decides_between_diverged_remotes() {
     diverge(&fixture, "one");
     diverge(&fixture, "two");
 
-    assert_base(&fixture, "feat", "two/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "two/main", "main", &CREATED);
 }
 
 #[test]
@@ -847,10 +869,11 @@ fn a_named_base_on_a_remote_without_unlanded_commits_stays() {
     create(&fixture, "feat", "origin/develop");
     fixture.commit("f1");
 
-    let found = find_with(&fixture, "feat", Some("develop"));
-    let Answer::Base(base) = found.answer else {
+    let found = find_with(&fixture, "feat", &["develop"]);
+    let Answer::Bases(graph) = found.answer else {
         panic!("{:?}", found.answer);
     };
+    let base = only_base(graph);
     assert_eq!(
         (base.name.as_str(), base.fork.to_string(), base.reason),
         (
@@ -870,9 +893,8 @@ fn an_explicit_name_that_fits_several_refs_is_ambiguous() {
     fixture.git(&["config", "branch.child.base", "origin/main"]);
 
     assert_ambiguous(&fixture, "child", &["origin/main", "origin/main"]);
-    let Answer::Ambiguous(candidates) = find(&fixture, "child").answer else {
-        panic!("ambiguous");
-    };
+    let graph = graph(&fixture, "child");
+    let candidates = &graph.ambiguous[0].candidates;
     let refs: Vec<_> = candidates.iter().map(|c| c.refname.as_str()).collect();
     assert_eq!(refs, ["refs/heads/origin/main", "refs/remotes/origin/main"]);
 }
@@ -885,9 +907,10 @@ fn an_explicit_base_that_is_no_branch_is_gone() {
 
     for name in ["v1", "refs/tags/v1", "origin/nowhere", ""] {
         fixture.git(&["config", "branch.child.base", name]);
-        let answer = find(&fixture, "child").answer;
+        let answer = graph(&fixture, "child");
+        assert!(answer.bases.is_empty() && answer.must_skip());
         assert!(
-            matches!(&answer, Answer::ExplicitGone { name: gone, by: Setting::Config } if gone == name),
+            matches!(&answer.notes[..], [Note::ExplicitGone { name: gone, by: Setting::Config }] if gone == name),
             "{name:?}: {answer:?}"
         );
     }
@@ -902,10 +925,11 @@ fn the_base_of_the_caller_applies_to_a_commit_and_to_a_remote_branch() {
     fixture.git(&["config", "branch.child.base", "nowhere"]);
 
     for revision in [rev(&fixture, "child"), "origin/child".to_string()] {
-        let found = find_with(&fixture, &revision, Some("parent"));
-        let Answer::Base(base) = found.answer else {
+        let found = find_with(&fixture, &revision, &["parent"]);
+        let Answer::Bases(graph) = found.answer else {
             panic!("{revision}: {:?}", found.answer);
         };
+        let base = only_base(graph);
         assert_eq!(
             (base.name.as_str(), base.fork.to_string(), base.reason),
             (
@@ -927,7 +951,7 @@ fn targets_that_tie_without_a_default_branch_among_them_are_ambiguous() {
     fixture.commit("f1");
     // Without the reflog, only the default branch can settle the tie.
     forget_reflogs(&fixture);
-    let default = Reason::Tie(TieBreak::DefaultBranch);
+    let default = Reason::Tie;
     assert_base(&fixture, "fix", "origin/main", "fix~1", &default);
 
     fixture.git(&["remote", "set-head", "origin", "--delete"]);
@@ -946,7 +970,7 @@ fn a_revision_that_names_no_commit_is_an_error() {
     let mut finder = Finder::new(&repo, &branches).expect("finder");
 
     for revision in ["nowhere", "main^{tree}", "HEAD~9"] {
-        let error = finder.find(revision, None).expect_err(revision);
+        let error = finder.find(revision, &[]).expect_err(revision);
         assert!(
             matches!(&error, Error::UnknownRevision(named) if named == revision),
             "{error}"
@@ -966,12 +990,13 @@ fn find_unjudged(fixture: &Fixture, revision: &str) -> (Vec<String>, Vec<String>
     let repo = Repo::discover(&fixture.work).expect("repo");
     let branches = Branches::read(&repo, &[]).expect("branches");
     let mut finder = Finder::new(&repo, &branches).expect("finder");
-    let found = finder.find(revision, None).expect("find");
-    let Answer::Ambiguous(candidates) = found.answer else {
+    let found = finder.find(revision, &[]).expect("find");
+    let Answer::Bases(graph) = found.answer else {
         panic!("{:?}", found.answer);
     };
+    assert!(graph.must_skip(), "{graph:#?}");
     (
-        candidates.into_iter().map(|c| c.name).collect(),
+        only_candidates(graph),
         found
             .unjudged
             .into_iter()
@@ -989,6 +1014,8 @@ fn a_branch_that_cannot_be_walked_is_said_and_makes_the_answer_uncertain() {
     fixture.commit("b2");
     switch(&fixture, "child");
     lose(&fixture, "broken~1");
+    // With the reflog, the source is known and the other branch is not asked.
+    forget_reflogs(&fixture);
 
     let (candidates, unjudged) = find_unjudged(&fixture, "child");
     assert_eq!(unjudged, ["broken"]);
@@ -1049,7 +1076,7 @@ fn one_finder_answers_as_a_new_one_each_time() {
     let mut finder = Finder::new(&repo, &branches).expect("finder");
     let revisions = ["top", "child", "lone", "parent", "main", "child~1"];
     for revision in revisions.iter().chain(revisions.iter().rev()) {
-        let kept = finder.find(revision, None).expect("find");
+        let kept = finder.find(revision, &[]).expect("find");
         let new = find(&fixture, revision);
         assert_eq!(
             format!("{:?}", kept.answer),
@@ -1072,14 +1099,7 @@ fn the_lower_branch_of_a_squashed_stack_is_finished_too() {
     fixture.git(&["push", "-q", "origin", "main"]);
 
     let passed = ["child", "parent"];
-    assert_past(
-        &fixture,
-        "top",
-        &passed,
-        "origin/main",
-        "child",
-        &Reason::Target,
-    );
+    assert_past(&fixture, "top", &passed, "origin/main", "child", &CREATED);
     assert_replays(&fixture, "top", &["t1"]);
 }
 
@@ -1134,8 +1154,12 @@ fn an_explicit_base_without_common_history_is_said() {
     create(&fixture, "feat", "main");
     fixture.commit("f1");
 
-    let answer = find_with(&fixture, "feat", Some("alone")).answer;
-    assert!(matches!(answer, Answer::NoCommonHistory), "{answer:?}");
+    let Answer::Bases(answer) = find_with(&fixture, "feat", &["alone"]).answer else {
+        panic!("protected");
+    };
+    assert!(answer.bases.is_empty() && answer.must_skip());
+    let name = Some("alone".to_string());
+    assert_eq!(answer.notes, [Note::NoCommonHistory { name }]);
 }
 
 #[test]
@@ -1207,7 +1231,7 @@ fn the_same_commit_on_remotes_without_a_preferred_one_is_one_target() {
     create(&fixture, "feat", "main");
     fixture.commit("f1");
 
-    assert_base(&fixture, "feat", "one/main", "main", &Reason::Target);
+    assert_base(&fixture, "feat", "one/main", "main", &CREATED);
 }
 
 #[test]
@@ -1221,6 +1245,6 @@ fn the_default_branch_of_any_remote_settles_a_tie_when_all_agree() {
     fixture.commit("f1");
     forget_reflogs(&fixture);
 
-    let default = Reason::Tie(TieBreak::DefaultBranch);
+    let default = Reason::Tie;
     assert_base(&fixture, "feat", "one/main", "main", &default);
 }

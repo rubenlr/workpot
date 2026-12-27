@@ -1,13 +1,14 @@
-//! Rule 2: a base that the config or the caller names.
+//! Rule 2: bases that the config or the caller names. They are the whole list.
 
-use super::targets::Pick;
+use super::direct::{Direct, Link};
+use super::names::Pick;
 use super::{
-    Answer, Base, Candidate, Finder, Reason, Setting, Subject, candidate, remote_refname,
-    short_name,
+    Ambiguity, Candidate, Doubt, Finder, Note, Reason, Setting, Subject, candidate, remote_refname,
 };
 use crate::branches::RemoteBranch;
 use crate::refs::{HEADS, REMOTES};
 use crate::{Oid, Result};
+use std::rc::Rc;
 
 /// What a name stands for.
 enum Named {
@@ -45,128 +46,103 @@ impl Named {
 }
 
 impl Finder<'_> {
-    /// `branch.<name>.base`, else what the caller says.
-    pub(super) fn explicit_base(
-        &self,
+    /// Every `branch.<name>.base`, else what the caller says.
+    pub(super) fn explicit_bases(
+        &mut self,
         subject: &Subject,
-        caller: Option<&str>,
-    ) -> Result<Option<(String, Setting)>> {
+        caller: &[&str],
+    ) -> Result<Option<(Vec<String>, Setting)>> {
         if let Some(name) = subject.name.as_deref().filter(|_| subject.local) {
             let key = format!("branch.{name}.base");
-            let configured = self
-                .repo
-                .config(r"^branch\..*\.base$")?
-                .into_iter()
-                // Git takes the last one.
-                .rfind(|(found, _)| *found == key);
-            if let Some((_, base)) = configured {
-                return Ok(Some((base, Setting::Config)));
+            let configured: Vec<String> = self
+                .configured()?
+                .iter()
+                .filter(|(found, _)| *found == key)
+                .map(|(_, base)| base.clone())
+                .collect();
+            if !configured.is_empty() {
+                return Ok(Some((configured, Setting::Config)));
             }
         }
-        Ok(caller.map(|base| (base.to_string(), Setting::Caller)))
+        let caller: Vec<String> = caller.iter().map(ToString::to_string).collect();
+        Ok((!caller.is_empty()).then_some((caller, Setting::Caller)))
     }
 
-    /// Rule 2: sets only the name of the base; the fork commit still comes from the rules below,
-    /// and a finished explicit base is treated as a finished parent.
+    fn configured(&mut self) -> Result<Rc<Vec<(String, String)>>> {
+        if let Some(known) = &self.configured {
+            return Ok(Rc::clone(known));
+        }
+        let read = Rc::new(self.repo.config(r"^branch\..*\.base$")?);
+        self.configured = Some(Rc::clone(&read));
+        Ok(read)
+    }
+
+    /// Sets only the names of the bases; the fork commits come from the history.
     pub(super) fn explicit(
         &mut self,
         subject: &Subject,
-        name: &str,
+        names: &[String],
         by: Setting,
-    ) -> Result<Answer> {
-        let found = match self.named(subject, name)? {
-            Named::One(found) => found,
-            Named::Several(refs) => {
-                return Ok(Answer::Ambiguous(self.ref_candidates(subject.tip, refs)?));
-            }
-            // It no longer exists: say so.
-            Named::Nothing => {
-                return Ok(Answer::ExplicitGone {
-                    name: name.to_string(),
+        direct: &mut Direct,
+    ) -> Result<()> {
+        for (position, name) in names.iter().enumerate() {
+            let found = match self.named(subject, name)? {
+                Named::One(found) => found,
+                Named::Several(refs) => {
+                    direct.ambiguous.push(Ambiguity {
+                        doubt: Doubt::Ref(name.clone()),
+                        candidates: self.ref_candidates(subject.tip, refs)?,
+                    });
+                    continue;
+                }
+                // It no longer exists: say so.
+                Named::Nothing => {
+                    direct.notes.push(Note::ExplicitGone {
+                        name: name.clone(),
+                        by,
+                    });
+                    continue;
+                }
+            };
+            if subject.name.as_deref() == Some(&found.branch) {
+                direct.notes.push(Note::ExplicitItself {
+                    name: name.clone(),
                     by,
                 });
+                continue;
             }
-        };
-        if subject.name.as_deref() == Some(&found.branch) {
-            return Ok(Answer::ExplicitItself {
-                name: name.to_string(),
-                by,
-            });
-        }
-        // Its own base led here.
-        if self.passed.contains(&found.branch) {
-            self.passed.push(found.branch);
-            return Ok(Answer::Cycle(self.passed.clone()));
-        }
-        self.explicit_answer(subject, found, by)
-    }
-
-    /// The fork commit of R with the explicit base, which hands on its own base when finished.
-    fn explicit_answer(
-        &mut self,
-        subject: &Subject,
-        found: Resolved,
-        by: Setting,
-    ) -> Result<Answer> {
-        let own = subject.tip;
-        let Resolved {
-            branch,
-            refname,
-            tip,
-        } = found;
-        // A target is protected too: only another name can be a parent, and be finished.
-        let open = !self.branches.is_protected(&branch);
-        let tips = if open {
-            self.explicit_tips(&branch, tip, own)?
-        } else {
-            vec![tip]
-        };
-        let Some(fork) = self.fork(own, &tips)? else {
-            return Ok(Answer::NoCommonHistory);
-        };
-        if open {
-            match self.finished(&branch) {
-                Ok(true) => return self.past_finished(subject, &branch, fork),
-                Ok(false) => {}
-                Err(e) => {
-                    self.not_judged(&branch, &e);
-                    return Ok(Answer::Ambiguous(vec![candidate(refname, Some(fork))]));
-                }
+            let reason = Reason::Explicit(by);
+            let tips = if self.branches.is_protected(&found.branch) {
+                vec![found.tip]
+            } else {
+                self.base_tips(subject, &found.branch, found.tip, &reason)?
+            };
+            match self.fork(subject.tip, &tips)? {
+                Some(fork) => direct.links.push(Link {
+                    branch: found.branch,
+                    refname: found.refname,
+                    tip: found.tip,
+                    fork,
+                    reason,
+                    position,
+                    joined: true,
+                    finished: Vec::new(),
+                }),
+                None => direct.notes.push(Note::NoCommonHistory {
+                    name: Some(name.clone()),
+                }),
             }
         }
-        Ok(Answer::Base(Base {
-            name: short_name(&refname).to_string(),
-            refname,
-            tip,
-            fork,
-            reason: Reason::Explicit(by),
-            finished: Vec::new(),
-        }))
+        Ok(())
     }
 
     fn ref_candidates(&mut self, tip: Oid, refs: Vec<(String, Oid)>) -> Result<Vec<Candidate>> {
         let mut candidates = Vec::new();
         for (refname, other) in refs {
             let fork = self.fork(tip, &[other])?;
-            candidates.push(candidate(refname, fork));
+            candidates.push(candidate(&refname, fork));
         }
         Ok(candidates)
-    }
-
-    /// The tips that give the fork commit with a base that can be a parent: `tip` and those that
-    /// count for a rewritten parent.
-    fn explicit_tips(&mut self, branch: &str, tip: Oid, own: Oid) -> Result<Vec<Oid>> {
-        let counted = self.counted_tips(branch)?;
-        let mut tips = vec![tip];
-        tips.extend(counted.current);
-        // An earlier tip that holds all of R would leave R without work of its own, and nothing
-        // but the name says that R was built on it.
-        for earlier in counted.earlier {
-            if !self.contains(earlier, own)? {
-                tips.push(earlier);
-            }
-        }
-        Ok(tips)
     }
 
     /// A full ref name stands for itself. A short one can be a local branch, a remote-tracking
@@ -216,9 +192,9 @@ impl Finder<'_> {
         let here = self
             .local_branch(name)
             .map(|branch| (branch.name.clone(), branch.tip));
-        // A target is taken from the remote, so that an outdated local branch does no harm.
-        let target = self.branches.targets.iter().any(|t| t.name == name);
-        if !target && let Some(here) = here.clone() {
+        if !self.is_target(name)
+            && let Some(here) = here.clone()
+        {
             return Ok(Named::local(here));
         }
         Ok(match self.pick(on_remotes, subject.remote.as_deref())? {

@@ -84,7 +84,9 @@ fn neither_config_nor_environment_changes_an_answer_and_nothing_is_written() {
     assert_eq!(written(&fixture), before, "the repository was written to");
     // Each rule that was meant to be used has an answer, not an error or an ambiguity.
     assert!(
-        plain.iter().all(|answer| answer.contains(": Base(")),
+        plain
+            .iter()
+            .all(|answer| answer.contains("ambiguous: [], unordered: [], notes: [] })")),
         "{plain:#?}"
     );
 

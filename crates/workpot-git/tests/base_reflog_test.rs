@@ -9,7 +9,7 @@ mod common;
 
 use base_support::*;
 use common::{Fixture, fixture};
-use workpot_git::base::{Kinship, Reason};
+use workpot_git::base::Reason;
 
 /// `parent` with `p1` and `p2` and `child` with `c1` on top, each commit with an author date of
 /// its own; then `main` moves on. `parent` is checked out.
@@ -122,15 +122,16 @@ fn a_parent_that_was_only_fast_forwarded_by_a_rebase_is_still_the_parent() {
 }
 
 /// A new commit keeps nothing of the old one: without the author date, the rebase is taken for a
-/// move, and the child keeps the commits.
+/// move, and the child keeps the commits. The parent stays its base.
 #[test]
 fn a_rebase_that_resets_the_author_date_gives_no_wrong_parent() {
     let fixture = fixture();
     moved_on(&fixture);
     fixture.git(&["rebase", "-q", "--reset-author-date", "main"]);
 
-    assert_base(&fixture, "child", "origin/main", "child~3", &Reason::Target);
-    assert_replays(&fixture, "child", &["p1", "p2", "c1"]);
+    assert_base(&fixture, "child", "parent", "child~3", &CREATED);
+    // Git leaves out `p1` and `p2`: the parent has the same changes.
+    assert_replays(&fixture, "child", &["c1"]);
 }
 
 #[test]
@@ -142,7 +143,7 @@ fn a_rebase_onto_other_work_that_replays_nothing_takes_the_commits_off() {
     switch(&fixture, "parent");
     fixture.git(&["rebase", "-q", "--onto", "other", "parent"]);
 
-    assert_base(&fixture, "child", "origin/main", "child~3", &Reason::Target);
+    assert_base(&fixture, "child", "parent", "child~3", &CREATED);
 }
 
 #[test]
@@ -159,7 +160,7 @@ fn a_parent_that_was_moved_by_force_is_no_rewritten_parent() {
         switch(&fixture, "main");
         fixture.git(command);
 
-        assert_base(&fixture, "child", "origin/main", "child~3", &Reason::Target);
+        assert_base(&fixture, "child", "parent", "child~3", &CREATED);
     }
 }
 
@@ -241,6 +242,6 @@ fn a_child_without_its_reflog_has_a_contained_parent() {
     moved_on(&fixture);
     std::fs::remove_file(fixture.work.join(".git/logs/refs/heads/child")).expect("log");
 
-    let contained = Reason::Parent(Kinship::Contained);
+    let contained = Reason::Contained;
     assert_base(&fixture, "child", "parent", "parent", &contained);
 }

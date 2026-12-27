@@ -1,6 +1,7 @@
 //! What R is: a local branch, a remote branch or a commit.
 
-use super::{Finder, Subject};
+use super::names::Speaks;
+use super::{Candidate, Finder, Subject};
 use crate::refs::HEADS;
 use crate::unattended::printable;
 use crate::{Error, Oid, Result};
@@ -44,17 +45,33 @@ impl Finder<'_> {
         Ok((tip, refname))
     }
 
-    /// A finished parent, as the R of its own base. `refname` is the ref that speaks for it.
-    pub(super) fn subject_of(&self, name: &str, refname: &str, tip: Oid) -> Subject {
-        if refname.starts_with(HEADS) {
-            return self.local_subject(name, tip);
+    /// The branch `name` as the R of its own bases: the local branch, which has the reflog and
+    /// the config, else the ref that speaks for it. `Err` holds the candidates when the remotes
+    /// do not agree.
+    pub(super) fn subject_named(
+        &mut self,
+        name: &str,
+        own: Option<&str>,
+    ) -> Result<Option<std::result::Result<Subject, Vec<Candidate>>>> {
+        if let Some(branch) = self.local_branch(name) {
+            return Ok(Some(Ok(self.local_subject(name, branch.tip))));
         }
-        Subject {
-            tip,
-            name: Some(name.to_string()),
-            local: false,
-            remote: self.tracking(refname).map(|branch| branch.remote.clone()),
-        }
+        let Some(group) = self.group(name) else {
+            return Ok(None);
+        };
+        let Some(any) = group.remotes.first().map(|branch| branch.tip) else {
+            return Ok(None);
+        };
+        Ok(match self.speaks(any, name, own)? {
+            Speaks::One(refname, tip) => Some(Ok(Subject {
+                tip,
+                name: Some(name.to_string()),
+                local: false,
+                remote: self.tracking(&refname).map(|branch| branch.remote.clone()),
+            })),
+            Speaks::Diverged(candidates) => Some(Err(candidates)),
+            Speaks::Nothing => None,
+        })
     }
 
     fn local_subject(&self, name: &str, tip: Oid) -> Subject {

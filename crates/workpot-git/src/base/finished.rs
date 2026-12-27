@@ -10,14 +10,20 @@ impl<'a> Finder<'a> {
     /// unlanded commits is finished when `leftovers` calls it `merged`, and not when it is `new`;
     /// one that is only on remotes is never finished then.
     pub(super) fn finished(&mut self, name: &str) -> Result<bool> {
+        if let Some(known) = self.finished.get(name) {
+            return Ok(*known);
+        }
         let tips = self.counted_tips(name)?.current;
         let heads = self.uncovered(&tips)?;
-        for tip in &heads {
-            if !self.tip_finished(name, *tip)? {
-                return Ok(false);
+        let mut finished = !heads.is_empty();
+        for tip in heads {
+            if !self.tip_finished(name, tip)? {
+                finished = false;
+                break;
             }
         }
-        Ok(!heads.is_empty())
+        self.finished.insert(name.to_string(), finished);
+        Ok(finished)
     }
 
     fn tip_finished(&mut self, name: &str, tip: Oid) -> Result<bool> {
@@ -72,6 +78,7 @@ impl<'a> Finder<'a> {
         let tips: Vec<Oid> = self
             .groups
             .iter()
+            .filter(|(name, _)| !self.branches.is_protected(name))
             .flat_map(|(_, group)| {
                 let remotes = group.remotes.iter().map(|branch| branch.tip);
                 group.local.into_iter().chain(remotes)

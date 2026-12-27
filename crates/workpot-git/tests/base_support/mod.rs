@@ -4,11 +4,11 @@
 
 use crate::common::{Fixture, isolate};
 use std::process::Command;
-use workpot_git::base::{Answer, Base, Finder, Found, Kinship, Reason};
+use workpot_git::base::{Answer, Base, Finder, Found, Graph, Reason};
 use workpot_git::branches::Branches;
 use workpot_git::repo::Repo;
 
-pub fn find_with(fixture: &Fixture, revision: &str, explicit: Option<&str>) -> Found {
+pub fn find_with(fixture: &Fixture, revision: &str, explicit: &[&str]) -> Found {
     let repo = Repo::discover(&fixture.work).expect("repo");
     let branches = Branches::read(&repo, &[]).expect("branches");
     let mut finder = Finder::new(&repo, &branches).expect("finder");
@@ -18,14 +18,53 @@ pub fn find_with(fixture: &Fixture, revision: &str, explicit: Option<&str>) -> F
 }
 
 pub fn find(fixture: &Fixture, revision: &str) -> Found {
-    find_with(fixture, revision, None)
+    find_with(fixture, revision, &[])
 }
 
-pub fn base_of(fixture: &Fixture, revision: &str) -> Base {
+#[track_caller]
+pub fn graph(fixture: &Fixture, revision: &str) -> Graph {
     match find(fixture, revision).answer {
-        Answer::Base(base) => base,
-        other => panic!("{revision}: {other:?}"),
+        Answer::Bases(graph) => graph,
+        Answer::Protected => panic!("{revision}: protected"),
     }
+}
+
+/// The only base, of an answer with nothing to doubt and nothing to say.
+#[track_caller]
+pub fn base_of(fixture: &Fixture, revision: &str) -> Base {
+    only_base(graph(fixture, revision))
+}
+
+#[track_caller]
+pub fn only_base(mut graph: Graph) -> Base {
+    assert!(
+        !graph.must_skip() && graph.notes.is_empty() && graph.bases.len() == 1,
+        "{graph:#?}"
+    );
+    let base = graph.bases.remove(0);
+    assert!(base.top && base.below.is_empty() && base.behind.is_empty());
+    base
+}
+
+/// The names of the bases in their order, and of the top bases.
+#[track_caller]
+pub fn assert_bases(fixture: &Fixture, revision: &str, bases: &[&str], top: &[&str]) -> Graph {
+    let graph = graph(fixture, revision);
+    let names: Vec<&str> = graph.bases.iter().map(|b| b.name.as_str()).collect();
+    let tops: Vec<&str> = graph.top().map(|b| b.name.as_str()).collect();
+    assert_eq!(
+        (names, tops),
+        (bases.to_vec(), top.to_vec()),
+        "{revision}: {graph:#?}"
+    );
+    graph
+}
+
+/// The base of that name in the answer.
+#[track_caller]
+pub fn named<'g>(graph: &'g Graph, name: &str) -> &'g Base {
+    let found = graph.bases.iter().find(|base| base.name == name);
+    found.unwrap_or_else(|| panic!("no {name} in {graph:#?}"))
 }
 
 /// The base, the fork commit as a revision, and the reason.
@@ -40,10 +79,18 @@ pub fn assert_base(fixture: &Fixture, revision: &str, name: &str, fork: &str, re
 }
 
 pub fn candidates(fixture: &Fixture, revision: &str) -> Vec<String> {
-    match find(fixture, revision).answer {
-        Answer::Ambiguous(candidates) => candidates.into_iter().map(|c| c.name).collect(),
-        other => panic!("{revision}: {other:?}"),
-    }
+    only_candidates(graph(fixture, revision))
+}
+
+/// The candidates of the one doubt of an answer without any base.
+#[track_caller]
+pub fn only_candidates(mut graph: Graph) -> Vec<String> {
+    assert!(
+        graph.bases.is_empty() && graph.ambiguous.len() == 1,
+        "{graph:#?}"
+    );
+    let doubt = graph.ambiguous.remove(0);
+    doubt.candidates.into_iter().map(|c| c.name).collect()
 }
 
 pub fn rev(fixture: &Fixture, revision: &str) -> String {
@@ -79,8 +126,8 @@ pub fn stack(fixture: &Fixture) {
     fixture.commit("c1");
 }
 
-pub const CREATED: Reason = Reason::Parent(Kinship::CreatedFrom);
-pub const CONTAINED: Reason = Reason::Parent(Kinship::Contained);
+pub const CREATED: Reason = Reason::CreatedFrom;
+pub const CONTAINED: Reason = Reason::Contained;
 
 /// Ambiguous, between these branches.
 #[track_caller]

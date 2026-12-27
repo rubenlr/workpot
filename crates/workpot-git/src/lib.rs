@@ -4,7 +4,7 @@
 //! date, [`branches::Branches`] says where work lands and what must be kept,
 //! [`landed::Checker`] proves that the work of a ref landed by a rebase or a squash,
 //! [`leftovers::list`] labels the local branches, [`delete::Deleter`] deletes the finished ones,
-//! and [`base::Finder`] says what a ref was started on.
+//! and [`base::Finder`] says what a ref is built on.
 //! [`unattended`] runs commands where nobody can answer a question.
 
 #![deny(clippy::disallowed_methods)]

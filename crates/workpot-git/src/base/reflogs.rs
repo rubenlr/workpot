@@ -3,7 +3,8 @@
 //! tip that was left by `git reset` or `git branch -f` does not: that is how people move commits
 //! to another branch, and treating them as commits of the parent would drop them.
 //!
-//! Created from: what the reflog of the branch, or that of `HEAD`, says it was started from.
+//! Created from: what the reflog of the branch, or that of `HEAD`, says it was started from. And
+//! for rule 4, what was merged into the branch.
 
 use super::{Finder, Subject};
 use crate::reflog::{self, Entry};
@@ -19,7 +20,34 @@ pub(super) struct BranchReflog {
     replaced: Vec<Replaced>,
     /// Unlanded commits that a reset or another forced move took off the branch.
     taken_off: HashSet<Oid>,
-    created_from: Option<String>,
+    pub(super) created: Option<Created>,
+    /// The branch that `git branch -c` made this one from.
+    pub(super) copied_from: Option<String>,
+    /// The names that the branch had before.
+    pub(super) renamed_from: Vec<String>,
+    /// A commit was made on the branch.
+    committed: bool,
+    /// Merge commits that a merge or a pull made here.
+    pub(super) made_merges: HashSet<Oid>,
+    /// The entry of each of them that names what was merged.
+    pub(super) merges: Vec<(Oid, String)>,
+    pub(super) forwards: Vec<Forward>,
+}
+
+/// Where the branch started.
+#[derive(Debug)]
+pub(super) struct Created {
+    /// As git wrote it.
+    pub(super) from: String,
+    pub(super) at: Oid,
+}
+
+/// A merge or a pull that only moved the branch forward.
+#[derive(Debug)]
+pub(super) struct Forward {
+    pub(super) old: Oid,
+    pub(super) new: Oid,
+    pub(super) message: String,
 }
 
 #[derive(Debug)]
@@ -32,6 +60,14 @@ struct Replaced {
 pub(super) struct Tips {
     pub(super) current: Vec<Oid>,
     pub(super) earlier: Vec<Oid>,
+}
+
+impl BranchReflog {
+    pub(super) fn created_from(&self, name: &str) -> bool {
+        self.created.as_ref().is_some_and(|created| {
+            created.from.strip_prefix(HEADS).unwrap_or(&created.from) == name
+        })
+    }
 }
 
 impl Finder<'_> {
@@ -65,9 +101,17 @@ impl Finder<'_> {
         Ok(!self.unlanded(tip)?.is_disjoint(commits))
     }
 
+    /// Whether a commit was made on R. Without a reflog that cannot be told, so it was.
+    pub(super) fn committed(&mut self, subject: &Subject) -> Result<bool> {
+        match subject.name.as_deref().filter(|_| subject.local) {
+            Some(name) => Ok(self.branch_reflog(name)?.committed),
+            None => Ok(true),
+        }
+    }
+
     /// Empty for a branch that is only on remotes: a remote-tracking reflog cannot tell a rebase
     /// from a reset.
-    fn branch_reflog(&mut self, name: &str) -> Result<Rc<BranchReflog>> {
+    pub(super) fn branch_reflog(&mut self, name: &str) -> Result<Rc<BranchReflog>> {
         if let Some(known) = self.reflogs.get(name) {
             return Ok(Rc::clone(known));
         }
@@ -82,10 +126,12 @@ impl Finder<'_> {
 
     fn read_reflog(&mut self, name: &str, tip: Oid) -> Result<BranchReflog> {
         let entries = reflog::entries(self.repo, &format!("{HEADS}{name}"))?;
-        let mut log = BranchReflog {
-            created_from: self.creation(name, &entries)?,
-            ..BranchReflog::default()
-        };
+        let mut log = BranchReflog::default();
+        self.creation(name, &entries, &mut log)?;
+        for entry in &entries {
+            log.committed |= entry.made_commit();
+            merge_of(entry, &mut log);
+        }
         // Newest first. What is older than a copy happened to the other branch.
         for entry in entries.iter().take_while(|entry| !entry.copied()) {
             let moved = !entry.old.is_zero() && entry.old != entry.new;
@@ -130,43 +176,37 @@ impl Finder<'_> {
         Ok(false)
     }
 
-    /// The name of the branch that R was created from.
-    pub(super) fn created_from(&mut self, subject: &Subject) -> Result<Option<String>> {
-        match subject.name.as_deref().filter(|_| subject.local) {
-            Some(name) => self.created_from_of(name),
-            None => Ok(None),
-        }
-    }
-
-    /// The name of the branch that the local branch `name` was created from.
-    pub(super) fn created_from_of(&mut self, name: &str) -> Result<Option<String>> {
-        Ok(self.branch_reflog(name)?.created_from.clone())
-    }
-
-    fn creation(&self, name: &str, entries: &[Entry]) -> Result<Option<String>> {
+    /// Where the branch started. A copy and a renamed branch keep the reflog, and so the start,
+    /// of the branch they were.
+    fn creation(&self, name: &str, entries: &[Entry], log: &mut BranchReflog) -> Result<()> {
         let mut first_name = name;
         for entry in entries {
             // Pointed elsewhere since: where it started says nothing any more.
             if entry.reset_to() {
-                return Ok(None);
+                return Ok(());
             }
             if let Some((from, _)) = between(&entry.message, "Branch: copied ") {
-                return Ok(Some(self.branch_name(from)));
+                first_name = from.strip_prefix(HEADS).unwrap_or(from);
+                log.copied_from
+                    .get_or_insert_with(|| first_name.to_string());
             }
             if let Some((from, _)) = between(&entry.message, "Branch: renamed ") {
                 first_name = from.strip_prefix(HEADS).unwrap_or(from);
+                log.renamed_from.push(first_name.to_string());
             }
         }
         let Some(created) = entries.last() else {
-            return Ok(None);
+            return Ok(());
         };
-        Ok(match created.created_from() {
-            Some("HEAD") => self
-                .switched_from(first_name, created)?
-                .map(|from| self.branch_name(&from)),
-            Some(from) => Some(self.branch_name(from)),
-            None => None,
-        })
+        let from = match created.created_from() {
+            Some("HEAD") => self.switched_from(first_name, created)?,
+            from => from.map(str::to_string),
+        };
+        log.created = from.map(|from| Created {
+            from,
+            at: created.new,
+        });
+        Ok(())
     }
 
     /// What `HEAD` left when the branch was created, from the reflog of `HEAD` of the worktree
@@ -207,19 +247,28 @@ impl Finder<'_> {
         }
         Ok(worktrees)
     }
+}
 
-    /// The branch name in what a reflog calls a start: `feat`, `origin/feat` or a full ref. What
-    /// is no branch stays as it is, and matches none.
-    fn branch_name(&self, written: &str) -> String {
-        let short = written.strip_prefix(HEADS).unwrap_or(written);
-        if self.local_branch(short).is_some() {
-            return short.to_string();
+/// What the entry says was merged: `merge x: ...`, `pull origin x: ...`.
+fn merge_of(entry: &Entry, log: &mut BranchReflog) {
+    let Some((action, result)) = entry.message.split_once(": ") else {
+        return;
+    };
+    let command = action.split(' ').next().unwrap_or_default();
+    // A merge that stopped for a conflict is made by the commit that ends it.
+    if action == "commit (merge)" {
+        log.made_merges.insert(entry.new);
+    } else if matches!(command, "merge" | "pull") {
+        if result.starts_with("Merge made by") {
+            log.made_merges.insert(entry.new);
+            log.merges.push((entry.new, entry.message.clone()));
+        } else if result == "Fast-forward" {
+            log.forwards.push(Forward {
+                old: entry.old,
+                new: entry.new,
+                message: entry.message.clone(),
+            });
         }
-        let remote = self.remote_branches.iter().find(|branch| {
-            let refname = super::remote_refname(branch);
-            refname == written || super::short_name(&refname) == written
-        });
-        remote.map_or_else(|| short.to_string(), |branch| branch.name.clone())
     }
 }
 

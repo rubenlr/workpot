@@ -1,4 +1,5 @@
-//! What the rules ask of the history: the unlanded commits of a ref, and the fork commit.
+//! What the rules ask of the history: the first-parent chain and the unlanded commits of a ref,
+//! and the fork commit.
 
 use super::Finder;
 use crate::{Oid, Result};
@@ -15,6 +16,27 @@ impl Finder<'_> {
         let commits = Rc::new(commits.into_iter().collect::<HashSet<_>>());
         self.unlanded.insert(tip, Rc::clone(&commits));
         Ok(commits)
+    }
+
+    /// `tip` and its first parents, newest first.
+    pub(super) fn first_parents(&self, tip: Oid) -> Result<Vec<Oid>> {
+        let mut chain = vec![tip];
+        let mut next = tip;
+        while let Some(parent) = self.repo.history().find_commit(next)?.parent_ids().next() {
+            chain.push(parent);
+            next = parent;
+        }
+        Ok(chain)
+    }
+
+    /// The first-parent chain of `tip`, to ask whether a commit is on it.
+    pub(super) fn chain(&mut self, tip: Oid) -> Result<Rc<HashSet<Oid>>> {
+        if let Some(known) = self.chains.get(&tip) {
+            return Ok(Rc::clone(known));
+        }
+        let chain = Rc::new(self.first_parents(tip)?.into_iter().collect::<HashSet<_>>());
+        self.chains.insert(tip, Rc::clone(&chain));
+        Ok(chain)
     }
 
     /// Whether `tip` is `commit` or has it in its history.

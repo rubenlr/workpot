@@ -1,8 +1,10 @@
-//! Rule 4: the branches that can be the parent of R. [`Finder::parent`] takes them through
-//! rule 5, the direction, and rule 6, the nearest parent.
+//! Rule 5.1: a possible parent has unlanded commits of the first-parent chain of R on its own
+//! one. A leftover sibling that only started at the same commit shares none, and a branch that R,
+//! or that R's branch, only merged shares none there. [`Finder::parent`] takes them through rule
+//! 5.2, the direction, and rule 5.3, the nearest parent.
 
-use super::direction::set_aside_merged;
-use super::{Answer, Finder, Kinship, Subject};
+use super::nearest::Chosen;
+use super::{Finder, Reason, Subject};
 use crate::{Oid, Result};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -11,28 +13,21 @@ use std::rc::Rc;
 pub(super) struct Own {
     pub(super) tip: Oid,
     pub(super) name: Option<String>,
-    pub(super) created_from: Option<String>,
     pub(super) unlanded: Rc<HashSet<Oid>>,
     /// The unlanded commits of the first-parent chain.
     pub(super) chain: Vec<Oid>,
 }
 
-impl Own {
-    pub(super) fn was_created_from(&self, name: &str) -> bool {
-        self.created_from.as_deref() == Some(name)
-    }
-}
-
-/// What rule 5 says of a possible parent.
-#[derive(Clone, Copy)]
+/// What rule 5.2 says of a possible parent.
+#[derive(Clone)]
 pub(super) enum Relation {
-    Parent(Kinship),
+    Parent(Reason),
     Unknown,
-    /// Rules 5.1 to 5.3 do not say: rule 5.4 will.
+    /// It neither contains R nor is contained: whether it is finished says.
     Undecided,
 }
 
-/// A possible parent that rules 5.1 and 5.2 did not rule out.
+/// A possible parent that is not ruled out.
 pub(super) struct Possible {
     pub(super) name: String,
     /// The tips that count, the earlier ones too.
@@ -45,45 +40,48 @@ pub(super) struct Possible {
 }
 
 impl Finder<'_> {
-    /// `None` when no branch is a parent or could be one.
-    pub(super) fn parent(&mut self, subject: &Subject) -> Result<Option<Answer>> {
+    /// The parent of R. `passed` are finished branches that led here: none of them is one.
+    pub(super) fn parent(&mut self, subject: &Subject, passed: &[String]) -> Result<Chosen> {
         let unlanded = self.unlanded(subject.tip)?;
         // Without work of its own, R shares no unlanded commit with any branch.
         if unlanded.is_empty() {
-            return Ok(None);
+            return Ok(Chosen::Nothing);
         }
+        let mut chain = self.first_parents(subject.tip)?;
+        chain.truncate(
+            chain
+                .iter()
+                .position(|commit| !unlanded.contains(commit))
+                .unwrap_or(chain.len()),
+        );
         let own = Own {
             tip: subject.tip,
             name: subject.name.clone(),
-            created_from: self.created_from(subject)?,
-            chain: self.first_parents(subject.tip, &unlanded)?,
+            chain,
             unlanded,
         };
         // A branch that could not be read might be the nearest parent.
         self.unjudged.extend(self.branches.skipped.iter().cloned());
-        let mut possible = self.possible(&own);
-        set_aside_merged(&mut possible, own.created_from.as_deref());
+        let mut possible = self.possible(&own, passed);
+        // One that R contains only through a merge is a joined base, not the source.
+        possible.retain(|branch| {
+            branch.on_chain || !matches!(branch.relation, Relation::Parent(Reason::Contained))
+        });
         self.apply_finished(&own, &mut possible);
-        self.nearest(subject, &possible, own.created_from.as_deref())
+        self.nearest(subject, &possible)
     }
 
-    fn first_parents(&self, tip: Oid, unlanded: &HashSet<Oid>) -> Result<Vec<Oid>> {
-        let mut chain = Vec::new();
-        let mut next = Some(tip);
-        while let Some(commit) = next.filter(|commit| unlanded.contains(commit)) {
-            chain.push(commit);
-            next = self.repo.history().find_commit(commit)?.parent_ids().next();
-        }
-        Ok(chain)
-    }
-
-    /// Rule 4, and rules 5.1 to 5.3 for what it finds.
-    fn possible(&mut self, own: &Own) -> Vec<Possible> {
+    /// Rule 5.1, and what rule 5.2 says of what it finds.
+    fn possible(&mut self, own: &Own, passed: &[String]) -> Vec<Possible> {
         let names: Vec<String> = self
             .groups
-            .iter()
-            .map(|(name, _)| name.clone())
-            .filter(|name| !self.passed.contains(name) && own.name.as_ref() != Some(name))
+            .keys()
+            .filter(|name| {
+                !self.branches.is_protected(name)
+                    && !passed.contains(name)
+                    && own.name.as_ref() != Some(*name)
+            })
+            .cloned()
             .collect();
         let mut possible = Vec::new();
         for name in names {
@@ -105,20 +103,20 @@ impl Finder<'_> {
         possible
     }
 
-    /// Rule 4: a possible parent has unlanded commits that are also on the first-parent chain of
-    /// R, or R was created from it and shares any unlanded commit. A leftover sibling that only
-    /// started at the same commit shares none. A branch that was merged into R shares some, but
-    /// not on the first-parent chain.
     fn judge_parent(&mut self, own: &Own, name: &str) -> Result<Option<Possible>> {
         let tips = self.counted_tips(name)?;
         let all: Vec<Oid> = tips.current.iter().chain(&tips.earlier).copied().collect();
         let mut shared = HashSet::new();
+        let mut on_both = false;
         for tip in &all {
             let unlanded = self.unlanded(*tip)?;
             shared.extend(unlanded.intersection(&own.unlanded).copied());
+            if !shared.is_empty() && !on_both {
+                let theirs = self.chain(*tip)?;
+                on_both = own.chain.iter().any(|commit| theirs.contains(commit));
+            }
         }
-        let on_chain = own.chain.iter().any(|commit| shared.contains(commit));
-        if !(on_chain || own.was_created_from(name) && !shared.is_empty()) {
+        if !on_both {
             return Ok(None);
         }
         let Some(relation) = self.direction(own, name, &tips)? else {
