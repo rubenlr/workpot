@@ -3,7 +3,7 @@
 
 use crate::Oid;
 use crate::refs::HEADS;
-use crate::unattended::printable;
+use crate::unattended::{printable, redact_urls};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -46,10 +46,7 @@ pub(crate) fn command<'a>(git_dir: &Path, lost: &Lost<'a>) -> (String, Vec<&'a s
         .iter()
         .partition(|(_, value)| holds_password(value));
     let mut steps = vec![create(&git, lost.name, lost.tip)];
-    steps.extend(writes(shown).map(|(how, key, value)| {
-        let (key, value) = (word(OsStr::new(key)), word(OsStr::new(value)));
-        format!("{git} config {how} {key} {value}")
-    }));
+    steps.extend(writes(shown).map(|(how, key, value)| set(&git, how, key, value)));
     let omitted = secret.into_iter().map(|(key, _)| key.as_str()).collect();
     (steps.join(" && "), omitted)
 }
@@ -63,9 +60,21 @@ fn create(git: &str, name: &str, tip: Oid) -> String {
     format!("{git} branch {} {tip}", word(OsStr::new(name)))
 }
 
+fn set(git: &str, how: &str, key: &str, value: &str) -> String {
+    let key = word(OsStr::new(key));
+    // `$(...)` drops the line breaks at the end of a word of `printf`, so an `x` is put after
+    // them, and taken off again. `git branch --edit-description` ends its value with one.
+    if value.ends_with('\n') {
+        let value = word(OsStr::new(&format!("{value}x")));
+        return format!("value={value} && {git} config {how} {key} \"${{value%x}}\"");
+    }
+    let value = word(OsStr::new(value));
+    format!("{git} config {how} {key} {value}")
+}
+
 /// Printing it would put a password on the screen.
 fn holds_password(value: &str) -> bool {
-    value.contains("://") && printable(value) != value
+    value.contains("://") && redact_urls(value) != value
 }
 
 /// One word of a shell command. Text that would not survive being shown, such as with characters

@@ -88,15 +88,21 @@ impl Repo {
 
     /// Every value of the config keys that match, as `(key, value)`, in the order git reads them.
     pub(crate) fn config(&self, key_regex: &str) -> Result<Vec<(String, String)>> {
-        self.config_in(&[], key_regex)
+        self.config_in(&[], key_regex, "")
     }
 
-    /// As [`Self::config`], only what the config of the repository itself says.
+    /// As [`Self::config`], only what the config of the repository itself says. A key without `=`,
+    /// which git reads as true, has the value `true`, so that it can be written again.
     pub(crate) fn local_config(&self, key_regex: &str) -> Result<Vec<(String, String)>> {
-        self.config_in(&["--local"], key_regex)
+        self.config_in(&["--local"], key_regex, "true")
     }
 
-    fn config_in(&self, scope: &[&str], key_regex: &str) -> Result<Vec<(String, String)>> {
+    fn config_in(
+        &self,
+        scope: &[&str],
+        key_regex: &str,
+        implicit: &str,
+    ) -> Result<Vec<(String, String)>> {
         let output = self
             .git()
             .arg("config")
@@ -109,16 +115,17 @@ impl Repo {
         if !output.status.success() {
             return Err(failure(&output));
         }
-        Ok(config_entries(&output.stdout))
+        Ok(config_entries(&output.stdout, implicit))
     }
 }
 
-/// What `git config --null --get-regexp` prints, as `(key, value)`.
-fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
+/// What `git config --null --get-regexp` prints, as `(key, value)`. `implicit` is the value of a
+/// key without `=`.
+fn config_entries(printed: &[u8], implicit: &str) -> Vec<(String, String)> {
     String::from_utf8_lossy(printed)
         .split_terminator('\0')
         .map(|entry| {
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, implicit));
             (key.to_string(), value.to_string())
         })
         .collect()
