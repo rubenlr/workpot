@@ -55,7 +55,9 @@ fn squash(repo: &Fixture, name: &str) {
 /// Each commit of the branch as a commit on `main`.
 fn cherry_pick(repo: &Fixture, range: &str) {
     repo.git(&["switch", "-q", "main"]);
-    repo.git(&["cherry-pick", "--allow-empty", range]);
+    // `-x` writes where it came from: without it, a pick onto the same parent within one second
+    // is the same commit, and the work would have landed by reachability.
+    repo.git(&["cherry-pick", "-x", "--allow-empty", range]);
     repo.git(&["push", "-q", "origin", "main"]);
 }
 
@@ -337,6 +339,7 @@ fn diff_settings_of_the_user_change_no_label() {
         ("diff.context", "0"),
         ("diff.external", "false"),
         ("patchid.stable", "false"),
+        ("merge.renames", "false"),
     ] {
         repo.git(&["config", key, value]);
     }
@@ -467,9 +470,7 @@ fn check_that_fails_is_told_and_keeps_the_label() {
     branch(&repo, "feat", "main", &[("f", &changed("c\n", "C\n"))]);
     on_main(&repo, &[("other", "other")]);
     // The content that the branch added is lost, so its diff cannot be made.
-    let blob = repo.git(&["rev-parse", "feat:f"]);
-    let (folder, file) = blob.split_at(2);
-    std::fs::remove_file(repo.work.join(".git/objects").join(folder).join(file)).expect("remove");
+    remove_object(&repo, "feat:f");
 
     let listing = listing(&repo.work);
 
@@ -477,4 +478,310 @@ fn check_that_fails_is_told_and_keeps_the_label() {
     assert!(listing.branches[0].proof.is_none());
     assert_eq!(listing.unchecked.len(), 1);
     assert_eq!(listing.unchecked[0].name, "feat");
+}
+
+/// `release/1` on the remote, from where `main` is now.
+fn release(repo: &Fixture) {
+    repo.git(&["push", "-q", "origin", "main:refs/heads/release/1"]);
+}
+
+#[test]
+fn work_that_the_target_reverted_after_it_landed_is_still_finished() {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    branch(&repo, "feat", "main", &[("g", "g"), ("h", "h")]);
+    squash(&repo, "feat");
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+
+    // The commit of the target has the work, as with a reverted merge commit.
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+}
+
+#[test]
+fn empty_commit_has_no_patch_id_so_the_branch_is_not_merged() {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    branch(&repo, "feat", "main", &[("g", "g"), ("h", "h")]);
+    repo.git(&["switch", "-q", "feat"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "note"]);
+    repo.git(&["switch", "-q", "main"]);
+    cherry_pick(&repo, "feat~2^..feat~1");
+    on_main(&repo, &[("g", "later")]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+}
+
+#[test]
+fn commit_that_differs_only_in_whitespace_is_no_match() {
+    let repo = fixture();
+    on_main(&repo, &[("f", "if a:\n    b()\n"), ("g", "g\n")]);
+    branch(
+        &repo,
+        "feat",
+        "main",
+        &[("g", "one\n"), ("f", "if a:\n    b()\n    c()\n")],
+    );
+    on_main(
+        &repo,
+        &[
+            ("f", "if a:\n    b()\nc()\n"),
+            ("f", "if a:\n    b()\n    c()\n"),
+        ],
+    );
+    cherry_pick(&repo, "feat~2..feat~1");
+
+    // The content is there, but not commit by commit.
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+    let proof = check(&repo, "feat").expect("proof");
+    assert_eq!(proof.commit, None);
+}
+
+#[test]
+fn whole_change_in_another_identical_block_is_kept() {
+    let block = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+    let first = block.replace("four\n", "FOUR\n");
+    let both = first.replace("five\n", "FIVE\n");
+    let file = |top: &str, bottom: &str| format!("{top}{BASE}{bottom}");
+    let repo = fixture();
+    on_main(&repo, &[("f", &file(block, block))]);
+    branch(
+        &repo,
+        "feat",
+        "main",
+        &[("f", &file(&first, block)), ("f", &file(&both, block))],
+    );
+    on_main(&repo, &[("f", &file(block, &both))]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+}
+
+#[test]
+fn deleted_file_is_found_and_a_conflict_over_it_is_no_proof() {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE), ("old", "old")]);
+    repo.git(&["switch", "-q", "-c", "feat", "main"]);
+    repo.git(&["rm", "-q", "old"]);
+    repo.git(&["commit", "-q", "-m", "remove"]);
+    commit_file(&repo, "g", "g");
+    // The merge of this conflicts, and keeps the file as the target has it.
+    on_main(&repo, &[("old", "changed")]);
+    assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git(&["push", "-q", "--force", "origin", "main"]);
+    squash(&repo, "feat");
+    on_main(&repo, &[("old", "back")]);
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+}
+
+#[test]
+fn binary_change_that_was_squashed_is_found_after_the_target_moved_on() {
+    let repo = fixture();
+    on_main(&repo, &[("bin", "\0\u{1}")]);
+    branch(
+        &repo,
+        "feat",
+        "main",
+        &[("bin", "\0\u{2}"), ("bin", "\0\u{3}")],
+    );
+    squash(&repo, "feat");
+    on_main(&repo, &[("bin", "\0\u{4}")]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+}
+
+#[test]
+fn branch_without_a_common_history_is_kept() {
+    let repo = fixture();
+    repo.git(&["switch", "-q", "--orphan", "alone"]);
+    commit_file(&repo, "g", "g");
+    repo.git(&["switch", "-q", "main"]);
+
+    assert_eq!(labels(&repo), expected(&[("alone", "local")]));
+}
+
+/// `feat` and `main` have each merged the same two commits, so they have two merge bases. The
+/// work of `feat` on top is in `main` together with one of those two commits, whichever is taken
+/// as the base.
+fn two_merge_bases() -> Fixture {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    branch(&repo, "x", "main", &[("x", "x")]);
+    branch(&repo, "y", "main", &[("y", "y")]);
+    repo.git(&["switch", "-q", "-c", "feat", "x"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "y", "y"]);
+    commit_file(&repo, "z", "z");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "x", "x"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "y", "y"]);
+    for side in ["x", "y"] {
+        repo.git(&["rm", "-q", side]);
+        repo.git(&["commit", "-q", "-m", "without"]);
+        write(&repo, side, side);
+        write(&repo, "z", "z");
+        repo.git(&["add", side, "z"]);
+        repo.git(&["commit", "-q", "-m", "with z"]);
+        repo.git(&["rm", "-q", "z"]);
+        repo.git(&["commit", "-q", "-m", "without z"]);
+    }
+    commit_file(&repo, "z", "z");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["branch", "-q", "-D", "x", "y"]);
+    repo
+}
+
+#[test]
+fn with_two_merge_bases_only_the_merge_counts() {
+    let repo = two_merge_bases();
+    assert_eq!(
+        repo.git(&["merge-base", "--all", "main", "feat"])
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+    assert_eq!(check(&repo, "feat").expect("proof").commit, None);
+
+    // The whole change from either base is one commit of the target, which must not be used.
+    on_main(&repo, &[("z", "later")]);
+    assert_eq!(labels(&repo), expected(&[("feat", "local")]));
+}
+
+#[test]
+fn every_target_is_asked() {
+    let repo = fixture();
+    release(&repo);
+    on_main(&repo, &[("other", "other")]);
+    branch(&repo, "feat", "main~1", &[("g", "g"), ("h", "h")]);
+    repo.git(&["switch", "-q", "-c", "rel", "origin/release/1"]);
+    repo.git(&["merge", "-q", "--squash", "feat"]);
+    repo.git(&["commit", "-q", "-m", "squashed"]);
+    repo.git(&["push", "-q", "origin", "rel:release/1"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "rel"]);
+
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+    assert_eq!(
+        check(&repo, "feat").expect("proof").target.name,
+        "release/1"
+    );
+
+    // A check that fails for one target does not take away the proof of another.
+    remove_object(&repo, "origin/main:other");
+    assert_eq!(labels(&repo), expected(&[("feat", "squashed")]));
+}
+
+fn remove_object(repo: &Fixture, name: &str) {
+    let object = repo.git(&["rev-parse", name]);
+    let (folder, file) = object.split_at(2);
+    std::fs::remove_file(repo.work.join(".git/objects").join(folder).join(file)).expect("remove");
+}
+
+#[test]
+fn only_a_squashed_branch_above_makes_a_stack() {
+    let repo = squashed_stack(&[("g", "g")]);
+    branch(
+        &repo,
+        "beside",
+        "lower~1",
+        &[("f", &changed("c\n", "C\n")), ("i", "i")],
+    );
+    let found = Repo::discover(&repo.work).expect("repo");
+    let branches = Branches::read(&found, &[]).expect("branches");
+    let mut checker = Checker::new(&found, &branches).expect("checker");
+    let lower = commit_of(&repo, "lower");
+    let upper = commit_of(&repo, "upper");
+    let proof = checker.check(upper).expect("check").expect("proof");
+
+    let stacked = |checker: &mut Checker<'_>, tip, proof: &Proof| {
+        let uppers = [(upper, proof.clone())];
+        checker
+            .stacked(tip, &uppers)
+            .expect("stacked")
+            .map(|p| p.how)
+    };
+    assert_eq!(stacked(&mut checker, lower, &proof), Some(How::Stacked));
+    let rebased = Proof {
+        how: How::Rebased,
+        ..proof.clone()
+    };
+    assert_eq!(stacked(&mut checker, lower, &rebased), None);
+    // Same content where it changed something, but not below the squashed branch.
+    let beside = commit_of(&repo, "beside~1");
+    assert_eq!(stacked(&mut checker, beside, &proof), None);
+}
+
+#[test]
+fn lower_branch_without_a_change_is_not_stacked() {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    branch(&repo, "lower", "main", &[("g", "g")]);
+    repo.git(&["switch", "-q", "lower"]);
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    branch(&repo, "upper", "lower", &[("h", "h"), ("i", "i")]);
+    squash(&repo, "upper");
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[("lower", "local"), ("upper", "squashed")])
+    );
+}
+
+#[test]
+fn lower_branch_whose_mode_change_the_upper_one_took_back_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    let commit_mode = |mode| {
+        std::fs::set_permissions(repo.work.join("f"), std::fs::Permissions::from_mode(mode))
+            .expect("chmod");
+        repo.git(&["commit", "-q", "-a", "-m", "mode"]);
+    };
+    repo.git(&["switch", "-q", "-c", "lower", "main"]);
+    commit_mode(0o755);
+    repo.git(&["switch", "-q", "-c", "upper"]);
+    commit_mode(0o644);
+    commit_file(&repo, "g", "g");
+    squash(&repo, "upper");
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[("lower", "local"), ("upper", "squashed")])
+    );
+}
+
+#[test]
+fn partial_clone_is_told_and_nothing_is_fetched_for_it() {
+    let repo = fixture();
+    on_main(&repo, &[("f", BASE)]);
+    repo.git_in(&repo.remote, &["config", "uploadpack.allowFilter", "true"]);
+    let root = repo.dir.path();
+    let url = format!("file://{}", repo.remote.display());
+    repo.git_in(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            "partial",
+        ],
+    );
+    on_main(&repo, &[("other", "other")]);
+    let partial = root.join("partial");
+    repo.git_in(&partial, &["fetch", "-q"]);
+    repo.git_in(&partial, &["switch", "-q", "-c", "feat", "origin/main~1"]);
+    std::fs::write(partial.join("g"), "g").expect("write");
+    repo.git_in(&partial, &["add", "g"]);
+    repo.git_in(&partial, &["commit", "-q", "-m", "g"]);
+    let before = repo.git_in(&partial, &["count-objects", "-v"]);
+
+    let listing = listing(&partial);
+
+    assert_eq!(listing.branches[0].label.name(), "local");
+    assert_eq!(listing.unchecked.len(), 1, "{:?}", listing.unchecked);
+    assert_eq!(repo.git_in(&partial, &["count-objects", "-v"]), before);
 }
