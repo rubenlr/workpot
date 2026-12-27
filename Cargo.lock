@@ -1477,9 +1477,27 @@ dependencies = [
 name = "workpot-git"
 version = "0.2.5"
 dependencies = [
+ "git2",
+ "globset",
  "log",
  "rustix",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "workpot-git-cli"
+version = "0.2.5"
+dependencies = [
+ "anyhow",
+ "assert_cmd",
+ "clap",
+ "env_logger",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "workpot-git",
 ]
 
 [[package]]

@@ -19,11 +19,12 @@ Build tools that are useful to the maintainer first, and package them so that th
 
 ## Architecture
 
-One binary, `workpot`, built from four crates:
+The binary `workpot` and the git commands, built from five crates:
 
 | Crate             | Holds                                                                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `workpot-git`     | Git helpers without knowledge of Workpot, for any program to use: the runner for commands. `workpot-core` depends on it, never the other way round                                               |
+| `workpot-git`     | Git helpers without knowledge of Workpot, for any program to use: repos, branches, fetch, the command runner. `workpot-core` depends on it, never the other way round                            |
+| `workpot-git-cli` | The git commands, such as `git leftovers`. Parse arguments, ask and print; `workpot-git` does the rest                                                                                           |
 | `workpot-core`    | Everything about repos. `domain` (types, config, no I/O), `infra` (SQLite, git, `gh` / `glab`, files), `services` (sync, clone, convert, branches, …). `AppState` in `lib.rs` is the entry point |
 | `workpot-service` | Protocol types, server, client, folder watcher, scheduler. One service runs per catalog (`workpot.lock`)                                                                                         |
 | `workpot-cli`     | Commands and their output. Asks the service for everything, and starts it when none runs                                                                                                         |
@@ -49,7 +50,7 @@ One binary, `workpot`, built from four crates:
 | `serde`, `toml`, `toml_edit`    | Config and protocol. `toml_edit` keeps the comments of the user               |
 | `thiserror`, `anyhow`           | Errors: `thiserror` in the libraries, `anyhow` in the CLI                     |
 
-Do not add: cloud sync, periodic scans of the whole disk, an async runtime in the service, a second binary.
+Do not add: cloud sync, periodic scans of the whole disk, an async runtime in the service, a second binary for Workpot itself.
 
 ## Conventions
 

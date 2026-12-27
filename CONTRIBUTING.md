@@ -34,7 +34,7 @@ Run `mise lock` after you change a version, and commit `mise.lock`. Dependabot d
 
 ## Platforms
 
-The workspace is three crates: `workpot-core`, `workpot-service` and `workpot-cli`. Everything must build and pass its tests on macOS and on Linux.
+The workspace is five crates: `workpot-git`, `workpot-git-cli`, `workpot-core`, `workpot-service` and `workpot-cli`. Everything must build and pass its tests on macOS and on Linux.
 
 CI runs on Ubuntu only, so nothing in a pull request tests macOS. If you have a Mac, run `just test` there before you open one, and say so in the pull request.
 

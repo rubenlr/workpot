@@ -1,4 +1,5 @@
 //! Runs commands, mostly git, where nobody can answer a question. They fail instead of waiting.
+//! [`run_interactive`] is the other way, for a user at the terminal.
 
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::ffi::OsStr;
@@ -153,6 +154,15 @@ fn has_own_ssh_command(repo: Option<&Path>) -> bool {
 /// Run a command that [`forbid_questions`] has prepared, for as long as it takes.
 pub fn run(command: Command) -> io::Result<Finished> {
     run_and_wait(command, Child::wait)
+}
+
+/// Run a command for a user who waits at the terminal. It keeps the terminal, the input and the
+/// process group of this process, so that it can ask for a passphrase and Ctrl-C reaches it.
+///
+/// Do not pass a command that [`forbid_questions`] has prepared, and there is no time limit: the
+/// way that the others are stopped only works for a command that leads a session.
+pub fn run_interactive(mut command: Command) -> io::Result<ExitStatus> {
+    command.status()
 }
 
 /// As [`run`], but ends the command when the patience does. That is an error.
@@ -570,6 +580,14 @@ mod tests {
         );
         // A color inside must not hide the URL.
         assert_eq!(printable("https:\x1b[1m//a:b@host"), "https://***@host");
+    }
+
+    #[test]
+    fn command_for_a_user_stays_in_the_process_group() {
+        let mut command = Command::new("/bin/sh");
+        // Fails when the shell leads a group of its own.
+        command.args(["-c", "test $(ps -o pgid= -p $$) != $$"]);
+        assert!(run_interactive(command).expect("run").success());
     }
 
     #[test]

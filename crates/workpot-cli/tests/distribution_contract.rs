@@ -79,9 +79,9 @@ fn cli_dependencies_exclude_update_crates() {
     }
 }
 
-/// Everything that ships is in the `workpot` binary, which cargo alone can build.
+/// Cargo alone can build everything that ships: `workpot` and the git commands.
 #[test]
-fn workspace_is_the_four_crates_of_the_binary() {
+fn workspace_is_the_five_crates_of_the_binaries() {
     let manifest = read_repo_file("Cargo.toml");
     let members = manifest
         .lines()
@@ -89,7 +89,7 @@ fn workspace_is_the_four_crates_of_the_binary() {
     assert_eq!(
         members,
         Some(
-            r#"["crates/workpot-git", "crates/workpot-core", "crates/workpot-service", "crates/workpot-cli"]"#
+            r#"["crates/workpot-git", "crates/workpot-git-cli", "crates/workpot-core", "crates/workpot-service", "crates/workpot-cli"]"#
         )
     );
     assert_path_missing("package.json");
@@ -349,6 +349,7 @@ fn crates_do_not_repeat_the_workspace_version() {
     assert!(read_repo_file(".tagpr").contains("versionFile = version,Cargo.toml\n"));
     for name in [
         "workpot-git",
+        "workpot-git-cli",
         "workpot-core",
         "workpot-service",
         "workpot-cli",
