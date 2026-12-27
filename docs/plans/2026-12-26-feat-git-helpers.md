@@ -414,7 +414,7 @@ The library finds the bases of a branch or commit R, as defined under Convention
 1. **Protected branch:** it has no base. Print nothing, exit with 4.
 2. **Explicit bases:** `branch.<name>.base` in the git config, or those that the caller passes in, such as the target of a merge request. The config wins. The key can be repeated, and the values are the whole list: nothing is added to it, so a merge that was meant only once can be left out. It sets only the names; the fork commits still come from the steps below. If an explicit base is finished, the rule for a finished base applies. If it no longer exists, say so; `catchup` skips the branch.
 3. **Source:** the branch that R was created from, according to the reflog. It is a base also when it contains R or has moved on.
-4. **Joined:** for each merge commit on the first-parent chain of R that is not in the source, the branch that was merged. That is the branch with the merged commit on its own first-parent chain; the message of the merge and the reflog of R settle it when there are several. A merge of the own upstream, or of another copy of R, is not a base. If the merged branch no longer exists and its work has not landed, say so; there is nothing to catch up with.
+4. **Joined:** for each merge commit on the first-parent chain of R that is not in the source, the branch that was merged. That is the branch with the merged commit on its own first-parent chain; the message of the merge and the reflog of R settle it when there are several. A merge of the own upstream, or of another copy of R, is not a base. Neither is a branch that was created from R, such as a part of the work that was merged back: R is its base. If the merged branch no longer exists and its work has not landed, say so; there is nothing to catch up with.
 5. **Source without a reflog**, as in a clone, for a commit or for an old branch:
    1. **Parent:** among the other local and remote branches that are not protected, a possible parent has unlanded commits that are also on the first-parent chain of R. A leftover sibling that only started at the same commit shares none. A local branch and its own upstream count once.
    2. **Direction**, for each possible parent C; the first rule that matches wins: C was created from R: not a parent, which also covers a backup made with `git branch backup`. C contains R: not a parent. R contains C: parent. C is finished and R is not: parent. Otherwise the relation is unknown.
@@ -452,6 +452,7 @@ The library finds the bases of a branch or commit R, as defined under Convention
 - Sibling merged into the branch: a joined base, and it does not replace the source
 - Joined branch that was deleted, with and without its work landed
 - Two branches that were merged into each other: no order
+- Branch that was created from R and merged back while both are open: not a base of R, and R stays its base
 - Two children of one open parent; backup copy of the branch: neither makes the base ambiguous
 - Merge of the own upstream, as `git pull` makes it: not a base
 - Fork: `upstream/main` stays the base after the push to `origin`
