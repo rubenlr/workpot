@@ -5,8 +5,8 @@ use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The oldest git with every option that this library uses: `fetch --no-prune-tags`.
-pub const MIN_GIT_VERSION: (u32, u32) = (2, 17);
+/// The oldest git with every option that this library uses: `patch-id --verbatim` is the newest.
+pub const MIN_GIT_VERSION: (u32, u32) = (2, 39);
 
 /// The exit status of `git config --get-regexp` when no key matches.
 const NO_KEY_MATCHES: i32 = 1;
@@ -129,11 +129,12 @@ fn find_git_dir(start: &Path) -> Result<PathBuf> {
         "--is-shallow-repository",
         "--absolute-git-dir",
     ]))?;
-    let mut lines = found.lines();
-    if lines.next() == Some("true") {
+    // The path is the rest: it can hold a line break.
+    let (shallow, git_dir) = found.split_once('\n').unwrap_or_default();
+    if shallow == "true" {
         return Err(Error::Shallow);
     }
-    Ok(PathBuf::from(lines.next().unwrap_or_default()))
+    Ok(PathBuf::from(git_dir.strip_suffix('\n').unwrap_or(git_dir)))
 }
 
 fn find_work_tree(start: &Path) -> Result<Option<PathBuf>> {
@@ -148,7 +149,7 @@ fn find_work_tree(start: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// The standard output of a command that has to succeed.
-fn stdout_of(command: &mut Command) -> Result<Vec<u8>> {
+pub(crate) fn stdout_of(command: &mut Command) -> Result<Vec<u8>> {
     let output = command.output()?;
     if output.status.success() {
         return Ok(output.stdout);
@@ -160,7 +161,7 @@ fn text_of(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&stdout_of(command)?).into_owned())
 }
 
-fn failure(output: &Output) -> Error {
+pub(crate) fn failure(output: &Output) -> Error {
     let said = printable(&String::from_utf8_lossy(&output.stderr));
     if said.is_empty() {
         return Error::Git(format!("git failed: {}", output.status));
@@ -193,15 +194,15 @@ mod tests {
     #[test]
     fn only_a_new_enough_git_is_used() {
         for printed in [
-            "git version 2.17.0",
+            "git version 2.39.0",
             "git version 2.54.0 (Apple Git-157)\n",
             "git version 3.0",
         ] {
             assert!(require_git_version(printed).is_ok(), "{printed}");
         }
-        for printed in ["git version 2.16.9", "git version 1.99.0", "", "nonsense"] {
+        for printed in ["git version 2.38.9", "git version 1.99.0", "", "nonsense"] {
             let error = require_git_version(printed).expect_err(printed);
-            assert!(error.to_string().contains("2.17"), "{error}");
+            assert!(error.to_string().contains("2.39"), "{error}");
         }
     }
 }

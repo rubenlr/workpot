@@ -50,7 +50,7 @@ fn lists_each_branch_with_its_label() {
     let short = &dropped[..12];
     assert_eq!(
         stdout,
-        format!("local    feat\nnew      reset  (took off {short})\n")
+        format!("local     feat\nnew       reset  (took off {short})\n")
     );
 }
 
@@ -77,6 +77,7 @@ fn json_has_every_key() {
             }],
             "skipped": [],
             "unfetched": [],
+            "unchecked": [],
         })
     );
 }
@@ -102,10 +103,10 @@ fn no_fetch_keeps_the_last_known_remote_branches() {
     repo.delete_on_remote("feat");
 
     let (code, stdout, _) = run(leftovers(&repo, &repo.work).arg("--no-fetch"));
-    assert_eq!((code, stdout.as_str()), (0, "tracked  feat\n"));
+    assert_eq!((code, stdout.as_str()), (0, "tracked   feat\n"));
 
     let (code, stdout, _) = run(&mut leftovers(&repo, &repo.work));
-    assert_eq!((code, stdout.as_str()), (0, "gone     feat\n"));
+    assert_eq!((code, stdout.as_str()), (0, "gone      feat\n"));
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn repo_can_be_named_from_another_folder() {
 
     let (code, stdout, stderr) = run(leftovers(&repo, outside).args(["-C", "work"]));
 
-    assert_eq!((code, stdout.as_str()), (0, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (0, "local     feat\n"), "{stderr}");
 }
 
 /// Git passes `--git-dir` on in `GIT_DIR`. The fetch must not lose it either.
@@ -145,7 +146,7 @@ fn works_as_a_git_command_with_a_git_dir() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "gone     feat\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "gone      feat\n");
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn remote_that_cannot_be_reached_is_warned_about() {
 
     let (code, stdout, stderr) = run(&mut leftovers(&repo, &repo.work));
 
-    assert_eq!((code, stdout.as_str()), (1, "local    feat\n"));
+    assert_eq!((code, stdout.as_str()), (1, "local     feat\n"));
     assert!(stderr.contains("cannot fetch origin"), "{stderr}");
 }
 
@@ -194,12 +195,12 @@ fn each_c_starts_from_the_one_before_also_with_a_relative_git_dir() {
 
     let (code, stdout, stderr) =
         run(leftovers(&repo, outside).args(["-C", "work", "-C", "sub", "--no-fetch"]));
-    assert_eq!((code, stdout.as_str()), (0, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (0, "local     feat\n"), "{stderr}");
 
     let (code, stdout, stderr) = run(leftovers(&repo, outside)
         .env("GIT_DIR", ".git")
         .args(["-C", "work"]));
-    assert_eq!((code, stdout.as_str()), (0, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (0, "local     feat\n"), "{stderr}");
 }
 
 #[test]
@@ -226,7 +227,7 @@ fn skipped_branch_and_names_that_are_not_utf8_are_told() {
     let (code, stdout, stderr) = run(leftovers(&repo, &repo.work)
         .env("RUST_LOG", "warn")
         .arg("--no-fetch"));
-    assert_eq!((code, stdout.as_str()), (1, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (1, "local     feat\n"), "{stderr}");
     assert!(stderr.contains("skipped bad-\u{fffd}"), "{stderr}");
     assert!(stderr.contains("cannot read the remote branch"), "{stderr}");
     assert!(!stderr.contains('\u{202e}'), "{stderr:?}");
@@ -248,7 +249,7 @@ fn old_git_stops_and_names_the_version() {
     let (code, stdout, stderr) = run(leftovers(&repo, &repo.work).env("PATH", &bin));
 
     assert_eq!((code, stdout.as_str()), (1, ""));
-    assert!(stderr.contains("2.17 or newer"), "{stderr}");
+    assert!(stderr.contains("2.39 or newer"), "{stderr}");
 }
 
 /// Git and `ssh` may ask only where somebody can answer. `ssh` is a script here, which notes

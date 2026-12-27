@@ -19,12 +19,12 @@ const FETCH_LIMIT: Duration = Duration::from_secs(120);
 const SHORT_HASH: usize = 12;
 
 /// The length of the longest label.
-const LABEL_WIDTH: usize = 7;
+const LABEL_WIDTH: usize = 8;
 
 /// Of the JSON output.
 const SCHEMA: u32 = 1;
 
-/// List local branches with a label: merged, gone, new, local or tracked
+/// List local branches with a label: merged, squashed, stacked, gone, new, local or tracked
 #[derive(Parser)]
 #[command(name = "git leftovers", bin_name = "git leftovers", version)]
 struct Args {
@@ -65,9 +65,10 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         print_json(out, &listing, &unfetched)?;
     } else {
         print_table(out, &listing)?;
-        warn_skipped(&listing.skipped);
+        warn("skipped", &listing.skipped);
+        warn("cannot tell whether this landed:", &listing.unchecked);
     }
-    Ok(listing.skipped.is_empty() && unfetched.is_empty())
+    Ok(listing.skipped.is_empty() && listing.unchecked.is_empty() && unfetched.is_empty())
 }
 
 /// As git reads `-C`: each one starts from the one before.
@@ -116,10 +117,10 @@ fn print_table(out: &mut impl Write, listing: &Listing) -> io::Result<()> {
     Ok(())
 }
 
-fn warn_skipped(skipped: &[Skipped]) {
-    for branch in skipped {
+fn warn(what: &str, branches: &[Skipped]) {
+    for branch in branches {
         eprintln!(
-            "warning: skipped {}: {}",
+            "warning: {what} {}: {}",
             printable_line(&branch.name),
             printable_line(&branch.reason)
         );
@@ -133,6 +134,7 @@ struct Report<'a> {
     branches: Vec<Row<'a>>,
     skipped: Vec<Problem<'a>>,
     unfetched: Vec<Problem<'a>>,
+    unchecked: Vec<Problem<'a>>,
 }
 
 #[derive(Serialize)]
@@ -163,6 +165,11 @@ fn print_json(out: &mut impl Write, listing: &Listing, unfetched: &[Unfetched]) 
         branches: listing.branches.iter().map(row).collect(),
         skipped: skipped.collect(),
         unfetched: unfetched.collect(),
+        unchecked: listing
+            .unchecked
+            .iter()
+            .map(|branch| problem(&branch.name, &branch.reason))
+            .collect(),
     };
     serde_json::to_writer(&mut *out, &report)?;
     writeln!(out)

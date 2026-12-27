@@ -5,8 +5,7 @@
 
 mod common;
 
-use common::{Fixture, REPO_ENV, environment};
-use std::sync::Once;
+use common::{Fixture, fixture};
 use std::time::Duration;
 use workpot_git::Error;
 use workpot_git::branches::Branches;
@@ -14,24 +13,6 @@ use workpot_git::fetch::{Asking, fetch_all};
 use workpot_git::leftovers::{Label, Listing, list};
 use workpot_git::repo::Repo;
 use workpot_git::unattended::Patience;
-
-/// The library runs git with the environment of this process.
-fn fixture() -> Fixture {
-    static ISOLATE: Once = Once::new();
-    ISOLATE.call_once(|| {
-        let home = tempfile::tempdir().expect("tempdir").keep();
-        // SAFETY: every test starts here, so no other test reads the environment meanwhile.
-        unsafe {
-            for name in REPO_ENV {
-                std::env::remove_var(name);
-            }
-            for (name, value) in environment(&home) {
-                std::env::set_var(name, value);
-            }
-        }
-    });
-    Fixture::new()
-}
 
 fn fetch(repo: &Repo) -> Vec<String> {
     let patience = Patience {
