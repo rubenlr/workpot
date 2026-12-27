@@ -165,6 +165,17 @@ fn homebrew_formula_installs_the_cli_and_runs_the_service() {
             "formula lacks {line}"
         );
     }
+    // Its users get the same archives as before the git commands had a formula.
+    for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        let url = format!(
+            "url \"https://github.com/rubenlr/workpot/releases/download/v@VERSION@/workpot-@VERSION@-{target}.tar.gz\""
+        );
+        assert!(
+            formula.lines().any(|l| l.trim() == url),
+            "formula lacks {url}"
+        );
+    }
+    assert!(!formula.contains("workpot-git"));
 }
 
 /// Others install the git commands without Workpot. A new command is not named in the formula.
@@ -180,6 +191,11 @@ fn homebrew_formula_of_the_git_commands_needs_nothing_of_workpot() {
         "sha256 \"@SHA256:x86_64-unknown-linux-gnu@\"",
         "bin.install Dir[\"bin/*\"]",
         "man1.install Dir[\"man/man1/*\"]",
+        // `brew test` runs every command that was installed and looks for its man page.
+        "commands = bin.glob(\"git-*\")",
+        "refute_empty commands",
+        "assert_equal \"#{name.tr(\"-\", \" \")} #{version}\", shell_output(\"#{command} --version\").strip",
+        "assert_path_exists man1/\"#{name}.1\"",
     ] {
         assert!(
             formula.lines().any(|l| l.trim() == line),
@@ -187,10 +203,9 @@ fn homebrew_formula_of_the_git_commands_needs_nothing_of_workpot() {
         );
     }
     assert!(!formula.contains("depends_on \"workpot"));
-    assert!(
-        !formula.contains("git-leftovers"),
-        "names belong in the list"
-    );
+    for command in read_repo_file("scripts/git-commands.txt").split_whitespace() {
+        assert!(!formula.contains(command), "{command} belongs in the list");
+    }
 }
 
 #[test]
@@ -404,12 +419,45 @@ fn workpot_git_stands_alone_and_is_not_published() {
     assert!(read_repo_file("Cargo.toml").contains("\npublish = false\n"));
 }
 
-/// Each published file has its own name, and no pattern for one archive takes the other.
+/// The words of an array such as `TARGETS=(a b)` in a script.
+fn array_of(script: &str, name: &str) -> Vec<String> {
+    read_repo_file(&format!("scripts/{script}"))
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}=("))?.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("{script} has no {name}"))
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The archives of a target are the formulas of the tap. Every place that counts or matches the
+/// published files follows from them and from the targets.
 #[test]
-fn release_yml_downloads_both_archives_for_the_tap() {
-    assert!(release_job("tap-update").contains(
-        "--pattern \"workpot-${VERSION}-*\" --pattern \"workpot-git-${VERSION}-*\" --dir artifacts"
-    ));
+fn release_workflows_know_every_archive_of_every_target() {
+    let targets = array_of("check-release-artifacts.sh", "TARGETS");
+    let archives = array_of("check-release-artifacts.sh", "ARCHIVES");
+    assert_eq!(archives, ["workpot", "workpot-git"]);
+    assert_eq!(archives, array_of("update-homebrew-tap.sh", "FORMULAE"));
+
+    let built: Vec<String> = release_job("build")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- target: "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(built, targets);
+
+    // A pattern starts with the name and the version, so it matches one archive only.
+    let patterns: String = archives
+        .iter()
+        .map(|name| format!("--pattern \"{name}-${{VERSION}}-*\" "))
+        .collect();
+    let download = release_job("tap-update");
+    assert!(download.contains(&format!("{patterns}--dir artifacts")));
+    assert_eq!(download.matches("--pattern ").count(), archives.len());
+
+    // Each archive has a checksum file.
+    let files = targets.len() * archives.len() * 2;
+    assert!(workflow_text("tagpr.yml").contains(&format!("\n          EXPECTED: {files} #")));
 }
 
 /// The binaries of both archives come from the one checkout of the job, and each is checked.
@@ -437,13 +485,6 @@ fn release_yml_builds_and_checks_the_git_commands_like_the_cli() {
         build.matches("for binary in workpot $commands; do").count(),
         2
     );
-}
-
-/// A release with the files of one archive only is built again.
-#[test]
-fn tagpr_yml_counts_the_files_of_both_archives() {
-    // Two targets, two archives each, and a checksum file for every archive.
-    assert!(workflow_text("tagpr.yml").contains("\n          EXPECTED: 8 #"));
 }
 
 #[test]

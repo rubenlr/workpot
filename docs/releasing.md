@@ -68,7 +68,7 @@ The binaries are not signed or notarised; Homebrew checks their SHA-256. See [di
 
 [`scripts/git-commands.txt`](../scripts/git-commands.txt) names the commands of the `workpot-git` archive, one per line. The build, the checks, the `--version` run, packing, the formula and the tests follow it. A new command `git-name` needs:
 
-1. A `[[bin]]` named `git-name` in `crates/workpot-git-cli/Cargo.toml`. `--version` must print `git name X.Y.Z`.
+1. A binary `git-name` in `crates/workpot-git-cli`. `--version` must print `git name X.Y.Z`.
 2. A man page `crates/workpot-git-cli/man/git-name.1` that tells of every option of `--help`.
 3. A line `git-name` in `scripts/git-commands.txt`.
 

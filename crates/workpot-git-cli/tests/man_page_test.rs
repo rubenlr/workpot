@@ -40,19 +40,53 @@ fn words_under_options(page: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A command that is built but not listed would not be released.
+/// The binaries that Cargo builds of this crate: the `[[bin]]` entries, and the files in `src/bin`
+/// that it finds by itself.
+fn built() -> BTreeSet<String> {
+    let metadata = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .assert()
+        .success();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&metadata.get_output().stdout).expect("JSON");
+    let package = metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .find(|package| package["name"] == env!("CARGO_PKG_NAME"))
+        .expect("this package");
+    package["targets"]
+        .as_array()
+        .expect("targets")
+        .iter()
+        .filter(|target| target["kind"][0] == "bin")
+        .map(|target| target["name"].as_str().expect("name").to_string())
+        .collect()
+}
+
+/// A command that is built but not listed would not be released, and `git <command> --help` of a
+/// command without a man page fails.
 #[test]
-fn every_command_of_the_crate_is_released() {
-    let manifest = include_str!("../Cargo.toml");
-    let built: BTreeSet<&str> = manifest
-        .split("[[bin]]")
-        .skip(1)
-        .filter_map(|bin| {
-            bin.lines()
-                .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+fn the_list_the_binaries_and_the_man_pages_name_the_same_commands() {
+    let listed: BTreeSet<String> = released().into_iter().map(str::to_string).collect();
+    assert_eq!(built(), listed, "binaries");
+
+    let pages: BTreeSet<String> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("man"))
+        .expect("man pages")
+        .map(|page| {
+            let name = page.expect("entry").file_name();
+            let name = name.to_str().expect("UTF-8");
+            name.strip_suffix(".1").unwrap_or(name).to_string()
         })
         .collect();
-    assert_eq!(built, released().into_iter().collect());
+    assert_eq!(pages, listed, "man pages");
 }
 
 #[test]

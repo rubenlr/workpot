@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -13,11 +14,8 @@ const LINUX: &str = "x86_64-unknown-linux-gnu";
 /// The formulas of the tap, which are also the names of the two archives of a target.
 const FORMULAE: [&str; 2] = ["workpot", "workpot-git"];
 
-/// The git commands that a release holds, as the scripts read them.
-fn git_commands() -> Vec<&'static str> {
-    include_str!("../../../scripts/git-commands.txt")
-        .lines()
-        .collect()
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn archive_name(formula: &str, target: &str) -> String {
@@ -26,6 +24,8 @@ fn archive_name(formula: &str, target: &str) -> String {
 
 struct Release {
     dir: TempDir,
+    /// The repository whose scripts run: this one, or a copy that a test changes.
+    root: PathBuf,
 }
 
 impl Release {
@@ -36,37 +36,136 @@ impl Release {
     }
 
     fn packed_as(version: &str) -> Self {
-        let release = Self {
+        let release = Self::new();
+        release.pack(version);
+        release.init_tap();
+        release
+    }
+
+    /// Nothing packed yet.
+    fn new() -> Self {
+        Self {
             dir: TempDir::new().expect("temp dir"),
-        };
-        for target in [MACOS, LINUX] {
-            let build = release.path(target);
-            fs::create_dir(&build).expect("create build dir");
-            for name in ["workpot"].into_iter().chain(git_commands()) {
-                fs::write(
-                    build.join(name),
-                    format!("#!/bin/sh\necho {name} {target}\n"),
-                )
-                .expect("write binary");
-            }
-            assert_ok(&script(
-                "package-release.sh",
-                &[
-                    version,
-                    target,
-                    arg(&build),
-                    arg(&release.path("artifacts")),
-                ],
-            ));
+            root: repo_root(),
         }
-        let tap = release.path("tap");
+    }
+
+    /// With a copy of what the scripts read, so that a test can change it.
+    fn with_own_repo() -> Self {
+        let mut release = Self::new();
+        let copy = release.path("repo");
+        for folder in [
+            "scripts",
+            "docs/homebrew-tap-files",
+            "docs/homebrew-tap-files/Formula",
+            "crates/workpot-git-cli/man",
+        ] {
+            fs::create_dir_all(copy.join(folder)).expect("create dir");
+            for entry in fs::read_dir(repo_root().join(folder)).expect("read dir") {
+                let entry = entry.expect("entry");
+                if entry.file_type().expect("file type").is_file() {
+                    let file = Path::new(folder).join(entry.file_name());
+                    fs::copy(entry.path(), copy.join(file)).expect("copy");
+                }
+            }
+        }
+        for file in ["LICENSE", "version"] {
+            fs::copy(repo_root().join(file), copy.join(file)).expect("copy");
+        }
+        release.root = copy;
+        release
+    }
+
+    /// Change one file of the copy.
+    fn rewrite(&self, file: &str, change: impl Fn(&str) -> String) {
+        assert_ne!(self.root, repo_root(), "only a copy may be changed");
+        let path = self.root.join(file);
+        let text = fs::read_to_string(&path).expect("read");
+        fs::write(path, change(&text)).expect("write");
+    }
+
+    /// The git commands that a release holds, as the scripts read them.
+    fn commands(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("scripts/git-commands.txt"))
+            .expect("list of commands")
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Stand-ins for the binaries of one target, which say what they are.
+    fn build(&self, target: &str) -> PathBuf {
+        let build = self.path(target);
+        fs::create_dir_all(&build).expect("create build dir");
+        for name in std::iter::once("workpot".to_string()).chain(self.commands()) {
+            write_program(&build.join(&name), &format!("echo {name} {target}"));
+        }
+        build
+    }
+
+    fn package(&self, version: &str, target: &str, build: &Path) -> Output {
+        self.script(
+            "package-release.sh",
+            &[version, target, arg(build), arg(&self.path("artifacts"))],
+        )
+    }
+
+    fn pack(&self, version: &str) {
+        for target in [MACOS, LINUX] {
+            let build = self.build(target);
+            assert_ok(&self.package(version, target, &build));
+        }
+    }
+
+    fn init_tap(&self) {
+        let tap = self.path("tap");
         fs::create_dir_all(tap.join("Casks")).expect("create tap");
         fs::write(tap.join("Casks/workpot.rb"), "cask \"workpot\"\n").expect("write cask");
         fs::write(tap.join("README.md"), "old\n").expect("write readme");
-        release.git(&["init", "-q"]);
-        release.git(&["add", "."]);
-        release.git(&["commit", "-q", "-m", "chore: bump workpot to v0.0.9"]);
-        release
+        self.git(&["init", "-q"]);
+        self.git(&["add", "."]);
+        self.git(&["commit", "-q", "-m", "chore: bump workpot to v0.0.9"]);
+    }
+
+    fn script_command(&self, name: &str, args: &[&str]) -> Command {
+        let mut command = Command::new("bash");
+        isolated(command.arg(self.root.join("scripts").join(name)).args(args));
+        command
+    }
+
+    fn script(&self, name: &str, args: &[&str]) -> Output {
+        self.script_command(name, args)
+            .output()
+            .expect("run script")
+    }
+
+    fn check_artifacts(&self) -> Output {
+        self.script(
+            "check-release-artifacts.sh",
+            &[VERSION, arg(&self.path("artifacts"))],
+        )
+    }
+
+    fn assert_artifacts_refused(&self, reason: &str) {
+        let output = self.check_artifacts();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "the check must fail: {reason}");
+        assert!(stderr.contains(reason), "{reason:?} not in {stderr:?}");
+    }
+
+    /// The names in an archive, sorted.
+    fn listing(&self, formula: &str, target: &str) -> Vec<String> {
+        let tar = isolated(Command::new("tar").args(["-tzf", arg(&self.archive(formula, target))]))
+            .output()
+            .expect("run tar");
+        assert_ok(&tar);
+        let mut names: Vec<String> = String::from_utf8(tar.stdout)
+            .expect("UTF-8")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -154,7 +253,7 @@ impl Release {
     }
 
     fn update_tap(&self, version: &str) -> Output {
-        script(
+        self.script(
             "update-homebrew-tap.sh",
             &[
                 version,
@@ -197,17 +296,25 @@ fn isolated(command: &mut Command) -> &mut Command {
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
 }
 
-fn script_command(name: &str, args: &[&str]) -> Command {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts")
-        .join(name);
-    let mut command = Command::new("bash");
-    isolated(command.arg(path).args(args));
-    command
+fn write_program(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write program");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("set mode");
 }
 
-fn script(name: &str, args: &[&str]) -> Output {
-    script_command(name, args).output().expect("run script")
+/// The script of one step of `release.yml`, as the runner gets it.
+fn workflow_step(name: &str) -> String {
+    let release =
+        fs::read_to_string(repo_root().join(".github/workflows/release.yml")).expect("release.yml");
+    let (_, step) = release
+        .split_once(&format!("\n      - name: {name}\n"))
+        .unwrap_or_else(|| panic!("release.yml has no step {name}"));
+    let step = step.split("\n      - ").next().unwrap_or(step);
+    let (_, script) = step.split_once("run: |\n").expect("a script");
+    script
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| format!("{}\n", line.get(10..).unwrap_or_default()))
+        .collect()
 }
 
 fn assert_ok(output: &Output) {
@@ -231,14 +338,22 @@ fn packs_the_cli_with_the_license() {
         String::from_utf8_lossy(&run.stdout).trim(),
         format!("workpot {LINUX}")
     );
-    assert!(unpacked.join("LICENSE").exists());
-    assert!(!unpacked.join("bin").exists());
+    // Name and content as before the git commands had an archive of their own.
+    for target in [MACOS, LINUX] {
+        assert!(
+            release
+                .path("artifacts")
+                .join(format!("workpot-1.2.3-{target}.tar.gz"))
+                .exists()
+        );
+        assert_eq!(release.listing("workpot", target), ["LICENSE", "workpot"]);
+    }
 }
 
 #[test]
 fn packs_every_git_command_with_its_man_page() {
     let release = Release::packed();
-    let commands = git_commands();
+    let commands = release.commands();
     assert!(!commands.is_empty());
     for target in [MACOS, LINUX] {
         let unpacked = release.unpack("workpot-git", target);
@@ -263,6 +378,78 @@ fn packs_every_git_command_with_its_man_page() {
         assert!(unpacked.join("LICENSE").exists());
         // Homebrew would install it next to the commands.
         assert!(!unpacked.join("bin/workpot").exists());
+    }
+    assert_ok(&release.check_artifacts());
+}
+
+/// What S7 and S8 do: a name in the list is enough for the scripts.
+#[test]
+fn a_second_command_in_the_list_is_packed_checked_and_published() {
+    let release = Release::with_own_repo();
+    release.rewrite("scripts/git-commands.txt", |list| {
+        format!("{list}git-base\n")
+    });
+    let man = release.root.join("crates/workpot-git-cli/man/git-base.1");
+    fs::write(&man, ".TH GIT-BASE 1\n").expect("write man page");
+    release.pack(VERSION);
+    release.init_tap();
+
+    let names = release.listing("workpot-git", LINUX);
+    for expected in [
+        "bin/git-base",
+        "bin/git-leftovers",
+        "man/man1/git-base.1",
+        "man/man1/git-leftovers.1",
+    ] {
+        assert!(names.iter().any(|name| name == expected), "{names:?}");
+    }
+    assert_ok(&release.check_artifacts());
+    assert_ok(&release.update_tap(VERSION));
+
+    for (dropped, kept) in [
+        ("bin/git-base", "man/man1/git-base.1"),
+        ("man/man1/git-base.1", "bin/git-base"),
+    ] {
+        let files: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| *name != dropped)
+            .collect();
+        assert!(files.contains(&kept));
+        release.repack("workpot-git", LINUX, &files);
+        release.assert_artifacts_refused("must contain");
+    }
+}
+
+#[test]
+fn packing_fails_without_a_binary_a_man_page_or_a_list() {
+    for missing in ["workpot", "git-leftovers"] {
+        let release = Release::new();
+        let build = release.build(LINUX);
+        fs::remove_file(build.join(missing)).expect("remove binary");
+        let output = release.package(VERSION, LINUX, &build);
+        assert!(!output.status.success(), "packed without {missing}");
+    }
+
+    let release = Release::with_own_repo();
+    let build = release.build(LINUX);
+    fs::remove_file(
+        release
+            .root
+            .join("crates/workpot-git-cli/man/git-leftovers.1"),
+    )
+    .expect("remove man page");
+    assert!(!release.package(VERSION, LINUX, &build).status.success());
+
+    let release = Release::with_own_repo();
+    release.pack(VERSION);
+    release.rewrite("scripts/git-commands.txt", |_| String::new());
+    for output in [
+        release.package(VERSION, LINUX, &release.path(LINUX)),
+        release.check_artifacts(),
+    ] {
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("lists no command"));
     }
 }
 
@@ -358,6 +545,251 @@ fn tap_update_keeps_a_newer_formula_and_still_writes_the_other() {
     }
 }
 
+/// Every state that each formula can be in: missing, older, current or newer than the release.
+#[test]
+fn tap_update_judges_each_formula_by_itself() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Tap {
+        Missing,
+        Older,
+        Current,
+        Newer,
+    }
+    const STATES: [Tap; 4] = [Tap::Missing, Tap::Older, Tap::Current, Tap::Newer];
+    let release = Release::packed();
+    let start = release.git(&["rev-parse", "HEAD"]);
+    let start = start.trim();
+    assert_ok(&release.update_tap(VERSION));
+    let current = release.git(&["rev-parse", "HEAD"]);
+    let current = current.trim();
+
+    for states in STATES
+        .map(|first| STATES.map(|second| [first, second]))
+        .concat()
+    {
+        // A tap with the old README and cask, and the formulas as `states` says.
+        release.git(&["reset", "-q", "--hard", current]);
+        release.git(&["checkout", "-q", start, "--", "README.md", "Casks"]);
+        for (name, state) in FORMULAE.into_iter().zip(states) {
+            let path = release.path(&format!("tap/Formula/{name}.rb"));
+            let version = match state {
+                Tap::Missing => {
+                    fs::remove_file(path).expect("remove formula");
+                    continue;
+                }
+                Tap::Older => "1.2.2",
+                Tap::Current => continue,
+                Tap::Newer => "1.3.0",
+            };
+            let url = format!("url \"https://example.com/releases/download/v{version}/a\"\n");
+            fs::write(path, url).expect("write formula");
+        }
+        release.git(&["add", "-A"]);
+        release.git(&["commit", "-q", "-m", "as the case says"]);
+        let before = release.commits();
+        let newer = states.contains(&Tap::Newer);
+
+        assert_ok(&release.update_tap(VERSION));
+        let written: Vec<&str> = FORMULAE
+            .into_iter()
+            .zip(states)
+            .filter(|(_, state)| matches!(state, Tap::Missing | Tap::Older))
+            .map(|(name, _)| name)
+            .collect();
+        let subject = match (written.is_empty(), newer) {
+            (false, _) => Some(format!(
+                "chore: bump {} to v{VERSION}",
+                written.join(" and ")
+            )),
+            // Only the README and the cask are behind.
+            (true, false) => Some(format!("chore: update the tap for v{VERSION}")),
+            (true, true) => None,
+        };
+        assert_eq!(
+            release.commits(),
+            before + usize::from(subject.is_some()),
+            "{states:?}"
+        );
+        if let Some(subject) = subject {
+            assert_eq!(release.subject(), subject, "{states:?}");
+        }
+        assert_eq!(release.git(&["status", "--porcelain"]), "", "{states:?}");
+        for (name, state) in FORMULAE.into_iter().zip(states) {
+            let formula = release.git(&["show", &format!("HEAD:Formula/{name}.rb")]);
+            assert_eq!(
+                formula.contains("/v1.3.0/"),
+                state == Tap::Newer,
+                "{name} {states:?}"
+            );
+            assert_eq!(
+                formula.contains(&release.checksum(name, LINUX)),
+                state != Tap::Newer,
+                "{name} {states:?}"
+            );
+        }
+        let readme = release.git(&["show", "HEAD:README.md"]);
+        assert_eq!(readme == "old\n", newer, "{states:?}");
+        assert_eq!(
+            release.path("tap/Casks/workpot.rb").exists(),
+            newer,
+            "{states:?}"
+        );
+
+        let head = release.git(&["rev-parse", "HEAD"]);
+        assert_ok(&release.update_tap(VERSION));
+        assert_eq!(release.git(&["rev-parse", "HEAD"]), head, "{states:?}");
+    }
+}
+
+/// A prerelease comes before its release, also when only one formula has that.
+#[test]
+fn tap_update_for_a_prerelease_leaves_a_final_formula_alone() {
+    let release = Release::packed_as("1.2.3-rc1");
+    release.published("workpot", "1.2.3");
+    release.published("workpot-git", "1.2.3-rc1");
+
+    assert_ok(&release.update_tap("1.2.3-rc1"));
+    assert_eq!(release.subject(), "chore: bump workpot-git to v1.2.3-rc1");
+    assert!(
+        release
+            .git(&["show", "HEAD:Formula/workpot.rb"])
+            .contains("/v1.2.3/")
+    );
+    assert_eq!(release.git(&["show", "HEAD:README.md"]), "old\n");
+}
+
+/// Nothing is written before both formulas are complete.
+#[test]
+fn tap_update_leaves_the_tap_untouched_when_a_formula_cannot_be_written() {
+    let placeholder = format!("@SHA256:{LINUX}@");
+    for formula in FORMULAE {
+        let template = format!("docs/homebrew-tap-files/Formula/{formula}.rb");
+        for (from, to, reason) in [
+            (placeholder.as_str(), "none", "has no @SHA256:"),
+            (
+                "license \"Unlicense\"",
+                "license \"@LICENSE@\"",
+                "placeholders left",
+            ),
+        ] {
+            let release = Release::with_own_repo();
+            release.pack(VERSION);
+            release.init_tap();
+            release.rewrite(&template, |text| {
+                assert!(text.contains(from), "{from} not in {template}");
+                text.replace(from, to)
+            });
+            release.assert_tap_refuses(reason);
+        }
+    }
+}
+
+/// The release before the git commands had four files. That is not a release any more.
+#[test]
+fn artifacts_of_one_archive_only_are_refused() {
+    for name in FORMULAE {
+        let release = Release::new();
+        release.pack(VERSION);
+        for target in [MACOS, LINUX] {
+            fs::remove_file(release.archive(name, target)).expect("remove archive");
+            fs::remove_file(release.checksum_file(name, target)).expect("remove checksum");
+        }
+        release.assert_artifacts_refused("but found");
+    }
+}
+
+#[test]
+fn artifacts_with_wrong_content_are_refused() {
+    let release = Release::new();
+    let git: Vec<String> = std::iter::once("LICENSE".to_string())
+        .chain(
+            release
+                .commands()
+                .into_iter()
+                .flat_map(|name| [format!("bin/{name}"), format!("man/man1/{name}.1")]),
+        )
+        .collect();
+    let cli = ["LICENSE".to_string(), "workpot".to_string()];
+    for (formula, complete) in [("workpot", &cli[..]), ("workpot-git", &git[..])] {
+        let complete: Vec<&str> = complete.iter().map(String::as_str).collect();
+        // Without any one of its files, and with one too many.
+        let mut wrong: Vec<Vec<&str>> = (0..complete.len())
+            .map(|dropped| {
+                let mut files = complete.clone();
+                files.remove(dropped);
+                files
+            })
+            .collect();
+        wrong.push([&complete[..], &["bin/workpot"]].concat());
+        for files in wrong {
+            let release = Release::new();
+            release.pack(VERSION);
+            assert_ok(&release.check_artifacts());
+            release.repack(formula, LINUX, &files);
+            release.assert_artifacts_refused("must contain");
+        }
+    }
+}
+
+#[test]
+fn artifacts_with_a_wrong_checksum_file_are_refused() {
+    let release = Release::new();
+    release.pack(VERSION);
+    let file = release.checksum_file("workpot-git", LINUX);
+    let good = fs::read_to_string(&file).expect("read checksum");
+
+    for (text, reason) in [
+        // The other archive of the same target, with its own checksum.
+        (
+            fs::read_to_string(release.checksum_file("workpot", LINUX)).expect("read checksum"),
+            "is the checksum of workpot-1.2.3-",
+        ),
+        (
+            good.replace("workpot-git-", "other-"),
+            "is the checksum of other-",
+        ),
+        (format!("{good}{good}"), "is not a single SHA-256 line"),
+        (String::new(), "is not a single SHA-256 line"),
+        (
+            format!(
+                "{}  {}\n",
+                "0".repeat(64),
+                archive_name("workpot-git", LINUX)
+            ),
+            "does not match its checksum",
+        ),
+    ] {
+        fs::write(&file, text).expect("write checksum");
+        release.assert_artifacts_refused(reason);
+    }
+    fs::write(&file, good).expect("write checksum");
+    assert_ok(&release.check_artifacts());
+}
+
+/// The smoke build and a release run this before they pack; a command has its own name.
+#[test]
+fn release_yml_runs_every_binary_and_wants_the_version_from_it() {
+    let script = workflow_step("Run the binaries");
+    let run = |workpot: &str, command: &str| {
+        let release = Release::with_own_repo();
+        let version = fs::read_to_string(release.root.join("version")).expect("version");
+        let version = version.trim();
+        let build = release.root.join("target").join(LINUX).join("release");
+        fs::create_dir_all(&build).expect("create dir");
+        for (name, says) in [("workpot", workpot), ("git-leftovers", command)] {
+            write_program(&build.join(name), &format!("echo \"{says} {version}\""));
+        }
+        isolated(Command::new("bash").args(["-c", &script]))
+            .env("TARGET", LINUX)
+            .current_dir(&release.root)
+            .output()
+            .expect("run the step")
+    };
+    assert_ok(&run("workpot", "git leftovers"));
+    assert!(!run("other", "git leftovers").status.success());
+    assert!(!run("workpot", "git-leftovers").status.success());
+}
+
 /// As from a git hook: the script must work on the tap that it was given, and on nothing else.
 #[test]
 fn tap_update_ignores_the_git_variables_of_the_caller() {
@@ -370,19 +802,20 @@ fn tap_update_ignores_the_git_variables_of_the_caller() {
         .expect("run git");
     assert_ok(&init);
 
-    let output = script_command(
-        "update-homebrew-tap.sh",
-        &[
-            VERSION,
-            arg(&release.path("artifacts")),
-            arg(&release.path("tap")),
-        ],
-    )
-    .env("GIT_DIR", other.join(".git"))
-    .env("GIT_WORK_TREE", &other)
-    .env("GIT_INDEX_FILE", other.join(".git/index"))
-    .output()
-    .expect("run script");
+    let output = release
+        .script_command(
+            "update-homebrew-tap.sh",
+            &[
+                VERSION,
+                arg(&release.path("artifacts")),
+                arg(&release.path("tap")),
+            ],
+        )
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_INDEX_FILE", other.join(".git/index"))
+        .output()
+        .expect("run script");
 
     assert_ok(&output);
     assert_eq!(release.commits(), 2);
@@ -469,32 +902,6 @@ fn tap_update_refuses_an_archive_without_the_binary() {
     let release = Release::packed();
     release.repack("workpot", LINUX, &["LICENSE"]);
     release.assert_tap_refuses("must contain LICENSE workpot and nothing else");
-}
-
-#[test]
-fn tap_update_refuses_a_git_archive_without_a_man_page_or_with_more() {
-    let expected = "must contain LICENSE bin/git-";
-    let complete: Vec<String> = std::iter::once("LICENSE".to_string())
-        .chain(
-            git_commands()
-                .into_iter()
-                .flat_map(|name| [format!("bin/{name}"), format!("man/man1/{name}.1")]),
-        )
-        .collect();
-    let complete: Vec<&str> = complete.iter().map(String::as_str).collect();
-
-    // The last one is a man page.
-    let release = Release::packed();
-    release.repack("workpot-git", MACOS, &complete[..complete.len() - 1]);
-    release.assert_tap_refuses(expected);
-
-    let release = Release::packed();
-    release.repack(
-        "workpot-git",
-        MACOS,
-        &[&complete[..], &["bin/workpot"]].concat(),
-    );
-    release.assert_tap_refuses(expected);
 }
 
 #[test]
