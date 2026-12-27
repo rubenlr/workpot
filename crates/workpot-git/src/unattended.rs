@@ -207,7 +207,7 @@ pub fn output_within(mut command: Command, patience: Patience<'_>) -> io::Result
     })
 }
 
-fn read_all(file: &mut File) -> io::Result<Vec<u8>> {
+pub(crate) fn read_all(file: &mut File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(0))?;
     file.read_to_end(&mut bytes)?;

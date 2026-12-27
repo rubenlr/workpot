@@ -1,7 +1,8 @@
 //! Git helpers that other programs can use without Workpot.
 //!
 //! [`repo::Repo`] is the repository that a command works on. [`fetch`] brings its remotes up to
-//! date, [`branches::Branches`] says where work lands and what must be kept, and
+//! date, [`branches::Branches`] says where work lands and what must be kept,
+//! [`landed::Checker`] proves that the work of a ref landed by a rebase or a squash, and
 //! [`leftovers::list`] labels the local branches. [`unattended`] runs commands where nobody can
 //! answer a question.
 
@@ -10,9 +11,11 @@
 
 mod error;
 mod refs;
+mod sandbox;
 
 pub mod branches;
 pub mod fetch;
+pub mod landed;
 pub mod leftovers;
 pub mod reflog;
 pub mod repo;

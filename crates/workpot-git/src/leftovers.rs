@@ -1,17 +1,23 @@
 //! Labels the local branches that are not protected.
 
 use crate::branches::{Branches, LocalBranch, Skipped, Upstream};
+use crate::landed::{Checker, How, Proof};
 use crate::reflog;
 use crate::refs::HEADS;
 use crate::repo::Repo;
 use crate::unattended::printable;
 use crate::{Oid, Result};
+use std::collections::HashSet;
 
 /// What is left of a branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Label {
-    /// All its commits are in a target, and it had work of its own.
+    /// All its commits are in a target, as they are or rebased, and it had work of its own.
     Merged,
+    /// The whole change is in a target.
+    Squashed,
+    /// Lower branch of a stack whose upper branch is `Squashed`.
+    Stacked,
     /// Its own upstream was deleted, but nothing proves that the work landed.
     Gone,
     /// No unlanded commits, and no sign that it ever had work. `dropped` is the last commit of
@@ -29,10 +35,25 @@ impl Label {
     pub fn name(self) -> &'static str {
         match self {
             Self::Merged => "merged",
+            Self::Squashed => "squashed",
+            Self::Stacked => "stacked",
             Self::Gone => "gone",
             Self::New { .. } => "new",
             Self::Local => "local",
             Self::Tracked => "tracked",
+        }
+    }
+
+    /// Whether the label says that the branch has unlanded commits and nothing more.
+    fn is_unproven(self) -> bool {
+        matches!(self, Self::Gone | Self::Local | Self::Tracked)
+    }
+
+    fn proven(how: How) -> Self {
+        match how {
+            How::Rebased => Self::Merged,
+            How::Squashed => Self::Squashed,
+            How::Stacked => Self::Stacked,
         }
     }
 }
@@ -44,6 +65,8 @@ pub struct Leftover {
     pub label: Label,
     /// Such as `origin/feat`, whether it still exists or not.
     pub own_upstream: Option<String>,
+    /// How and where the unlanded commits of the branch landed.
+    pub proof: Option<Proof>,
 }
 
 #[derive(Debug)]
@@ -52,6 +75,9 @@ pub struct Listing {
     pub branches: Vec<Leftover>,
     /// Branches that could not be judged, and must be kept.
     pub skipped: Vec<Skipped>,
+    /// Listed branches for which a check for a rebase or a squash failed. Their labels say less
+    /// than they could.
+    pub unchecked: Vec<Skipped>,
 }
 
 /// Every local branch that is not protected, each with one label.
@@ -60,6 +86,7 @@ pub fn list(repo: &Repo, branches: &Branches) -> Listing {
     let mut listing = Listing {
         branches: Vec::new(),
         skipped: branches.skipped.clone(),
+        unchecked: Vec::new(),
     };
     for branch in &branches.local {
         if branches.is_protected(&branch.name) {
@@ -73,7 +100,76 @@ pub fn list(repo: &Repo, branches: &Branches) -> Listing {
             }),
         }
     }
+    find_landed(repo, branches, &mut listing);
     listing
+}
+
+/// Give the branches with unlanded commits the label of what proves that they landed.
+fn find_landed(repo: &Repo, branches: &Branches, listing: &mut Listing) {
+    let Listing {
+        branches: listed,
+        unchecked,
+        ..
+    } = listing;
+    if !listed.iter().any(|branch| branch.label.is_unproven()) {
+        return;
+    }
+    let mut checker = match Checker::new(repo, branches) {
+        Ok(checker) => checker,
+        Err(e) => {
+            for branch in listed.iter().filter(|branch| branch.label.is_unproven()) {
+                unchecked.push(failed_check(branch, &e));
+            }
+            return;
+        }
+    };
+    check_unproven(listed, unchecked, |tip| checker.check(tip));
+    // A stack is judged when it is known which branches were squashed.
+    let uppers: Vec<(Oid, Proof)> = listed
+        .iter()
+        .filter_map(|branch| Some((branch.tip, branch.proof.clone()?)))
+        .collect();
+    check_unproven(listed, unchecked, |tip| checker.stacked(tip, &uppers));
+    keep_unproven(listed, unchecked);
+}
+
+/// Both checks of a branch can fail, and the second one can prove it after the first one failed:
+/// each branch is named once, and only when nothing is proven for it.
+fn keep_unproven(listed: &[Leftover], unchecked: &mut Vec<Skipped>) {
+    let mut wanted: HashSet<&str> = listed
+        .iter()
+        .filter(|branch| branch.proof.is_none())
+        .map(|branch| branch.name.as_str())
+        .collect();
+    unchecked.retain(|failed| wanted.remove(failed.name.as_str()));
+}
+
+/// Ask `check` about each branch that nothing is proven for yet.
+fn check_unproven(
+    listed: &mut [Leftover],
+    unchecked: &mut Vec<Skipped>,
+    mut check: impl FnMut(Oid) -> Result<Option<Proof>>,
+) {
+    for branch in listed
+        .iter_mut()
+        .filter(|branch| branch.label.is_unproven())
+    {
+        match check(branch.tip) {
+            Ok(Some(proof)) => {
+                branch.label = Label::proven(proof.how);
+                branch.proof = Some(proof);
+            }
+            Ok(None) => {}
+            Err(e) => unchecked.push(failed_check(branch, &e)),
+        }
+    }
+}
+
+fn failed_check(branch: &Leftover, error: &crate::Error) -> Skipped {
+    Skipped {
+        name: branch.name.clone(),
+        reason: error.to_string(),
+    }
 }
 
 fn judge(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Leftover> {
@@ -94,6 +190,7 @@ fn judge(repo: &Repo, branches: &Branches, branch: &LocalBranch) -> Result<Lefto
         tip: branch.tip,
         label,
         own_upstream: upstream.map(Upstream::short_name),
+        proof: None,
     })
 }
 
@@ -140,5 +237,49 @@ fn dropped_work(repo: &Repo, branches: &Branches, entry: &reflog::Entry) -> bool
             log::warn!("cannot read what {} was: {reason}", entry.old);
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::branches::RemoteBranch;
+
+    #[test]
+    fn a_branch_is_unchecked_once_and_only_without_proof() {
+        let branch = |name: &str, proof: Option<Proof>| Leftover {
+            name: name.to_string(),
+            tip: Oid::ZERO_SHA1,
+            label: Label::Local,
+            own_upstream: None,
+            proof,
+        };
+        let proof = Proof {
+            how: How::Stacked,
+            target: RemoteBranch {
+                remote: "origin".to_string(),
+                name: "main".to_string(),
+                tip: Oid::ZERO_SHA1,
+            },
+            commit: None,
+        };
+        let failed = |name: &str, reason: &str| Skipped {
+            name: name.to_string(),
+            reason: reason.to_string(),
+        };
+        let listed = [branch("twice", None), branch("proven", Some(proof))];
+        let mut unchecked = vec![
+            failed("twice", "first"),
+            failed("proven", "first"),
+            failed("twice", "second"),
+        ];
+
+        keep_unproven(&listed, &mut unchecked);
+
+        let left: Vec<_> = unchecked
+            .iter()
+            .map(|skipped| (skipped.name.as_str(), skipped.reason.as_str()))
+            .collect();
+        assert_eq!(left, [("twice", "first")]);
     }
 }

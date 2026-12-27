@@ -50,7 +50,7 @@ fn lists_each_branch_with_its_label() {
     let short = &dropped[..12];
     assert_eq!(
         stdout,
-        format!("local    feat\nnew      reset  (took off {short})\n")
+        format!("local     feat\nnew       reset  (took off {short})\n")
     );
 }
 
@@ -77,6 +77,7 @@ fn json_has_every_key() {
             }],
             "skipped": [],
             "unfetched": [],
+            "unchecked": [],
         })
     );
 }
@@ -102,10 +103,10 @@ fn no_fetch_keeps_the_last_known_remote_branches() {
     repo.delete_on_remote("feat");
 
     let (code, stdout, _) = run(leftovers(&repo, &repo.work).arg("--no-fetch"));
-    assert_eq!((code, stdout.as_str()), (0, "tracked  feat\n"));
+    assert_eq!((code, stdout.as_str()), (0, "tracked   feat\n"));
 
     let (code, stdout, _) = run(&mut leftovers(&repo, &repo.work));
-    assert_eq!((code, stdout.as_str()), (0, "gone     feat\n"));
+    assert_eq!((code, stdout.as_str()), (0, "gone      feat\n"));
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn repo_can_be_named_from_another_folder() {
 
     let (code, stdout, stderr) = run(leftovers(&repo, outside).args(["-C", "work"]));
 
-    assert_eq!((code, stdout.as_str()), (0, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (0, "local     feat\n"), "{stderr}");
 }
 
 /// Git passes `--git-dir` on in `GIT_DIR`. The fetch must not lose it either.
@@ -145,7 +146,7 @@ fn works_as_a_git_command_with_a_git_dir() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "gone     feat\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "gone      feat\n");
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn remote_that_cannot_be_reached_is_warned_about() {
 
     let (code, stdout, stderr) = run(&mut leftovers(&repo, &repo.work));
 
-    assert_eq!((code, stdout.as_str()), (1, "local    feat\n"));
+    assert_eq!((code, stdout.as_str()), (1, "local     feat\n"));
     assert!(stderr.contains("cannot fetch origin"), "{stderr}");
 }
 
@@ -194,12 +195,12 @@ fn each_c_starts_from_the_one_before_also_with_a_relative_git_dir() {
 
     let (code, stdout, stderr) =
         run(leftovers(&repo, outside).args(["-C", "work", "-C", "sub", "--no-fetch"]));
-    assert_eq!((code, stdout.as_str()), (0, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (0, "local     feat\n"), "{stderr}");
 
     let (code, stdout, stderr) = run(leftovers(&repo, outside)
         .env("GIT_DIR", ".git")
         .args(["-C", "work"]));
-    assert_eq!((code, stdout.as_str()), (0, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (0, "local     feat\n"), "{stderr}");
 }
 
 #[test]
@@ -226,7 +227,7 @@ fn skipped_branch_and_names_that_are_not_utf8_are_told() {
     let (code, stdout, stderr) = run(leftovers(&repo, &repo.work)
         .env("RUST_LOG", "warn")
         .arg("--no-fetch"));
-    assert_eq!((code, stdout.as_str()), (1, "local    feat\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (1, "local     feat\n"), "{stderr}");
     assert!(stderr.contains("skipped bad-\u{fffd}"), "{stderr}");
     assert!(stderr.contains("cannot read the remote branch"), "{stderr}");
     assert!(!stderr.contains('\u{202e}'), "{stderr:?}");
@@ -248,7 +249,7 @@ fn old_git_stops_and_names_the_version() {
     let (code, stdout, stderr) = run(leftovers(&repo, &repo.work).env("PATH", &bin));
 
     assert_eq!((code, stdout.as_str()), (1, ""));
-    assert!(stderr.contains("2.17 or newer"), "{stderr}");
+    assert!(stderr.contains("2.39 or newer"), "{stderr}");
 }
 
 /// Git and `ssh` may ask only where somebody can answer. `ssh` is a script here, which notes
@@ -337,4 +338,174 @@ fn wrong_usage_exits_with_2() {
     let (code, stdout, _) = run(leftovers(&repo, &repo.work).arg("-h"));
     assert_eq!(code, 0);
     assert!(stdout.contains("git leftovers"), "{stdout}");
+}
+
+fn commit_file(repo: &Fixture, file: &str, content: &str) {
+    std::fs::write(repo.work.join(file), content).expect("write");
+    repo.git(&["add", "--", file]);
+    repo.git(&["commit", "-q", "-m", file]);
+}
+
+/// `lower` and `upper` on top of it, squashed into `main`, which then changed what `lower` had.
+fn with_a_squashed_stack() -> Fixture {
+    let repo = Fixture::new();
+    commit_file(&repo, "f", "one\n");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["switch", "-q", "-c", "lower"]);
+    commit_file(&repo, "f", "two\n");
+    repo.git(&["switch", "-q", "-c", "upper"]);
+    commit_file(&repo, "g", "g");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--squash", "upper"]);
+    repo.git(&["commit", "-q", "-m", "squashed"]);
+    commit_file(&repo, "f", "three\n");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo
+}
+
+#[test]
+fn squashed_and_stacked_branches_are_shown() {
+    let repo = with_a_squashed_stack();
+
+    let (code, stdout, stderr) = run(&mut leftovers(&repo, &repo.work));
+    assert_eq!(
+        (code, stdout.as_str()),
+        (0, "stacked   lower\nsquashed  upper\n"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run(leftovers(&repo, &repo.work).arg("--json"));
+    assert_eq!(code, 0, "{stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(report["branches"][0]["label"], "stacked");
+    assert_eq!(report["branches"][1]["label"], "squashed");
+    assert_eq!(report["unchecked"], serde_json::json!([]));
+}
+
+#[test]
+fn branch_that_cannot_be_checked_is_listed_and_told() {
+    let repo = with_one_branch();
+    commit_file(&repo, "other", "other");
+    repo.git(&["push", "-q", "origin", "main"]);
+    let blob = repo.git(&["rev-parse", "feat:feat"]);
+    let (folder, file) = blob.split_at(2);
+    std::fs::remove_file(repo.work.join(".git/objects").join(folder).join(file)).expect("remove");
+
+    let (code, stdout, stderr) = run(leftovers(&repo, &repo.work).arg("--no-fetch"));
+    assert_eq!((code, stdout.as_str()), (1, "local     feat\n"), "{stderr}");
+    assert!(
+        stderr.contains("cannot tell whether this landed: feat: "),
+        "{stderr}"
+    );
+
+    let (code, stdout, _) = run(leftovers(&repo, &repo.work).args(["--no-fetch", "--json"]));
+    assert_eq!(code, 1);
+    let report: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(report["branches"][0]["label"], "local");
+    assert_eq!(report["unchecked"][0]["name"], "feat");
+    assert!(
+        !report["unchecked"][0]["reason"]
+            .as_str()
+            .expect("text")
+            .is_empty()
+    );
+}
+
+/// `feat` removed a line that `main` changed. A merge that keeps the side of `main`, by a driver,
+/// or both sides, by `union`, would change nothing there, and the work would look landed.
+fn with_a_conflict_that_a_driver_would_hide() -> Fixture {
+    let repo = Fixture::new();
+    commit_file(&repo, "f", "1\n2\n3\n");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    commit_file(&repo, "f", "1\n3\n");
+    repo.git(&["switch", "-q", "main"]);
+    commit_file(&repo, "f", "1\ntwo\n3\n");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo
+}
+
+/// The user has a config that would hide the conflict, and git in the repository obeys it.
+#[test]
+fn config_of_the_user_and_the_environment_do_not_reach_the_checks() {
+    let repo = with_a_conflict_that_a_driver_would_hide();
+    let attributes = repo.dir.path().join("attributes");
+    std::fs::write(&attributes, "f merge=ours\n").expect("write");
+    let path = attributes.display().to_string();
+    let config = format!("[core]\nattributesFile = {path}\n[merge \"ours\"]\ndriver = true\n");
+    std::fs::write(repo.dir.path().join(".gitconfig"), config).expect("write");
+    let parameters = format!("'core.attributesFile'='{path}' 'merge.ours.driver'='true'");
+    let count = [
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "core.attributesFile"),
+        ("GIT_CONFIG_VALUE_0", path.as_str()),
+        ("GIT_CONFIG_KEY_1", "merge.ours.driver"),
+        ("GIT_CONFIG_VALUE_1", "true"),
+    ];
+    // A tree whose attributes make a merge keep both sides.
+    repo.git(&["switch", "-q", "--orphan", "attrs"]);
+    commit_file(&repo, ".gitattributes", "f merge=union\n");
+    let source = repo.git(&["rev-parse", "attrs^{tree}"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "attrs"]);
+    let merged = |vars: &[(&str, &str)]| {
+        let mut git = std::process::Command::new("git");
+        common::isolate(&mut git, repo.dir.path());
+        git.env_remove("GIT_CONFIG_GLOBAL")
+            .envs(vars.iter().copied());
+        let output = git
+            .arg("-C")
+            .arg(&repo.work)
+            .args(["merge-tree", "--write-tree", "main", "feat"])
+            .output()
+            .expect("git");
+        output.status.success()
+    };
+    assert!(merged(&[]), "the config of the user is not in effect");
+    // The attributes that git reads without being told: `union` needs no driver.
+    for folder in ["git", ".config/git"] {
+        let folder = repo.dir.path().join(folder);
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("attributes"), "f merge=union\n").expect("write");
+    }
+    assert!(merged(&[("GIT_ATTR_SOURCE", &source)]), "nor the source");
+
+    let cases: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("GIT_CONFIG_PARAMETERS", &parameters)],
+        &count,
+        &[
+            ("GIT_ATTR_SOURCE", &source),
+            ("GIT_EXTERNAL_DIFF", "false"),
+            ("GIT_DIFF_OPTS", "--unified=0"),
+        ],
+    ];
+    for vars in cases {
+        let mut command = leftovers(&repo, &repo.work);
+        command
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .envs(vars.iter().copied())
+            .arg("--no-fetch");
+        let (code, stdout, stderr) = run(&mut command);
+        assert_eq!(
+            (code, stdout.as_str()),
+            (0, "local     feat\n"),
+            "{vars:?} {stderr}"
+        );
+    }
+}
+
+#[test]
+fn without_a_temporary_folder_no_branch_can_be_checked() {
+    let repo = with_one_branch();
+
+    let (code, stdout, stderr) = run(leftovers(&repo, &repo.work)
+        .env("TMPDIR", repo.dir.path().join("nowhere"))
+        .arg("--no-fetch"));
+
+    assert_eq!((code, stdout.as_str()), (1, "local     feat\n"), "{stderr}");
+    assert!(
+        stderr.contains("cannot tell whether this landed: feat: "),
+        "{stderr}"
+    );
 }

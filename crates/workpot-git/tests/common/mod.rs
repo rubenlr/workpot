@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
 
 /// What a hook or the shell of the user can set, and what would point a test at another repo.
 pub const REPO_ENV: [&str; 7] = [
@@ -105,4 +106,22 @@ impl Fixture {
     pub fn delete_on_remote(&self, name: &str) {
         self.git_in(&self.remote, &["branch", "-q", "-D", name]);
     }
+}
+
+/// The library runs git with the environment of this process, so it is set too.
+pub fn fixture() -> Fixture {
+    static ISOLATE: Once = Once::new();
+    ISOLATE.call_once(|| {
+        let home = tempfile::tempdir().expect("tempdir").keep();
+        // SAFETY: every test starts here, so no other test reads the environment meanwhile.
+        unsafe {
+            for name in REPO_ENV {
+                std::env::remove_var(name);
+            }
+            for (name, value) in environment(&home) {
+                std::env::set_var(name, value);
+            }
+        }
+    });
+    Fixture::new()
 }

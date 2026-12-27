@@ -28,13 +28,15 @@ It only lists. Nothing of yours changes except the remote-tracking branches, whi
 
 ### Labels
 
-| Label     | Meaning                                                               |
-| --------- | --------------------------------------------------------------------- |
-| `merged`  | All commits are in a target, and the branch had work of its own       |
-| `gone`    | The own upstream was deleted, but nothing proves that the work landed |
-| `new`     | No unlanded commits, and no sign that it ever had work                |
-| `local`   | Has unlanded commits and no own upstream                              |
-| `tracked` | Has unlanded commits and an own upstream                              |
+| Label      | Meaning                                                               |
+| ---------- | --------------------------------------------------------------------- |
+| `merged`   | All commits are in a target, as they are or rebased                   |
+| `squashed` | The whole change is in a target                                       |
+| `stacked`  | Lower branch of a stack whose upper branch is `squashed`              |
+| `gone`     | The own upstream was deleted, but nothing proves that the work landed |
+| `new`      | No unlanded commits, and no sign that it ever had work                |
+| `local`    | Has unlanded commits and no own upstream                              |
+| `tracked`  | Has unlanded commits and an own upstream                              |
 
 A branch without unlanded commits had work of its own if its reflog shows a commit that was made on it, or if its own upstream is gone. A fast-forward is not a commit, and what a copy (`git branch -c`) took over from its source does not count. If `git reset`, `git branch -f`, a forced fetch or push, or `git update-ref` took the branch off commits that no target contains, and no commit was made on it since, it is `new`, and the output shows the last of those commits:
 
@@ -42,7 +44,20 @@ A branch without unlanded commits had work of its own if its reflog shows a comm
 new      feature/search  (took off 1a2b3c4d5e6f)
 ```
 
-Only reachability decides so far: a branch that landed by a squash or a rebase shows as `gone`, `local` or `tracked`.
+### Branches that landed by a squash or a rebase
+
+A branch with unlanded commits is compared with each target. Without proof it stays `gone`, `local` or `tracked`. In this order, for each target:
+
+1. If the branch has no difference to the point where it left the target, such as work and its revert, there is nothing to prove.
+2. `merged`, if the branch has no merge commit and each of its commits is in the target with the same patch-id (`git patch-id --verbatim`, so whitespace counts).
+3. `squashed`, if one commit of the target has the patch-id of the whole change. Not used with more than one merge base.
+4. `squashed`, if a simulated merge of the branch into the target changes nothing.
+
+A match of 2 or 3 counts only if a simulated merge of the branch into the matched commit gives the tree of that commit, so that the same change in another, identical block of a file does not count. After the targets, a branch is `stacked` if it is below a `squashed` branch and every path that it changed has the same content in both.
+
+A branch of one commit that was squashed is mostly `merged`, because the squash has the same patch-id as that commit.
+
+The comparisons and the simulated merges run in an empty temporary repository that reads the objects of yours. Your config and attributes, such as a `merge=ours` driver or `diff.algorithm`, change nothing, and no object is added to your repository. If a check fails, such as for objects that a partial clone does not have, a warning names the branch, and it keeps its label.
 
 ### Configuration
 
@@ -69,6 +84,7 @@ Stdout holds one object. Every key is always there; a value that does not apply 
 | `branches`  | Objects with `name`, `label`, `commit`, `upstream` (the own upstream) and `dropped` (the commit that the branch was taken off) |
 | `skipped`   | Branches that could not be read, with `name` and `reason`                                          |
 | `unfetched` | Remotes that were not fetched, with `name` and `reason`                                            |
+| `unchecked` | Listed branches for which the search for a squash or a rebase failed, with `name` and `reason`     |
 
 Names are as git has them: remove control characters before you print them in a terminal.
 
@@ -77,7 +93,7 @@ Names are as git has them: remove control characters before you print them in a 
 | Code | Meaning                                                                                                   |
 | ---- | --------------------------------------------------------------------------------------------------------- |
 | 0    | Success                                                                                                   |
-| 1    | A branch was skipped or a remote was not fetched (the list is still printed), or the repository cannot be judged (nothing is printed) |
+| 1    | A branch was skipped or could not be checked, or a remote was not fetched (the list is still printed), or the repository cannot be judged (nothing is printed) |
 | 2    | Wrong arguments                                                                                           |
 
-A repository cannot be judged when it is a shallow clone, has no remote or no target, or when git is older than 2.17. The message says what fixes it.
+A repository cannot be judged when it is a shallow clone, has no remote or no target, or when git is older than 2.39. The message says what fixes it.
