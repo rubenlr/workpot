@@ -3,7 +3,7 @@
 //! repository can change it, and what a simulated merge writes does not reach the real one.
 
 use crate::repo::{failure, stdout_of};
-use crate::unattended::forbid_questions;
+use crate::unattended::{forbid_questions, read_all};
 use crate::{Oid, Result};
 use std::ffi::OsString;
 use std::fs::File;
@@ -159,26 +159,23 @@ impl Sandbox {
             return Err(failure(&std::process::Output {
                 status,
                 stdout: Vec::new(),
-                stderr: read_back(&mut complaints)?,
+                stderr: read_all(&mut complaints)?,
             }));
         }
         if !output.status.success() {
             return Err(failure(&output));
         }
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .map(|(id, commit)| Ok((id.to_string(), Oid::from_str(commit)?)))
-            .collect()
+        ids_and_commits(&output.stdout)
     }
 }
 
-fn read_back(file: &mut File) -> Result<Vec<u8>> {
-    use std::io::{Read, Seek};
-    file.rewind()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+/// What `git patch-id` prints.
+fn ids_and_commits(printed: &[u8]) -> Result<Vec<(PatchId, Oid)>> {
+    String::from_utf8_lossy(printed)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(id, commit)| Ok((id.to_string(), Oid::from_str(commit)?)))
+        .collect()
 }
 
 /// A path as an entry of `GIT_ALTERNATE_OBJECT_DIRECTORIES`. Git reads an entry that starts with a

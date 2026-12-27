@@ -122,35 +122,33 @@ fn find_landed(repo: &Repo, branches: &Branches, listing: &mut Listing) {
             return;
         }
     };
-    for branch in listed
-        .iter_mut()
-        .filter(|branch| branch.label.is_unproven())
-    {
-        match checker.check(branch.tip) {
-            Ok(proof) => prove(branch, proof),
-            Err(e) => unchecked.push(failed_check(branch, &e)),
-        }
-    }
+    check_unproven(listed, unchecked, |tip| checker.check(tip));
     // A stack is judged when it is known which branches were squashed.
     let uppers: Vec<(Oid, Proof)> = listed
         .iter()
         .filter_map(|branch| Some((branch.tip, branch.proof.clone()?)))
         .collect();
+    check_unproven(listed, unchecked, |tip| checker.stacked(tip, &uppers));
+}
+
+/// Ask `check` about each branch that nothing is proven for yet.
+fn check_unproven(
+    listed: &mut [Leftover],
+    unchecked: &mut Vec<Skipped>,
+    mut check: impl FnMut(Oid) -> Result<Option<Proof>>,
+) {
     for branch in listed
         .iter_mut()
         .filter(|branch| branch.label.is_unproven())
     {
-        match checker.stacked(branch.tip, &uppers) {
-            Ok(proof) => prove(branch, proof),
+        match check(branch.tip) {
+            Ok(Some(proof)) => {
+                branch.label = Label::proven(proof.how);
+                branch.proof = Some(proof);
+            }
+            Ok(None) => {}
             Err(e) => unchecked.push(failed_check(branch, &e)),
         }
-    }
-}
-
-fn prove(branch: &mut Leftover, proof: Option<Proof>) {
-    if let Some(proof) = proof {
-        branch.label = Label::proven(proof.how);
-        branch.proof = Some(proof);
     }
 }
 

@@ -257,18 +257,15 @@ impl<'a> Checker<'a> {
         }
         self.read_patch_ids(&own)?;
         self.read_patch_ids(range)?;
-        let mut wanted = HashSet::new();
-        for commit in &own {
-            // An empty commit, for example, has no patch-id: nothing shows that it landed.
-            let Some(id) = self.patch_id(*commit) else {
-                return Ok(None);
-            };
-            wanted.insert(id.clone());
-        }
+        // An empty commit, for example, has no patch-id: nothing shows that it landed.
+        let ids = own.iter().map(|commit| self.patch_id(*commit));
+        let Some(wanted) = ids.collect::<Option<HashSet<_>>>() else {
+            return Ok(None);
+        };
         let mut found = HashSet::new();
         let mut candidates = Vec::new();
         for commit in range.iter().rev() {
-            let Some(id) = self.patch_id(*commit).filter(|id| wanted.contains(*id)) else {
+            let Some(id) = self.patch_id(*commit).filter(|id| wanted.contains(id)) else {
                 continue;
             };
             found.insert(id);
