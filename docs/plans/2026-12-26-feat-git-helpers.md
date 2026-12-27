@@ -257,7 +257,7 @@ The library gets what all commands need:
 
 ### S3: Find branches that landed by squash or rebase
 
-status: active
+status: validating
 risk: high
 
 #### Deliverable
