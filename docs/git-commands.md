@@ -36,7 +36,7 @@ It only lists. Nothing of yours changes except the remote-tracking branches, whi
 | `local`   | Has unlanded commits and no own upstream                              |
 | `tracked` | Has unlanded commits and an own upstream                              |
 
-A branch without unlanded commits had work of its own if its reflog shows a commit that was made on it, or if its own upstream is gone. A fast-forward is not a commit. If `git reset` or `git branch -f` took the branch off commits that no target contains, and no commit was made on it since, it is `new`, and the output shows the last of those commits:
+A branch without unlanded commits had work of its own if its reflog shows a commit that was made on it, or if its own upstream is gone. A fast-forward is not a commit, and what a copy (`git branch -c`) took over from its source does not count. If `git reset`, `git branch -f`, a forced fetch or push, or `git update-ref` took the branch off commits that no target contains, and no commit was made on it since, it is `new`, and the output shows the last of those commits:
 
 ```
 new      feature/search  (took off 1a2b3c4d5e6f)

@@ -113,13 +113,11 @@ fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Unlike [`git`], keeps `GIT_DIR` and `GIT_WORK_TREE`.
+/// Unlike [`git`], keeps `GIT_DIR` and `GIT_WORK_TREE`. It also keeps `safe.bareRepository` of the
+/// user: a bare repository inside a clone has a config of its own, which can run commands.
 fn discovery(start: &Path) -> Command {
     let mut command = Command::new("git");
-    command
-        .args(["-c", "safe.bareRepository=all"])
-        .arg("-C")
-        .arg(start);
+    command.arg("-C").arg(start);
     forbid_questions(&mut command);
     command
 }

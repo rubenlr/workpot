@@ -27,10 +27,25 @@ impl Entry {
         }
     }
 
-    /// Whether `git reset`, `git branch -f` or `git switch -C` moved the branch here.
+    /// Whether this change can have taken commits off the branch without carrying them over, as
+    /// `git reset`, `git branch -f`, a forced fetch or push and `git update-ref` do. A rebase
+    /// carries them over.
     #[must_use]
-    pub fn moved_by_hand(&self) -> bool {
-        self.message.starts_with("reset: ") || self.message.starts_with("branch: Reset to ")
+    pub fn can_drop_work(&self) -> bool {
+        // Nothing was there before the branch was created.
+        !self.old.is_zero() && self.old != self.new && !self.rebased()
+    }
+
+    /// Whether `git branch -c` made this branch here. What is older happened to the other one.
+    #[must_use]
+    pub fn copied(&self) -> bool {
+        self.message.starts_with("Branch: copied ")
+    }
+
+    fn rebased(&self) -> bool {
+        // `git pull --rebase` names its own arguments: `pull -q --rebase (finish): ...`.
+        self.message.starts_with("rebase")
+            || (self.message.starts_with("pull") && self.message.contains(" (finish): "))
     }
 }
 
@@ -88,8 +103,38 @@ mod tests {
         ] {
             assert!(!entry(message).made_commit(), "{message}");
         }
-        assert!(entry("reset: moving to HEAD~1").moved_by_hand());
-        assert!(entry("branch: Reset to main").moved_by_hand());
-        assert!(!entry("branch: Created from main").moved_by_hand());
+    }
+
+    #[test]
+    fn only_a_move_that_is_no_rebase_can_drop_work() {
+        let moved = |message: &str| Entry {
+            old: Oid::from_bytes(&[1; 20]).expect("oid"),
+            new: Oid::from_bytes(&[2; 20]).expect("oid"),
+            message: message.to_string(),
+        };
+        for message in [
+            "reset: moving to HEAD~1",
+            "branch: Reset to main",
+            "fetch . +main:a: forced-update",
+            "push",
+            "update by push",
+            "",
+        ] {
+            assert!(moved(message).can_drop_work(), "{message}");
+        }
+        for message in [
+            "rebase (finish): refs/heads/a onto 123",
+            "rebase -i (finish): refs/heads/a onto 123",
+            "rebase finished: refs/heads/a onto 123",
+            "pull --rebase (finish): refs/heads/a onto 123",
+            "pull -q (finish): refs/heads/a onto 123",
+        ] {
+            assert!(!moved(message).can_drop_work(), "{message}");
+        }
+        let created = Entry {
+            old: Oid::ZERO_SHA1,
+            ..moved("branch: Created from main")
+        };
+        assert!(!created.can_drop_work());
     }
 }

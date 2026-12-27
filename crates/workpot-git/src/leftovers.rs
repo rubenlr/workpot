@@ -15,7 +15,8 @@ pub enum Label {
     /// Its own upstream was deleted, but nothing proves that the work landed.
     Gone,
     /// No unlanded commits, and no sign that it ever had work. `dropped` is the last commit of
-    /// those that a reset or `git branch -f` took off the branch, and that no target contains.
+    /// those that a reset, `git branch -f` or another forced move took off the branch, and that no
+    /// target contains.
     New { dropped: Option<Oid> },
     /// Unlanded commits and no own upstream.
     Local,
@@ -113,7 +114,10 @@ fn label_by_reflog(repo: &Repo, branches: &Branches, name: &str) -> Result<Label
             made_commit = true;
             break;
         }
-        if entry.moved_by_hand() && dropped_work(repo, branches, &entry) {
+        if entry.copied() {
+            break;
+        }
+        if entry.can_drop_work() && dropped_work(repo, branches, &entry) {
             return Ok(Label::New {
                 dropped: Some(entry.old),
             });

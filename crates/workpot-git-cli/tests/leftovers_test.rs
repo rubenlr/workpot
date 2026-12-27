@@ -82,6 +82,20 @@ fn json_has_every_key() {
 }
 
 #[test]
+fn json_names_the_commit_that_a_branch_was_taken_off() {
+    let repo = with_one_branch();
+    let dropped = repo.git(&["rev-parse", "feat"]);
+    repo.git(&["branch", "-f", "feat", "main"]);
+
+    let (code, stdout, stderr) = run(leftovers(&repo, &repo.work).arg("--json"));
+
+    assert_eq!(code, 0, "{stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(report["branches"][0]["label"], "new");
+    assert_eq!(report["branches"][0]["dropped"], dropped.as_str());
+}
+
+#[test]
 fn no_fetch_keeps_the_last_known_remote_branches() {
     let repo = with_one_branch();
     repo.git(&["push", "-q", "-u", "origin", "feat"]);
@@ -298,6 +312,20 @@ fn folder_without_a_repository_stops_with_what_git_says() {
 
     assert_eq!((code, stdout.as_str()), (1, ""));
     assert!(stderr.contains("not a git repository"), "{stderr}");
+}
+
+#[test]
+fn bare_repository_inside_a_clone_is_refused_when_the_user_says_so() {
+    let repo = Fixture::new();
+    repo.git(&["init", "-q", "--bare", "vendor.git"]);
+    let embedded = repo.work.join("vendor.git");
+    let global = repo.dir.path().join("gitconfig");
+    std::fs::write(&global, "[safe]\n\tbareRepository = explicit\n").expect("config");
+
+    let (code, stdout, stderr) = run(leftovers(&repo, &embedded).env("GIT_CONFIG_GLOBAL", &global));
+
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains("safe.bareRepository"), "{stderr}");
 }
 
 #[test]

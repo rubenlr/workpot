@@ -153,6 +153,48 @@ fn branch_that_was_taken_off_its_work_says_what_it_was() {
 }
 
 #[test]
+fn branch_whose_work_was_forced_off_in_another_way_is_kept() {
+    let repo = fixture();
+    for name in ["fetched", "pushed", "updated"] {
+        repo.branch_with_commit(name);
+    }
+    repo.commit("meanwhile");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["fetch", "-q", ".", "+main:fetched"]);
+    repo.git(&["push", "-q", ".", "+main:pushed"]);
+    repo.git(&["update-ref", "refs/heads/updated", "main"]);
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[("fetched", "new"), ("pushed", "new"), ("updated", "new")])
+    );
+}
+
+#[test]
+fn branch_that_a_pull_rebased_before_it_landed_is_merged() {
+    let repo = fixture();
+    repo.branch_with_commit("pulled");
+    repo.commit("meanwhile");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["switch", "-q", "pulled"]);
+    repo.git(&["pull", "-q", "--rebase", "origin", "main"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.land("pulled");
+
+    assert_eq!(labels(&repo), expected(&[("pulled", "merged")]));
+}
+
+#[test]
+fn copy_of_a_branch_has_no_work_of_its_own() {
+    let repo = fixture();
+    repo.commit("on-main");
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["branch", "-c", "main", "copy"]);
+
+    assert_eq!(labels(&repo), expected(&[("copy", "new")]));
+}
+
+#[test]
 fn reset_that_took_off_only_landed_work_does_not_hide_the_work_of_the_branch() {
     let repo = fixture();
     repo.branch_with_commit("landed");
@@ -172,6 +214,59 @@ fn branch_without_unlanded_commits_and_without_its_upstream_is_merged() {
     repo.delete_on_remote("pushed");
 
     assert_eq!(labels(&repo), expected(&[("pushed", "merged")]));
+}
+
+#[test]
+fn pushed_branch_without_commits_is_new_while_its_upstream_exists() {
+    let repo = fixture();
+    repo.git(&["branch", "empty"]);
+    repo.git(&["push", "-q", "-u", "origin", "empty"]);
+
+    assert_eq!(labels(&repo), expected(&[("empty", "new")]));
+}
+
+#[test]
+fn branch_that_was_taken_off_its_work_is_kept_without_its_upstream() {
+    let repo = fixture();
+    repo.branch_with_commit("abandoned");
+    repo.git(&["push", "-q", "-u", "origin", "abandoned"]);
+    repo.delete_on_remote("abandoned");
+    repo.git(&["switch", "-q", "abandoned"]);
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    repo.git(&["switch", "-q", "main"]);
+
+    assert_eq!(labels(&repo), expected(&[("abandoned", "new")]));
+}
+
+#[test]
+fn renamed_branch_keeps_the_work_that_it_had() {
+    let repo = fixture();
+    repo.branch_with_commit("before");
+    repo.land("before");
+    repo.git(&["branch", "-m", "before", "after"]);
+
+    assert_eq!(labels(&repo), expected(&[("after", "merged")]));
+}
+
+#[test]
+fn default_branch_is_a_target_on_its_own_remote_only() {
+    let repo = fixture();
+    repo.git(&["push", "-q", "origin", "main:develop"]);
+    repo.git(&["remote", "set-head", "origin", "develop"]);
+    repo.git_in(
+        repo.dir.path(),
+        &["clone", "-q", "--bare", "remote.git", "fork.git"],
+    );
+    repo.git(&["remote", "add", "fork", "../fork.git"]);
+    repo.branch_with_commit("on-default");
+    repo.git(&["push", "-q", "origin", "on-default:develop"]);
+    repo.branch_with_commit("same-name-elsewhere");
+    repo.git(&["push", "-q", "-f", "fork", "same-name-elsewhere:develop"]);
+
+    assert_eq!(
+        labels(&repo),
+        expected(&[("on-default", "merged"), ("same-name-elsewhere", "local")])
+    );
 }
 
 #[test]
