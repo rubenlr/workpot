@@ -190,6 +190,22 @@ impl Finder<'_> {
             .collect())
     }
 
+    /// Whether `name` is a part of the work of R that was made from it and is still open: R is
+    /// its base, and not the other way round. A finished one is replaced by its own bases, as
+    /// any base. When that cannot be told, it is no part.
+    fn part_of(&mut self, subject: &Subject, name: &str) -> bool {
+        let Some(own) = subject.name.as_deref() else {
+            return false;
+        };
+        let open = self
+            .made_from(name, own)
+            .and_then(|made| Ok(made && !self.finished(name)?));
+        open.unwrap_or_else(|e| {
+            self.not_judged(name, &e);
+            false
+        })
+    }
+
     pub(super) fn add_merge(
         &mut self,
         subject: &Subject,
@@ -198,6 +214,9 @@ impl Finder<'_> {
     ) -> Result<()> {
         match merge.identity {
             Identity::Branch(name) => {
+                if self.part_of(subject, &name) {
+                    return Ok(());
+                }
                 let at = direct.links.iter_mut().find(|link| link.branch == name);
                 if let Some(link) = at {
                     // Merged more than once: its place is that of the first merge.
@@ -215,6 +234,10 @@ impl Finder<'_> {
                 self.link(subject, &wanted, direct)?;
             }
             Identity::Ambiguous(names) => {
+                // Whichever it was, it is not a base.
+                if names.iter().all(|name| self.part_of(subject, name)) {
+                    return Ok(());
+                }
                 let mut candidates = Vec::new();
                 for name in names {
                     self.candidate_for(subject, &name, &mut candidates)?;

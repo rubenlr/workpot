@@ -16,8 +16,10 @@
 //!    branch that was merged: the one with the merged commit on its own first-parent chain. The
 //!    message of the merge and the reflog of R settle it when there are several, then a target.
 //!    A fast-forward leaves no merge commit: only the reflog of R knows it. A merge of the own
-//!    upstream, or of another copy of R, is not a base; what was merged on that side is. A merged
-//!    branch that no longer exists is said, when its work has not landed.
+//!    upstream, or of another copy of R, is not a base; what was merged on that side is. Neither
+//!    is an open branch that the reflogs say was made from R, directly or through others, such
+//!    as a part of the work that was merged back: R is its base. A merged branch that no longer
+//!    exists is said, when its work has not landed.
 //! 5. Source without a reflog, as in a clone, for a commit or for an old branch:
 //!     1. Parent: among the other branches that are not protected, a possible parent has unlanded
 //!        commits of the first-parent chain of R on its own one.

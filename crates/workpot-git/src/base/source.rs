@@ -4,6 +4,7 @@
 use super::direct::{Direct, Link};
 use super::{Finder, Note, Subject};
 use crate::{Oid, Result};
+use std::collections::HashSet;
 
 /// What the reflog says about where R started.
 pub(super) enum Source {
@@ -41,6 +42,29 @@ impl Finder<'_> {
         } else {
             Source::Unsaid
         })
+    }
+
+    /// Whether the reflogs say that `branch` was made from the branch `of`: created from it or
+    /// copied from it, directly or through others.
+    pub(super) fn made_from(&mut self, branch: &str, of: &str) -> Result<bool> {
+        let mut current = branch.to_string();
+        let mut seen = HashSet::new();
+        while seen.insert(current.clone()) && !self.branches.is_protected(&current) {
+            if self.branch_reflog(&current)?.copied_from.as_deref() == Some(of) {
+                return Ok(true);
+            }
+            let Some(Ok(subject)) = self.subject_named(&current, None)? else {
+                break;
+            };
+            let Source::Branch { name, .. } = self.source(&subject)? else {
+                break;
+            };
+            if name == of {
+                return Ok(true);
+            }
+            current = name;
+        }
+        Ok(false)
     }
 
     /// What the branch `from`, which had the commit `at`, is called now, when it was renamed.

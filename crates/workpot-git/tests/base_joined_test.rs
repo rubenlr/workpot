@@ -627,3 +627,86 @@ fn a_merged_branch_stays_a_base_after_a_fast_forward_to_one_that_had_merged_this
     assert_eq!(names, ["origin/main", "x", "y"], "{graph:#?}");
     assert_eq!(graph.unordered, [["mine", "y"]], "{graph:#?}");
 }
+
+/// `mine` with a part of its work on `part`, which was made from it and is checked out.
+fn part_of_the_work(fixture: &Fixture) {
+    create(fixture, "mine", "main");
+    fixture.commit("own1");
+    create(fixture, "part", "mine");
+    fixture.commit("s1");
+}
+
+/// `mine` has `main` alone as its base, and is the base of `part`, which is above it.
+#[track_caller]
+fn assert_is_the_base_of(fixture: &Fixture, mine: &str, part: &str) {
+    let graph = assert_bases(fixture, mine, &["origin/main"], &["origin/main"]);
+    assert!(!graph.must_skip() && graph.notes.is_empty(), "{graph:#?}");
+    let graph = assert_bases(fixture, part, &[mine], &[mine]);
+    assert!(!graph.must_skip() && graph.notes.is_empty(), "{graph:#?}");
+}
+
+#[test]
+fn a_branch_made_from_this_one_and_merged_back_is_no_base_of_it() {
+    for way in ["--no-ff", "--ff"] {
+        let fixture = fixture();
+        part_of_the_work(&fixture);
+        switch(&fixture, "mine");
+        merge(&fixture, &[way, "part"]);
+
+        assert_is_the_base_of(&fixture, "mine", "part");
+        // Both move on.
+        fixture.commit("s2");
+        switch(&fixture, "mine");
+        fixture.commit("own2");
+        assert_is_the_base_of(&fixture, "mine", "part");
+    }
+}
+
+#[test]
+fn a_branch_made_from_this_one_is_known_through_a_rename() {
+    let fixture = fixture();
+    part_of_the_work(&fixture);
+    switch(&fixture, "mine");
+    merge(&fixture, &["--no-ff", "part"]);
+    fixture.commit("own2");
+    fixture.git(&["branch", "-m", "part", "piece"]);
+    assert_is_the_base_of(&fixture, "mine", "piece");
+
+    fixture.git(&["branch", "-m", "mine", "ours"]);
+    assert_is_the_base_of(&fixture, "ours", "piece");
+}
+
+#[test]
+fn a_grandchild_that_is_merged_back_is_no_base_either() {
+    let fixture = fixture();
+    part_of_the_work(&fixture);
+    create(&fixture, "deeper", "part");
+    fixture.commit("d1");
+    switch(&fixture, "mine");
+    merge(&fixture, &["--no-ff", "deeper"]);
+
+    let graph = assert_bases(&fixture, "mine", &["origin/main"], &["origin/main"]);
+    assert!(!graph.must_skip() && graph.notes.is_empty(), "{graph:#?}");
+    let graph = assert_bases(&fixture, "deeper", &["part"], &["part"]);
+    assert!(!graph.must_skip(), "{graph:#?}");
+}
+
+/// Without the reflogs nothing says which one was made from which: the merge alone counts, and
+/// once both have moved on the order is in doubt.
+#[test]
+fn without_the_reflog_a_part_that_was_merged_back_is_joined_until_that_is_in_doubt() {
+    let fixture = fixture();
+    part_of_the_work(&fixture);
+    switch(&fixture, "mine");
+    merge(&fixture, &["--no-ff", "part"]);
+    fixture.commit("own2");
+    forget_reflogs(&fixture);
+
+    let graph = assert_bases(&fixture, "mine", &["origin/main", "part"], &["part"]);
+    assert!(!graph.must_skip(), "{graph:#?}");
+
+    switch(&fixture, "part");
+    fixture.commit("s2");
+    let graph = self::graph(&fixture, "mine");
+    assert!(graph.must_skip(), "{graph:#?}");
+}
