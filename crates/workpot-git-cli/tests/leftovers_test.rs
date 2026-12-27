@@ -78,6 +78,8 @@ fn json_has_every_key() {
             "skipped": [],
             "unfetched": [],
             "unchecked": [],
+            "deleted": [],
+            "kept": [],
         })
     );
 }
@@ -256,7 +258,6 @@ fn old_git_stops_and_names_the_version() {
 /// whether it was given what a passphrase prompt needs.
 #[test]
 fn only_a_user_at_a_terminal_is_asked() {
-    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     let repo = with_one_branch();
     repo.git(&["remote", "set-url", "origin", "ssh://git.example.com/a.git"]);
     let noted = repo.dir.path().join("noted");
@@ -276,23 +277,14 @@ fn only_a_user_at_a_terminal_is_asked() {
     assert_eq!(code, 1);
     assert_eq!(std::fs::read_to_string(&noted).expect("noted"), "nothing\n");
 
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("pty");
-    grantpt(&master).expect("grant");
-    unlockpt(&master).expect("unlock");
-    let terminal = ptsname(&master, Vec::new()).expect("name");
-    let terminal = rustix::fs::open(
-        terminal.as_c_str(),
-        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY,
-        rustix::fs::Mode::empty(),
-    )
-    .expect("terminal");
+    let (_master, terminal) = pseudo_terminal();
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("git-leftovers"));
     common::isolate(&mut command, repo.dir.path());
     let status = command
         .current_dir(&repo.work)
         .env("GIT_SSH_COMMAND", &ssh)
         .env("GPG_TTY", "the-terminal")
-        .stdin(std::fs::File::from(terminal))
+        .stdin(terminal)
         .stdout(std::process::Stdio::null())
         .status()
         .expect("run");
@@ -508,4 +500,197 @@ fn without_a_temporary_folder_no_branch_can_be_checked() {
         stderr.contains("cannot tell whether this landed: feat: "),
         "{stderr}"
     );
+}
+
+/// The two ends of a terminal.
+fn pseudo_terminal() -> (std::fs::File, std::fs::File) {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("pty");
+    grantpt(&master).expect("grant");
+    unlockpt(&master).expect("unlock");
+    let name = ptsname(&master, Vec::new()).expect("name");
+    let terminal = rustix::fs::open(
+        name.as_c_str(),
+        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY,
+        rustix::fs::Mode::empty(),
+    )
+    .expect("terminal");
+    (master.into(), terminal.into())
+}
+
+/// Run `--delete --no-fetch` at a terminal and type `answers`. Exit code, stdout, and what the
+/// terminal showed.
+fn answering(repo: &Fixture, answers: &str) -> (i32, String, String) {
+    let (mut master, terminal) = pseudo_terminal();
+    // The terminal keeps what is typed until it is read.
+    master.write_all(answers.as_bytes()).expect("type");
+    let mut screen = master.try_clone().expect("clone");
+    let shown = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        // Ends with an error when the last terminal end is closed.
+        let _ignored = std::io::Read::read_to_end(&mut screen, &mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let output = {
+        let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("git-leftovers"));
+        common::isolate(&mut command, repo.dir.path());
+        command
+            .current_dir(&repo.work)
+            .args(["--delete", "--no-fetch"])
+            .stdin(terminal.try_clone().expect("clone"))
+            .stderr(terminal)
+            .stdout(std::process::Stdio::piped())
+            .output()
+            .expect("run")
+    };
+    (
+        output.status.code().expect("code"),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        shown.join().expect("screen"),
+    )
+}
+
+/// `a`, `b` and `c` landed; `open` did not.
+fn with_three_finished_branches() -> Fixture {
+    let repo = Fixture::new();
+    for name in ["a", "b", "c"] {
+        repo.branch_with_commit(name);
+        repo.land(name);
+    }
+    repo.branch_with_commit("open");
+    repo
+}
+
+fn branches(repo: &Fixture) -> String {
+    repo.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads/"])
+        .replace('\n', " ")
+}
+
+#[test]
+fn each_answer_is_obeyed() {
+    for (answers, left) in [
+        ("y\nn\ny\n", "b main open"),
+        ("n\nno\n\n", "a b c main open"),
+        ("what\nyes\nq\n", "b c main open"),
+        ("n\nall\n", "a main open"),
+        ("quit\n", "a b c main open"),
+        // Ctrl-D: the end of the input.
+        ("y\n\u{4}", "b c main open"),
+    ] {
+        let repo = with_three_finished_branches();
+
+        let (code, stdout, screen) = answering(&repo, answers);
+
+        assert_eq!(code, 0, "{answers:?} {screen}");
+        assert_eq!(branches(&repo), left, "{answers:?} {screen}");
+        assert!(screen.contains("delete a (merged)?"), "{screen}");
+        assert!(!stdout.contains('?'), "{stdout}");
+    }
+}
+
+#[test]
+fn yes_deletes_every_finished_branch_and_prints_how_to_restore_it() {
+    let repo = with_three_finished_branches();
+    let tip = repo.git(&["rev-parse", "a"]);
+
+    let (code, stdout, stderr) =
+        run(leftovers(&repo, &repo.work).args(["--delete", "-y", "--no-fetch"]));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(branches(&repo), "main open");
+    assert!(stderr.contains("warning: not fetched"), "{stderr}");
+    assert!(
+        stdout.contains(&format!("deleted a (was {tip})")),
+        "{stdout}"
+    );
+    let restore = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("  restore: "))
+        .expect("restore");
+    let mut shell = std::process::Command::new("sh");
+    common::isolate(&mut shell, repo.dir.path());
+    assert!(shell.args(["-c", restore]).status().expect("sh").success());
+    assert_eq!(repo.git(&["rev-parse", "a"]), tip);
+}
+
+#[test]
+fn without_a_terminal_it_only_lists() {
+    let repo = with_three_finished_branches();
+
+    for arguments in [
+        ["--delete", "--no-fetch"].as_slice(),
+        &["--delete", "--json"],
+    ] {
+        let (code, stdout, stderr) = run(leftovers(&repo, &repo.work).args(arguments));
+
+        assert_eq!(code, 1, "{stderr}");
+        assert!(stderr.contains("nothing deleted"), "{stderr}");
+        assert!(stdout.contains("merged"), "{stdout}");
+        assert_eq!(branches(&repo), "a b c main open");
+    }
+}
+
+#[test]
+fn json_tells_what_was_deleted_and_what_was_kept() {
+    let repo = with_three_finished_branches();
+    repo.git(&["switch", "-q", "c"]);
+
+    let (code, stdout, stderr) =
+        run(leftovers(&repo, &repo.work).args(["--delete", "-y", "--json"]));
+
+    assert_eq!(code, 1, "{stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(report["deleted"][0]["name"], "a");
+    assert_eq!(report["deleted"][1]["name"], "b");
+    assert_eq!(report["kept"][0]["name"], "c");
+    assert!(stderr.contains("switch to another branch"), "{stderr}");
+    assert_eq!(branches(&repo), "c main open");
+}
+
+/// `git` that moves `a` between the last look of the command and the delete.
+#[test]
+fn branch_that_moves_while_it_is_deleted_is_put_back() {
+    let repo = with_three_finished_branches();
+    repo.git(&["push", "-q", "-u", "origin", "a"]);
+    let elsewhere = repo.git(&["rev-parse", "open"]);
+    let found = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("sh");
+    let git = String::from_utf8_lossy(&found.stdout).trim().to_string();
+    let bin = repo.dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("folder");
+    let work = repo.work.display();
+    script(
+        bin.join("git"),
+        &format!(
+            "case \"$*\" in *\"branch -D -- a\"*) '{git}' -C '{work}' update-ref refs/heads/a {elsewhere};; esac\nexec '{git}' \"$@\""
+        ),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH"));
+
+    let (code, stdout, stderr) =
+        run(leftovers(&repo, &repo.work)
+            .env("PATH", path)
+            .args(["--delete", "-y", "--no-fetch"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(&format!("kept a: it moved to {elsewhere}")),
+        "{stderr}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "a"]), elsewhere);
+    assert_eq!(
+        repo.git(&["rev-parse", "--abbrev-ref", "a@{upstream}"]),
+        "origin/a"
+    );
+}
+
+#[test]
+fn yes_without_delete_is_wrong_usage() {
+    let repo = Fixture::new();
+
+    let (code, _, _) = run(leftovers(&repo, &repo.work).arg("-y"));
+
+    assert_eq!(code, 2);
 }

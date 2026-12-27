@@ -118,6 +118,13 @@ impl<'a> Checker<'a> {
         Ok(None)
     }
 
+    /// Whether what `open` has of `target`, their merge bases, holds all of the work of
+    /// `finished`: a merge of it changes nothing there.
+    pub(crate) fn taken_has_work(&self, target: Oid, open: Oid, finished: Oid) -> Result<bool> {
+        self.confirmed(finished, &self.merge_bases(target, open)?)
+            .map(|found| found.is_some())
+    }
+
     fn contains(&self, upper: Oid, tip: Oid) -> Result<bool> {
         Ok(upper == tip || self.repo.history().graph_descendant_of(upper, tip)?)
     }

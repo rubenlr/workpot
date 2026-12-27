@@ -6,16 +6,18 @@ They are not part of a release yet. From a clone of this repository, `cargo inst
 
 ## `git leftovers`
 
-Lists the local branches, each with one label.
+Lists the local branches, each with one label, and deletes the finished ones when you ask for it.
 
 ```bash
 git leftovers                 # fetch, then list
+git leftovers --delete        # list, then ask for each finished branch
+git leftovers --delete -y     # list, then delete every finished branch
 git leftovers --no-fetch      # use the remote branches as they were last fetched
 git leftovers --json          # for scripts
 git leftovers -C ~/code/api   # another repository
 ```
 
-It only lists. Nothing of yours changes except the remote-tracking branches, which the fetch updates and prunes.
+Without `--delete` it only lists. Nothing of yours changes except the remote-tracking branches, which the fetch updates and prunes.
 
 ### Words
 
@@ -59,6 +61,52 @@ A branch of one commit that was squashed is mostly `merged`, because the squash 
 
 The comparisons and the simulated merges run in an empty temporary repository that reads the objects of yours. Your config and attributes, such as a `merge=ours` driver or `diff.algorithm`, change nothing, and no object is added to your repository. If a check fails, such as for objects that a partial clone does not have, a warning names the branch, and it keeps its label.
 
+### Delete
+
+`--delete` removes local branches with the label `merged`, `squashed` or `stacked`, and no others. `gone`, `new`, `local` and `tracked` stay, also with `-y`. Nothing is deleted on a remote.
+
+For each finished branch it asks `delete <name> (<label>)? [y/N/all/quit]`:
+
+| Answer        | What happens                                 |
+| ------------- | -------------------------------------------- |
+| `y`, `yes`    | Delete this branch                           |
+| `n`, `no`, empty line | Keep it                              |
+| `a`, `all`    | Delete this and every finished branch after it |
+| `q`, `quit`, end of input | Keep this and all that follow    |
+
+Any other answer asks again. Questions are printed on stderr. They need a terminal for stdin and stderr: without one, and with `--json`, `--delete` without `-y` deletes nothing, lists, and exits with 1.
+
+A finished branch is kept, and the reason is printed, when:
+
+- a worktree has it checked out: switch to another branch there first. Git also refuses a branch that is being rebased or bisected in a worktree. For a worktree that is gone from disk, run `git worktree prune`. In a bare repository, the branch that `HEAD` names stays.
+- open work is built on it (see below).
+- it is no longer at the commit that was checked.
+- git refuses, for example because a `reference-transaction` hook says so.
+
+#### Open work that is built on a finished branch
+
+A `squashed`, `stacked` or rebased branch has commits that no target contains. A branch that was started on them needs it to know where its own work begins. So it stays while open work shares any of those commits and does not have the work as it landed:
+
+- **Open** is every local branch that is not one of the finished branches of this run, including protected ones and those that could not be read or checked, and the detached `HEAD` of a worktree. The finished branches of one stack do not keep each other.
+- It **has the work as it landed** when it contains the commit of the target with which the work landed. Merge the target into it, or rebase it onto the target. When only a simulated merge proved the work, there is no such commit: then a merge of the finished branch into what the open one has of the target must change nothing there.
+
+A `merged` branch whose commits are all in a target needs no such check.
+
+#### Restoring a branch
+
+Each deleted branch is printed with its full hash, its upstream, and a command that creates it again, with its settings in the config of the repository:
+
+```
+deleted feature/search (was 1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d, upstream origin/feature/search)
+  restore: git --git-dir='/code/api/.git' branch 'feature/search' 1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d && ...
+```
+
+The command is for a POSIX shell, such as `sh`, `bash` or `zsh`. A name with characters that cannot be shown safely is written as `"$(printf '...')"`. A setting whose value is a URL with a password is left out, and the output says so. Run the command soon: without the branch and its reflog, git removes the commits after a while.
+
+The branch is deleted with your `git branch -D`, so your hooks run. That command cannot be told which commit it has to find: if the branch moves between the last check and the delete, it is created again where it was, and reported as kept.
+
+With `--no-fetch`, or for a remote that could not be fetched, branches are judged by the remote branches as they were last fetched, with a warning. Work that was removed from a remote since then still counts as landed.
+
 ### Configuration
 
 Both keys can be repeated, and add to the built-in names. A pattern is matched against the name of the branch without the remote, and `*` also matches `/`.
@@ -85,6 +133,8 @@ Stdout holds one object. Every key is always there; a value that does not apply 
 | `skipped`   | Branches that could not be read, with `name` and `reason`                                          |
 | `unfetched` | Remotes that were not fetched, with `name` and `reason`                                            |
 | `unchecked` | Listed branches for which the search for a squash or a rebase failed, with `name` and `reason`     |
+| `deleted`   | Objects with `name`, `commit`, `upstream`, `restore` (the command) and `note` (what it does not restore) |
+| `kept`      | Finished branches that `--delete` did not delete, other than by your answer, with `name` and `reason` |
 
 Names are as git has them: remove control characters before you print them in a terminal.
 
@@ -92,8 +142,8 @@ Names are as git has them: remove control characters before you print them in a 
 
 | Code | Meaning                                                                                                   |
 | ---- | --------------------------------------------------------------------------------------------------------- |
-| 0    | Success                                                                                                   |
-| 1    | A branch was skipped or could not be checked, or a remote was not fetched (the list is still printed), or the repository cannot be judged (nothing is printed) |
+| 0    | Success. Also when you answered `n` or `quit`                                                              |
+| 1    | A branch was skipped or could not be checked, a remote was not fetched, or `--delete` kept a finished branch or had nobody to ask (the list is still printed); or the repository cannot be judged (nothing is printed) |
 | 2    | Wrong arguments                                                                                           |
 
 A repository cannot be judged when it is a shallow clone, has no remote or no target, or when git is older than 2.39. The message says what fixes it.

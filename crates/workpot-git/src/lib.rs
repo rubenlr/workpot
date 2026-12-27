@@ -3,17 +3,19 @@
 //! [`repo::Repo`] is the repository that a command works on. [`fetch`] brings its remotes up to
 //! date, [`branches::Branches`] says where work lands and what must be kept,
 //! [`landed::Checker`] proves that the work of a ref landed by a rebase or a squash, and
-//! [`leftovers::list`] labels the local branches. [`unattended`] runs commands where nobody can
-//! answer a question.
+//! [`leftovers::list`] labels the local branches, and [`delete::Deleter`] deletes the finished
+//! ones. [`unattended`] runs commands where nobody can answer a question.
 
 #![deny(clippy::disallowed_methods)]
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod error;
 mod refs;
+mod restore;
 mod sandbox;
 
 pub mod branches;
+pub mod delete;
 pub mod fetch;
 pub mod landed;
 pub mod leftovers;

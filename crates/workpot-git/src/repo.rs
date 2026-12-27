@@ -103,7 +103,7 @@ impl Repo {
 }
 
 /// What `git config --null --get-regexp` prints, as `(key, value)`.
-fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn config_entries(printed: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(printed)
         .split_terminator('\0')
         .map(|entry| {

@@ -44,6 +44,12 @@ impl Label {
         }
     }
 
+    /// Whether the work of the branch landed, so that it can be deleted.
+    #[must_use]
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Merged | Self::Squashed | Self::Stacked)
+    }
+
     /// Whether the label says that the branch has unlanded commits and nothing more.
     fn is_unproven(self) -> bool {
         matches!(self, Self::Gone | Self::Local | Self::Tracked)
