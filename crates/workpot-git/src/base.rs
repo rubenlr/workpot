@@ -24,17 +24,26 @@
 //!    settle.
 //! 7. Without a parent, the base is the target of rule 3.
 //!
-//! A parent that was rewritten counts with its earlier tips that an amend or a rebase replaced,
-//! but with no commit that a reset or another forced move took off it. A finished parent hands on
-//! its own base, and the fork commit stays the last commit that R shares with it.
+//! Rewritten parent: it counts with its earlier tips that an amend or a rebase replaced, but with
+//! no commit that a reset or another forced move took off it.
 //!
-//! "Created from" comes from the reflog. It is a hint for ties and directions only.
+//! Finished parent: the base becomes the base of the parent, and the fork commit stays the last
+//! commit that R shares with the parent.
+//!
+//! Created from: comes from the reflog. It is a hint for ties and directions only.
 
-mod explicit;
-mod finished;
-mod history;
-mod parents;
-mod targets;
+mod answer;
+mod commits; // What the rules ask of the history: unlanded commits and fork commits.
+mod direction; // Rule 5.
+mod explicit; // Rule 2.
+mod finished; // Whether a branch is finished.
+mod nearest; // Rule 6.
+mod parents; // Rule 4, and the order of rules 4 to 6.
+mod reflogs; // Rewritten parent, and created from.
+mod subject; // What R is.
+mod targets; // Rules 3 and 7.
+
+pub use answer::{Answer, Base, Candidate, Found, Kinship, Reason, Setting, TieBreak};
 
 use crate::branches::{Branches, LocalBranch, RemoteBranch, Skipped};
 use crate::landed::{Checker, Proof};
@@ -42,103 +51,8 @@ use crate::refs::{HEADS, REMOTES, remote_branches, remotes};
 use crate::repo::Repo;
 use crate::unattended::printable;
 use crate::{Error, Oid, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-
-/// Who named an explicit base.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Setting {
-    /// `branch.<name>.base` in the git config.
-    Config,
-    Caller,
-}
-
-/// What settled a tie between two targets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TieBreak {
-    CreatedFrom,
-    DefaultBranch,
-}
-
-/// Why a parent is one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kinship {
-    /// The reflog says that R was created from it.
-    CreatedFrom,
-    /// R contains it, as it is or as it was before an amend or a rebase.
-    Contained,
-    /// Its work landed, and that of R did not.
-    Finished,
-}
-
-/// Which rule gave the base.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reason {
-    Explicit(Setting),
-    /// The nearest target.
-    Target,
-    /// Several targets are equally near.
-    Tie(TieBreak),
-    Parent(Kinship),
-}
-
-#[derive(Debug, Clone)]
-pub struct Base {
-    /// The short name, such as `feature/parser` or `origin/main`.
-    pub name: String,
-    /// The full ref name. A local branch or a remote-tracking one.
-    pub refname: String,
-    pub tip: Oid,
-    /// The last commit that R shares with its parent or with the base. What follows it is the work
-    /// of R.
-    pub fork: Oid,
-    pub reason: Reason,
-    /// Finished parents that were passed over, the nearest first. The reason is then that of the
-    /// base of the last one.
-    pub finished: Vec<String>,
-}
-
-/// A branch that could be the base.
-#[derive(Debug, Clone)]
-pub struct Candidate {
-    pub name: String,
-    pub refname: String,
-    /// The fork commit that it would give. `None` without a common history.
-    pub fork: Option<Oid>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Answer {
-    Base(Base),
-    /// The rules cannot tell. Setting an explicit base settles it.
-    Ambiguous(Vec<Candidate>),
-    /// R is a protected branch: it has no base.
-    Protected,
-    /// The explicit base names no branch.
-    ExplicitGone {
-        name: String,
-        by: Setting,
-    },
-    /// The explicit base is R itself.
-    ExplicitItself {
-        name: String,
-        by: Setting,
-    },
-    /// Explicit bases of finished branches lead back to one that was passed already.
-    Cycle(Vec<String>),
-    /// No common history with the base.
-    NoCommonHistory,
-}
-
-#[derive(Debug)]
-pub struct Found {
-    /// The name of R, when it is a local branch: the one that `branch.<name>.base` is for.
-    pub branch: Option<String>,
-    pub tip: Oid,
-    pub answer: Answer,
-    /// Branches that could not be judged. With one of them the answer is less certain.
-    pub unjudged: Vec<Skipped>,
-}
 
 /// What a base is looked for.
 #[derive(Debug, Clone)]
@@ -171,8 +85,10 @@ pub struct Finder<'a> {
     groups: Vec<(String, Group)>,
     checker: Option<Checker<'a>>,
     unlanded: HashMap<Oid, Rc<HashSet<Oid>>>,
-    histories: HashMap<String, Rc<history::History>>,
+    reflogs: HashMap<String, Rc<reflogs::BranchReflog>>,
     proofs: HashMap<Oid, Option<Proof>>,
+    /// R and the finished parents on the way to here: none of them is a base.
+    passed: Vec<String>,
     unjudged: Vec<Skipped>,
 }
 
@@ -183,25 +99,18 @@ impl<'a> Finder<'a> {
     pub fn new(repo: &'a Repo, branches: &'a Branches) -> Result<Self> {
         let remote_names = remotes(repo)?;
         let (remote_branches, defaults) = remote_branches(repo, &remote_names)?;
-        let mut groups = std::collections::BTreeMap::<String, Group>::new();
-        for branch in &branches.local {
-            groups.entry(branch.name.clone()).or_default().local = Some(branch.tip);
-        }
-        for branch in &remote_branches {
-            let group = groups.entry(branch.name.clone()).or_default();
-            group.remotes.push(branch.clone());
-        }
-        groups.retain(|name, _| !branches.is_protected(name));
+        let groups = unprotected_groups(branches, &remote_branches);
         Ok(Self {
             repo,
             branches,
             remote_branches,
             defaults,
-            groups: groups.into_iter().collect(),
+            groups,
             checker: None,
             unlanded: HashMap::new(),
-            histories: HashMap::new(),
+            reflogs: HashMap::new(),
             proofs: HashMap::new(),
+            passed: Vec::new(),
             unjudged: Vec::new(),
         })
     }
@@ -221,11 +130,12 @@ impl<'a> Finder<'a> {
             .name
             .as_deref()
             .is_some_and(|name| self.branches.is_protected(name));
+        // Rule 1: a protected branch has no base.
         let answer = if protected {
             Answer::Protected
         } else {
-            let mut passed: Vec<String> = subject.name.iter().cloned().collect();
-            self.decide(&subject, explicit, &mut passed)?
+            self.passed = subject.name.iter().cloned().collect();
+            self.decide(&subject, explicit)?
         };
         Ok(Found {
             branch,
@@ -235,34 +145,28 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// Rules 2 to 7. `passed` holds R and the finished parents on the way to here: none of them
-    /// is a base.
-    fn decide(
-        &mut self,
-        subject: &Subject,
-        explicit: Option<&str>,
-        passed: &mut Vec<String>,
-    ) -> Result<Answer> {
+    /// Rules 2 to 7.
+    fn decide(&mut self, subject: &Subject, explicit: Option<&str>) -> Result<Answer> {
+        // Rule 2: an explicit base names the base.
         if let Some((name, by)) = self.explicit_base(subject, explicit)? {
-            return self.explicit(subject, &name, by, passed);
+            return self.explicit(subject, &name, by);
         }
-        match self.parent(subject, passed)? {
+        // Rules 4 to 6: the parent. Rule 3, the target, is only asked for when rule 7 or the
+        // candidates of rule 6 need it.
+        match self.parent(subject)? {
             Some(answer) => Ok(answer),
+            // Rule 7: without a parent, the base is the target.
             None => self.target(subject),
         }
     }
 
-    /// The answer for R when `parent` is finished: the base of the parent, and the fork commit of
-    /// R with the parent.
-    fn past_finished(
-        &mut self,
-        parent: &str,
-        fork: Oid,
-        passed: &mut Vec<String>,
-    ) -> Result<Answer> {
-        passed.push(parent.to_string());
+    /// Finished parent: the answer for R is the base of the parent, and the fork commit stays
+    /// the last commit that R shares with the parent. `catchup` needs both, or it replays the
+    /// commits of the parent again.
+    fn past_finished(&mut self, parent: &str, fork: Oid) -> Result<Answer> {
+        self.passed.push(parent.to_string());
         let subject = self.subject_of(parent)?;
-        Ok(match self.decide(&subject, None, passed)? {
+        Ok(match self.decide(&subject, None)? {
             Answer::Base(mut base) => {
                 base.fork = fork;
                 base.finished.insert(0, parent.to_string());
@@ -278,72 +182,6 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// A finished parent, as the R of its own base.
-    fn subject_of(&self, name: &str) -> Result<Subject> {
-        let group = self.group(name);
-        if let Some(tip) = group.and_then(|group| group.local) {
-            return Ok(self.local_subject(name, tip));
-        }
-        let branch = group
-            .and_then(|group| group.remotes.first())
-            .ok_or_else(|| Error::UnknownRevision(printable(name)))?;
-        Ok(Subject {
-            tip: branch.tip,
-            name: Some(name.to_string()),
-            local: false,
-            remote: Some(branch.remote.clone()),
-        })
-    }
-
-    fn local_subject(&self, name: &str, tip: Oid) -> Subject {
-        let remote = self
-            .local_branch(name)
-            .and_then(|branch| self.branches.own_upstream(branch))
-            .map(|upstream| upstream.remote.clone());
-        Subject {
-            tip,
-            name: Some(name.to_string()),
-            local: true,
-            remote,
-        }
-    }
-
-    /// R, as git reads `revision`.
-    fn subject(&self, revision: &str) -> Result<Subject> {
-        let unknown = |_| Error::UnknownRevision(printable(revision));
-        let history = self.repo.history();
-        let (object, reference) = history.revparse_ext(revision).map_err(unknown)?;
-        let tip = object.peel_to_commit().map_err(unknown)?.id();
-        // `HEAD` and `origin/HEAD` name another ref.
-        let refname = reference.and_then(|reference| {
-            let target = reference.symbolic_target().ok().flatten();
-            let named = reference.name().ok();
-            target.map(str::to_string).or(named.map(str::to_string))
-        });
-        let commit = Subject {
-            tip,
-            name: None,
-            local: false,
-            remote: None,
-        };
-        let Some(refname) = refname else {
-            return Ok(commit);
-        };
-        if let Some(name) = refname.strip_prefix(HEADS) {
-            return Ok(self.local_subject(name, tip));
-        }
-        let remote_branch = self
-            .remote_branches
-            .iter()
-            .find(|branch| remote_refname(branch) == refname);
-        Ok(remote_branch.map_or(commit, |branch| Subject {
-            tip,
-            name: Some(branch.name.clone()),
-            local: false,
-            remote: Some(branch.remote.clone()),
-        }))
-    }
-
     fn local_branch(&self, name: &str) -> Option<&'a LocalBranch> {
         self.branches
             .local
@@ -351,56 +189,18 @@ impl<'a> Finder<'a> {
             .find(|branch| branch.name == name)
     }
 
+    /// The remote-tracking branch with this full ref name.
+    fn tracking(&self, refname: &str) -> Option<&RemoteBranch> {
+        self.remote_branches
+            .iter()
+            .find(|branch| remote_refname(branch) == refname)
+    }
+
     fn group(&self, name: &str) -> Option<&Group> {
         let at = self
             .groups
             .binary_search_by(|(other, _)| other.as_str().cmp(name));
         at.ok().map(|at| &self.groups[at].1)
-    }
-
-    /// The commits that `tip` reaches and no target does.
-    fn unlanded(&mut self, tip: Oid) -> Result<Rc<HashSet<Oid>>> {
-        if let Some(known) = self.unlanded.get(&tip) {
-            return Ok(Rc::clone(known));
-        }
-        let commits = self.branches.unlanded(self.repo, tip)?;
-        let commits = Rc::new(commits.into_iter().collect::<HashSet<_>>());
-        self.unlanded.insert(tip, Rc::clone(&commits));
-        Ok(commits)
-    }
-
-    /// Whether `tip` is `commit` or has it in its history.
-    fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
-        Ok(tip == commit || self.repo.history().graph_descendant_of(tip, commit)?)
-    }
-
-    /// The last commit of R that the branch with `tips` has too. With several merge bases, the
-    /// one that leaves the fewest unlanded commits after it, then the fewest commits.
-    fn fork(&mut self, tip: Oid, tips: &[Oid]) -> Result<Option<Oid>> {
-        let history = self.repo.history();
-        let mut bases = Vec::new();
-        for other in tips {
-            match history.merge_bases(*other, tip) {
-                Ok(found) => bases.extend(found.iter().copied()),
-                Err(e) if e.code() == git2::ErrorCode::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        bases.sort_unstable();
-        bases.dedup();
-        if let [base] = bases[..] {
-            return Ok(Some(base));
-        }
-        let mut best = None;
-        for base in bases {
-            let left = self.branches.walk_unlanded(self.repo, tip, Some(base))?;
-            let after = self.repo.history().graph_ahead_behind(tip, base)?.0;
-            let key = (left.len(), after, base);
-            if best.is_none_or(|best| key < best) {
-                best = Some(key);
-            }
-        }
-        Ok(best.map(|(_, _, base)| base))
     }
 
     /// Say that `name` could not be judged.
@@ -412,6 +212,20 @@ impl<'a> Finder<'a> {
             reason,
         });
     }
+}
+
+/// Every branch that is not protected, sorted by name, as [`Finder::group`] needs it.
+fn unprotected_groups(branches: &Branches, remote: &[RemoteBranch]) -> Vec<(String, Group)> {
+    let mut groups = BTreeMap::<String, Group>::new();
+    for branch in &branches.local {
+        groups.entry(branch.name.clone()).or_default().local = Some(branch.tip);
+    }
+    for branch in remote {
+        let group = groups.entry(branch.name.clone()).or_default();
+        group.remotes.push(branch.clone());
+    }
+    groups.retain(|name, _| !branches.is_protected(name));
+    groups.into_iter().collect()
 }
 
 fn remote_refname(branch: &RemoteBranch) -> String {

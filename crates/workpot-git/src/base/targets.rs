@@ -38,10 +38,7 @@ impl Finder<'_> {
                 heads.push(branch.clone());
             }
         }
-        let preferred = [Some("upstream"), own, Some("origin")];
-        let chosen = preferred
-            .into_iter()
-            .flatten()
+        let chosen = preferred_remotes(own)
             .find_map(|remote| heads.iter().find(|head| head.remote == remote));
         if let Some(chosen) = chosen {
             return Ok(Some(Pick::One(chosen.clone())));
@@ -56,7 +53,8 @@ impl Finder<'_> {
         }))
     }
 
-    /// Rules 3 and 7.
+    /// Rules 3 and 7: the target with the fewest commits in `T..R`, which tells `main` from a
+    /// `release/*` branch.
     pub(super) fn target(&mut self, subject: &Subject) -> Result<Answer> {
         let near = self.nearest_targets(subject)?;
         let Some(fewest) = near.iter().map(|near| near.count).min() else {
@@ -83,15 +81,20 @@ impl Finder<'_> {
             let target = target.clone();
             return self.found(subject, &target, reason);
         }
+        self.tied_candidates(subject.tip, tied)
+            .map(Answer::Ambiguous)
+    }
+
+    fn tied_candidates(&mut self, tip: Oid, tied: Vec<Near>) -> Result<Vec<Candidate>> {
         let mut candidates = Vec::new();
         for near in tied {
             let branches = match near.pick {
                 Pick::One(branch) => vec![branch],
                 Pick::Diverged(branches) => branches,
             };
-            candidates.extend(self.candidates(subject.tip, &branches)?);
+            candidates.extend(self.candidates(tip, &branches)?);
         }
-        Ok(Answer::Ambiguous(candidates))
+        Ok(candidates)
     }
 
     /// Every target name that has a common history with R.
@@ -102,34 +105,48 @@ impl Finder<'_> {
         }
         let mut near = Vec::new();
         for (name, branches) in names {
-            let mut shared = Vec::new();
-            for branch in branches {
-                if self.fork(subject.tip, &[branch.tip])?.is_some() {
-                    shared.push(branch);
-                }
-            }
+            let shared = self.sharing_history(subject.tip, branches)?;
             let Some(pick) = self.pick(&shared, subject.remote.as_deref())? else {
                 continue;
             };
-            let of = match &pick {
-                Pick::One(branch) => std::slice::from_ref(branch),
-                Pick::Diverged(branches) => branches,
-            };
-            let mut count = usize::MAX;
-            for branch in of {
-                let history = self.repo.history();
-                count = count.min(history.graph_ahead_behind(subject.tip, branch.tip)?.0);
-            }
             near.push(Near {
                 name: name.to_string(),
-                count,
+                count: self.commits_beyond(subject.tip, &pick)?,
                 pick,
             });
         }
         Ok(near)
     }
 
-    /// Which of the tied targets R was created from, else which is the default branch.
+    fn sharing_history(
+        &mut self,
+        tip: Oid,
+        branches: Vec<RemoteBranch>,
+    ) -> Result<Vec<RemoteBranch>> {
+        let mut shared = Vec::new();
+        for branch in branches {
+            if self.fork(tip, &[branch.tip])?.is_some() {
+                shared.push(branch);
+            }
+        }
+        Ok(shared)
+    }
+
+    /// `git rev-list --count T..R`, the fewest over the refs of the target.
+    fn commits_beyond(&self, tip: Oid, target: &Pick) -> Result<usize> {
+        let of = match target {
+            Pick::One(branch) => std::slice::from_ref(branch),
+            Pick::Diverged(branches) => branches,
+        };
+        let mut count = usize::MAX;
+        for branch in of {
+            let history = self.repo.history();
+            count = count.min(history.graph_ahead_behind(tip, branch.tip)?.0);
+        }
+        Ok(count)
+    }
+
+    /// On a tie, take the one that R was created from, then the default branch.
     fn settle(&mut self, subject: &Subject, tied: &[Near]) -> Result<Option<(usize, TieBreak)>> {
         let at = |name: &str| tied.iter().position(|near| near.name == name);
         if let Some(from) = self.created_from(subject)?
@@ -137,14 +154,21 @@ impl Finder<'_> {
         {
             return Ok(Some((at, TieBreak::CreatedFrom)));
         }
-        let preferred = [Some("upstream"), subject.remote.as_deref(), Some("origin")];
-        for remote in preferred.into_iter().flatten() {
+        Ok(self
+            .default_branch(subject.remote.as_deref(), tied)
+            .map(|at| (at, TieBreak::DefaultBranch)))
+    }
+
+    /// The tied target that is the default branch.
+    fn default_branch(&self, own: Option<&str>, tied: &[Near]) -> Option<usize> {
+        let at = |name: &str| tied.iter().position(|near| near.name == name);
+        for remote in preferred_remotes(own) {
             let default = self
                 .defaults
                 .iter()
                 .find(|(other, name)| other == remote && at(name).is_some());
             if let Some((_, name)) = default {
-                return Ok(at(name).map(|at| (at, TieBreak::DefaultBranch)));
+                return at(name);
             }
         }
         // Without those remotes: only when every remote with a default among them agrees.
@@ -155,10 +179,10 @@ impl Finder<'_> {
             .collect();
         defaults.sort_unstable();
         defaults.dedup();
-        Ok(match defaults[..] {
-            [at] => Some((at, TieBreak::DefaultBranch)),
+        match defaults[..] {
+            [at] => Some(at),
             _ => None,
-        })
+        }
     }
 
     fn found(
@@ -194,4 +218,12 @@ impl Finder<'_> {
             })
             .collect()
     }
+}
+
+/// The order for a branch that several remotes have. In a fork, this keeps `upstream` ahead of
+/// `origin`, also after the first push there.
+fn preferred_remotes(own: Option<&str>) -> impl Iterator<Item = &str> {
+    [Some("upstream"), own, Some("origin")]
+        .into_iter()
+        .flatten()
 }

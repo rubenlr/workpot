@@ -10,30 +10,40 @@ impl<'a> Finder<'a> {
     /// unlanded commits is finished when `leftovers` calls it `merged`, and not when it is `new`.
     pub(super) fn finished(&mut self, name: &str) -> Result<bool> {
         let tips = self.counted_tips(name)?.current;
+        let heads = self.uncovered(&tips)?;
+        for tip in &heads {
+            if !self.tip_finished(name, *tip)? {
+                return Ok(false);
+            }
+        }
+        Ok(!heads.is_empty())
+    }
+
+    fn tip_finished(&mut self, name: &str, tip: Oid) -> Result<bool> {
+        if !self.unlanded(tip)?.is_empty() {
+            return Ok(self.proof(tip)?.is_some());
+        }
+        // A remote branch without unlanded commits has no reflog that could call it new.
+        let Some(branch) = self.local_branch(name) else {
+            return Ok(true);
+        };
+        let label = leftovers::judge(self.repo, self.branches, branch)?.label;
+        Ok(label.is_finished())
+    }
+
+    /// The tips that no other one contains.
+    fn uncovered(&self, tips: &[Oid]) -> Result<Vec<Oid>> {
         let mut heads = Vec::new();
-        for tip in &tips {
+        for tip in tips {
             let mut covered = false;
-            for other in &tips {
+            for other in tips {
                 covered |= other != tip && self.contains(*other, *tip)?;
             }
             if !covered {
                 heads.push(*tip);
             }
         }
-        for tip in &heads {
-            if self.unlanded(*tip)?.is_empty() {
-                let Some(branch) = self.local_branch(name) else {
-                    continue;
-                };
-                let label = leftovers::judge(self.repo, self.branches, branch)?.label;
-                if !label.is_finished() {
-                    return Ok(false);
-                }
-            } else if self.proof(*tip)?.is_none() {
-                return Ok(false);
-            }
-        }
-        Ok(!heads.is_empty())
+        Ok(heads)
     }
 
     /// How the unlanded commits of `tip` landed, also as a lower part of a squashed stack.

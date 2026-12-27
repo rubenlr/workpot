@@ -1,7 +1,11 @@
-//! What the reflogs add: which earlier tips of a branch still count, and what a branch was
-//! created from.
+//! What the reflogs add. Rewritten parent: a parent that was rebased or amended may share nothing
+//! any more, so its earlier tips count too, but only those that an amend or a rebase replaced. A
+//! tip that was left by `git reset` or `git branch -f` does not: that is how people move commits
+//! to another branch, and treating them as commits of the parent would drop them.
+//!
+//! Created from: what the reflog of the branch, or that of `HEAD`, says it was started from.
 
-use super::{Finder, Group, Subject};
+use super::{Finder, Subject};
 use crate::reflog::{self, Entry};
 use crate::refs::HEADS;
 use crate::{Oid, Result};
@@ -10,7 +14,7 @@ use std::rc::Rc;
 
 /// What the reflog of a local branch says about it.
 #[derive(Debug, Default)]
-pub(super) struct History {
+pub(super) struct BranchReflog {
     /// Tips that an amend or a rebase replaced.
     replaced: Vec<Replaced>,
     /// Unlanded commits that a reset or another forced move took off the branch.
@@ -34,19 +38,19 @@ impl Finder<'_> {
     /// The tips of the branch `name`, without those that have a commit which was taken off it.
     pub(super) fn counted_tips(&mut self, name: &str) -> Result<Tips> {
         let group = self.group(name).cloned().unwrap_or_default();
-        let history = self.history(name, &group)?;
+        let log = self.branch_reflog(name)?;
         let mut current: Vec<Oid> = group.local.into_iter().collect();
         for branch in &group.remotes {
-            if !self.reaches_one_of(branch.tip, &history.taken_off)? {
+            if !self.reaches_one_of(branch.tip, &log.taken_off)? {
                 current.push(branch.tip);
             }
         }
         current.dedup();
         let mut earlier = Vec::new();
-        for replaced in &history.replaced {
+        for replaced in &log.replaced {
             // The replacement can have been taken off too, such as to move it elsewhere.
-            if !history.taken_off.contains(&replaced.new)
-                && !self.reaches_one_of(replaced.old, &history.taken_off)?
+            if !log.taken_off.contains(&replaced.new)
+                && !self.reaches_one_of(replaced.old, &log.taken_off)?
             {
                 earlier.push(replaced.old);
             }
@@ -63,24 +67,24 @@ impl Finder<'_> {
 
     /// Empty for a branch that is only on remotes: a remote-tracking reflog cannot tell a rebase
     /// from a reset.
-    fn history(&mut self, name: &str, group: &Group) -> Result<Rc<History>> {
-        if let Some(known) = self.histories.get(name) {
+    fn branch_reflog(&mut self, name: &str) -> Result<Rc<BranchReflog>> {
+        if let Some(known) = self.reflogs.get(name) {
             return Ok(Rc::clone(known));
         }
-        let history = match group.local {
-            Some(tip) => self.read_history(name, tip)?,
-            None => History::default(),
+        let log = match self.group(name).and_then(|group| group.local) {
+            Some(tip) => self.read_reflog(name, tip)?,
+            None => BranchReflog::default(),
         };
-        let history = Rc::new(history);
-        self.histories.insert(name.to_string(), Rc::clone(&history));
-        Ok(history)
+        let log = Rc::new(log);
+        self.reflogs.insert(name.to_string(), Rc::clone(&log));
+        Ok(log)
     }
 
-    fn read_history(&mut self, name: &str, tip: Oid) -> Result<History> {
+    fn read_reflog(&mut self, name: &str, tip: Oid) -> Result<BranchReflog> {
         let entries = reflog::entries(self.repo, &format!("{HEADS}{name}"))?;
-        let mut history = History {
+        let mut log = BranchReflog {
             created_from: self.creation(name, &entries)?,
-            ..History::default()
+            ..BranchReflog::default()
         };
         // Newest first. What is older than a copy happened to the other branch.
         for entry in entries.iter().take_while(|entry| !entry.copied()) {
@@ -94,7 +98,7 @@ impl Finder<'_> {
                 continue;
             }
             if entry.amended() || (entry.rebase_moved() && self.carried_over(entry)?) {
-                history.replaced.push(Replaced {
+                log.replaced.push(Replaced {
                     old: entry.old,
                     new: entry.new,
                 });
@@ -102,10 +106,10 @@ impl Finder<'_> {
                 let dropped = self
                     .branches
                     .walk_unlanded(self.repo, entry.old, Some(tip))?;
-                history.taken_off.extend(dropped);
+                log.taken_off.extend(dropped);
             }
         }
-        Ok(history)
+        Ok(log)
     }
 
     /// Whether a rebase replaced commits, and did not only move the branch elsewhere: one of the
@@ -136,8 +140,7 @@ impl Finder<'_> {
 
     /// The name of the branch that the local branch `name` was created from.
     pub(super) fn created_from_of(&mut self, name: &str) -> Result<Option<String>> {
-        let group = self.group(name).cloned().unwrap_or_default();
-        Ok(self.history(name, &group)?.created_from.clone())
+        Ok(self.branch_reflog(name)?.created_from.clone())
     }
 
     fn creation(&self, name: &str, entries: &[Entry]) -> Result<Option<String>> {
@@ -170,16 +173,7 @@ impl Finder<'_> {
     /// that did it.
     fn switched_from(&self, name: &str, created: &Entry) -> Result<Option<String>> {
         let ending = format!(" to {name}");
-        let here = self.repo.history();
-        let mut worktrees = vec![git2::Repository::open(here.commondir())?];
-        for worktree in here.worktrees()?.iter_bytes() {
-            let Ok(worktree) = std::str::from_utf8(worktree) else {
-                continue;
-            };
-            let folder = here.commondir().join("worktrees").join(worktree);
-            worktrees.push(git2::Repository::open(folder)?);
-        }
-        for worktree in worktrees {
+        for worktree in self.worktrees()? {
             let log = worktree.reflog("HEAD")?;
             // `switch -c` writes both at once and stays at its commit. The oldest such entry: a
             // later switch to the branch, within the same second, is another one.
@@ -198,6 +192,20 @@ impl Finder<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// The main worktree and the linked ones: each has a reflog of `HEAD` of its own.
+    fn worktrees(&self) -> Result<Vec<git2::Repository>> {
+        let here = self.repo.history();
+        let mut worktrees = vec![git2::Repository::open(here.commondir())?];
+        for worktree in here.worktrees()?.iter_bytes() {
+            let Ok(worktree) = std::str::from_utf8(worktree) else {
+                continue;
+            };
+            let folder = here.commondir().join("worktrees").join(worktree);
+            worktrees.push(git2::Repository::open(folder)?);
+        }
+        Ok(worktrees)
     }
 
     /// The branch name in what a reflog calls a start: `feat`, `origin/feat` or a full ref. What
