@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Write the formula and README of one release into a checkout of the Homebrew tap, remove the
-# old cask, and commit. Does not push. Running it again for the same release changes nothing,
-# and so does running it for an older one than the tap has.
+# Write the formulas and README of one release into a checkout of the Homebrew tap, remove the
+# old cask, and commit. Does not push. Running it again for the same release changes nothing.
+# Each formula is judged by itself: one that the tap has in a newer version stays as it is.
 # Usage: update-homebrew-tap.sh <version> <artifact-dir> <tap-checkout>
 set -euo pipefail
+
+# A git hook or `git rebase -x` sets GIT_DIR and others, which would win over `git -C "$tap"`.
+# shellcheck disable=SC2046 # one name per word
+unset $(git rev-parse --local-env-vars)
+
+FORMULAE=(workpot workpot-git)
 
 if [[ $# -ne 3 ]]; then
   echo "usage: $0 <version> <artifact-dir> <tap-checkout>" >&2
@@ -20,42 +26,79 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
 fi
 bash "$scripts/check-release-artifacts.sh" "$version" "$artifacts"
 
-# Repairing the files of an old release must not take the tap back to it. Compared without the
-# prerelease part, because `sort -V` puts 1.0.0-rc1 after 1.0.0; the second test covers that.
-if [[ -f "$tap/Formula/workpot.rb" ]]; then
-  current="$(sed -n 's|.*/releases/download/v\([^/]*\)/.*|\1|p' "$tap/Formula/workpot.rb" | head -1)"
+# Whether the formula in the tap is of a newer release. Repairing the files of an old release must
+# not take the tap back to it. Compared without the prerelease part, because `sort -V` puts
+# 1.0.0-rc1 after 1.0.0; the second test covers that.
+tap_is_newer() {
+  local formula="$tap/Formula/$1.rb" current final newest
+  [[ -f "$formula" ]] || return 1
+  current="$(sed -n 's|.*/releases/download/v\([^/]*\)/.*|\1|p' "$formula" | head -1)"
   final="${version%%-*}"
   newest="$(printf '%s\n' "${current%%-*}" "$final" | sort -V | tail -1)"
-  if [[ "$newest" != "$final" || ("$current" == "$final" && "$version" != "$final") ]]; then
-    echo "the tap has v${current}, which is newer than v${version}; leaving it as it is"
-    exit 0
-  fi
-fi
+  [[ "$newest" != "$final" || ("$current" == "$final" && "$version" != "$final") ]] || return 1
+  echo "the tap has $1 v${current}, which is newer than v${version}; leaving it as it is"
+}
 
-formula="$(sed "s/@VERSION@/${version}/g" "$files/Formula/workpot.rb")"
-for checksum in "$artifacts"/*.sha256; do
-  target="$(basename "$checksum" .tar.gz.sha256)"
-  target="${target#"workpot-${version}-"}"
-  placeholder="@SHA256:${target}@"
-  if [[ "$formula" != *"$placeholder"* ]]; then
-    echo "the formula template has no $placeholder" >&2
-    exit 1
+# The formula of one archive, with the version and the checksums of this release.
+render() {
+  local formula checksum target placeholder
+  formula="$(sed "s/@VERSION@/${version}/g" "$files/Formula/$1.rb")"
+  # `$1-$version-` does not match the other archive: a version starts with a digit.
+  for checksum in "$artifacts/$1-${version}-"*.sha256; do
+    target="$(basename "$checksum" .tar.gz.sha256)"
+    target="${target#"$1-${version}-"}"
+    placeholder="@SHA256:${target}@"
+    if [[ "$formula" != *"$placeholder"* ]]; then
+      echo "the template of $1 has no $placeholder" >&2
+      return 1
+    fi
+    formula="${formula//"$placeholder"/$(cut -d' ' -f1 "$checksum")}"
+  done
+  if grep -n '@[A-Z]' <<<"$formula" >&2; then
+    echo "placeholders left in the formula $1" >&2
+    return 1
   fi
-  formula="${formula//"$placeholder"/$(cut -d' ' -f1 "$checksum")}"
+  printf '%s\n' "$formula"
+}
+
+# All of them are rendered before the first file is written.
+names=() rendered=() newer=0
+for name in "${FORMULAE[@]}"; do
+  if tap_is_newer "$name"; then
+    newer=1
+    continue
+  fi
+  formula="$(render "$name")"
+  names+=("$name")
+  rendered+=("$formula")
 done
-if grep -n '@[A-Z]' <<<"$formula" >&2; then
-  echo "placeholders left in the formula" >&2
-  exit 1
+if [[ ${#names[@]} -eq 0 ]]; then
+  exit 0
 fi
 
 mkdir -p "$tap/Formula"
-printf '%s\n' "$formula" > "$tap/Formula/workpot.rb"
-cp "$files/README.md" "$tap/README.md"
-git -C "$tap" rm -q --ignore-unmatch Casks/workpot.rb
-git -C "$tap" add Formula/workpot.rb README.md
+for i in "${!names[@]}"; do
+  printf '%s\n' "${rendered[$i]}" > "$tap/Formula/${names[$i]}.rb"
+  git -C "$tap" add "Formula/${names[$i]}.rb"
+done
+changed=()
+for name in "${names[@]}"; do
+  git -C "$tap" diff --cached --quiet -- "Formula/$name.rb" || changed+=("$name")
+done
+# The README of a newer release stays.
+if [[ $newer -eq 0 ]]; then
+  cp "$files/README.md" "$tap/README.md"
+  git -C "$tap" add README.md
+  git -C "$tap" rm -q --ignore-unmatch Casks/workpot.rb
+fi
 if git -C "$tap" diff --cached --quiet; then
   echo "the tap already has v${version}"
   exit 0
 fi
-git -C "$tap" commit -q -m "chore: bump workpot to v${version}"
+subject="chore: update the tap for v${version}"
+if [[ ${#changed[@]} -gt 0 ]]; then
+  list="${changed[*]}"
+  subject="chore: bump ${list// / and } to v${version}"
+fi
+git -C "$tap" commit -q -m "$subject"
 echo "committed v${version} to the tap"

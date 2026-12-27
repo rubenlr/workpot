@@ -2,6 +2,8 @@
 
 Workpot is a local service and the `workpot` command. Homebrew installs both as one binary.
 
+The [git commands](docs/git-commands.md), such as `git leftovers`, are a formula of their own, `workpot-git`. Each of the two works without the other.
+
 ## Requirements
 
 | System                 | Needs                                                                                             |
@@ -9,7 +11,7 @@ Workpot is a local service and the `workpot` command. Homebrew installs both as 
 | macOS on Apple silicon | A macOS version that Homebrew supports. There is no build for Intel Macs.                         |
 | Linux on x86_64        | glibc 2.39 or newer, for example Ubuntu 24.04, Debian 13 or Fedora 40. There is no build for ARM. |
 
-`ldd --version` prints your glibc version. The binary links to nothing outside glibc and libgcc; OpenSSL and zlib are not needed. Workpot runs `git`, and `gh` or `glab` for remote sources and merge requests, so these must be installed.
+`ldd --version` prints your glibc version. The binaries link to nothing outside glibc and libgcc; OpenSSL and zlib are not needed. Workpot runs `git`, and `gh` or `glab` for remote sources and merge requests, so these must be installed. The git commands need git 2.39 or newer: from macOS 14 on the one of the Command Line Tools does, and on Linux Homebrew installs its own with `workpot-git`.
 
 ## Install
 
@@ -25,6 +27,20 @@ If such a service is already running, the one from Homebrew waits for it to end.
 For merge requests and remote sources, log in to your hosts with `glab auth login --hostname <host>` or `gh auth login`. The service then asks these hosts for your open merge requests every 90 seconds, and shows [notifications](docs/FEATURES.md#notifications) about them. On macOS you may have to allow these first. Both can be [turned off](SETTINGS.md#merge-request-settings).
 
 The service writes to `$(brew --prefix)/var/log/workpot.log`. Its `PATH` holds the Homebrew and system directories only, not the ones from your shell profile; see [docs/FEATURES.md](docs/FEATURES.md#service) for what that means for git hooks.
+
+## Git commands
+
+```bash
+brew install rubenlr/workpot/workpot-git
+git leftovers
+```
+
+This installs the commands with their man pages, so that `git leftovers --help` works. There is no service, and Workpot is not installed. If you have installed them with `cargo install` before, remove that copy with `cargo uninstall workpot-git-cli`: it can come first in your `PATH`.
+
+```bash
+brew upgrade workpot-git
+brew uninstall workpot-git
+```
 
 ## Switch from the menu-bar app (0.0.9 or older)
 
@@ -69,6 +85,8 @@ brew uninstall workpot
 brew untap rubenlr/workpot
 ```
 
+`brew untap` refuses while `workpot-git` is installed; leave that line out if you keep the git commands.
+
 This keeps your catalog and settings. To delete them as well:
 
 ```bash
@@ -98,4 +116,4 @@ export PATH="$(brew --prefix)/bin:$PATH"
 rm -f ~/.local/bin/workpot /usr/local/bin/workpot
 ```
 
-**`version 'GLIBC_2.39' not found` on Linux:** your distribution is too old for the binary. Build it yourself with `cargo build --release -p workpot-cli`.
+**`version 'GLIBC_2.39' not found` on Linux:** your distribution is too old for the binary. Build it yourself with `cargo build --release -p workpot-cli`, or the git commands with `cargo install --path crates/workpot-git-cli`.

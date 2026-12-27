@@ -2,7 +2,13 @@
 
 Helpers that work in any git repository, without Workpot. `git` runs them when their binary is in your `PATH`.
 
-They are not part of a release yet. From a clone of this repository, `cargo install --path crates/workpot-git-cli` installs them.
+Install them with their man pages from the [Homebrew tap](../INSTALL.md#git-commands):
+
+```bash
+brew install rubenlr/workpot/workpot-git
+```
+
+From a clone of this repository, `cargo install --path crates/workpot-git-cli` installs the commands without the man pages.
 
 ## `git leftovers`
 
