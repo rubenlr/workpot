@@ -19,8 +19,8 @@ The first helpers are one library and three git commands:
 | --------------- | ------- | ---------------------------------------------------------------- |
 | `workpot-git`   | library | All the logic below                                              |
 | `git leftovers` | command | Lists local branches with a label, and deletes the finished ones |
-| `git base`      | command | Finds the base of a branch or commit                             |
-| `git catchup`   | command | Merges or rebases branches onto their base                       |
+| `git base`      | command | Finds the bases of a branch or commit                            |
+| `git catchup`   | command | Brings branches up to date with their bases                      |
 
 | Req | Requirement | Steps |
 | --- | --- | --- |
@@ -30,8 +30,8 @@ The first helpers are one library and three git commands:
 | R4 | `git leftovers --delete` asks for each branch; `-y` skips the questions | S4 |
 | R5 | The lower branches of a stack that was squashed as a whole are found | S3 |
 | R6 | The git commands install without Workpot: two formulas, one tap | S5 |
-| R7 | `git base` finds the base of any branch or commit: parent in a stack, `release/*` or the default branch | S6, S7 |
-| R8 | `git catchup` updates the current branch and merges its base | S8 |
+| R7 | `git base` finds the bases of any branch or commit: the branch it was created from, and those merged into it later | S6, S7 |
+| R8 | `git catchup` updates the current branch and merges its bases in the right order | S8 |
 | R9 | `--rebase`, and a forced push only with `--force-with-lease` | S9 |
 | R10 | `--all` for the open local branches, in worktrees, parents before children | S10 |
 | R11 | No path loses, publishes or deletes work that has not landed | S2 to S10 |
@@ -99,6 +99,20 @@ Terms, used in all steps and in the code:
 - **Unlanded commits** of a ref: reachable from it, but from no target.
 - **Finished:** a branch that the checks of `leftovers` find `merged`, `squashed` or `stacked`. The checks work for any ref, also for remote branches; only the listing is limited to local ones.
 
+**Bases.** A branch can have several, and they form a graph:
+
+- **Source:** the branch that R was created from. It stays a base when it moves on, also when R has no commits of its own yet.
+- **Joined:** a branch that was merged into R later. Example: `mine` is created from `master`, then `release/2.0` is merged into it, then `feat/my-new-feature`. All three are bases of `mine`, now and in the future.
+- **X is below Y** when X is a base of Y, directly or through others. The default branch is below every other target.
+- **Top base:** a base of R that is below no other base of R. Only top bases are merged into R; the lower ones arrive through them.
+
+```
+master ──┬──> release/2.0 ─────────┬──> mine        an arrow means "is a base of"
+         └──> feat/my-new-feature ─┘                top bases: release/2.0, feat/my-new-feature
+```
+
+- **Behind:** a top base that lacks commits of a base below it. R does not get those commits directly, because work that is only in `master` would then land in `release/2.0` with R. The output says "release/2.0 is 6 commits behind master". Whoever maintains that branch updates it.
+
 Rules for all three commands:
 
 - **Safe first.** What can lose work has to be asked for by name: `--delete` asks for each branch unless `-y` is given, and `catchup` forces a push only with `--force-with-lease`. When in doubt, keep the branch or skip it, and say why.
@@ -110,7 +124,7 @@ Rules for all three commands:
 - **`--json`** on every command.
 - **Help:** `-h` works, and each command ships a man page, because `git <command> --help` opens one.
 - **Network:** `leftovers` and `catchup` fetch all remotes with `--prune --no-prune-tags` first; `--no-fetch` skips it. Without `--no-prune-tags`, the setting `fetch.pruneTags` makes git delete local tags that were never pushed. If a remote cannot be reached, warn and use the last known refs. `base` never uses the network.
-- **Exit codes:** 0 for success, 1 when something was skipped or failed, 2 for wrong usage (from `clap`), 3 for an ambiguous base, 4 when there is no base.
+- **Exit codes:** 0 for success, 1 when something was skipped or failed, 2 for wrong usage (from `clap`), 3 for an ambiguous base, 4 when there is no base. A top base that is behind is a note and changes no exit code.
 - **Protected branches from a host:** git has no setting for them. A caller such as Workpot can pass in the list. The config keys `workpot-git.target` and `workpot-git.protected` can be repeated and add to the built-in lists.
 - **Repo that cannot be judged:** stop, with the command that fixes it, for a shallow clone, for no remote or no target, and for a git that is older than the used options need. Each step finds the version that its options need and records it in one constant.
 
@@ -149,6 +163,8 @@ Ideas only, no copied code. MIT allows copying if its notice is kept, but this r
 
 - **Homebrew only at first.** `publish = false` stays. Look at crates.io again after S10, when the API of the library has settled.
 - **Two formulas, one tap:** `workpot` and `workpot-git`.
+- **Several bases** (2026-12-27): the source stays a base when it is ahead, and every branch that was merged in becomes one. Counting commits cannot find them: in the example above `git rev-list --count` gives 9 for `master` and 12 for `release/2.0`.
+- **Only top bases are merged** (2026-12-27). A base below them that has more is reported, not merged.
 - **Own code**, with ideas from the tools above.
 
 ## Deferred to implementation
@@ -386,54 +402,60 @@ Each release has a second archive per platform with the git commands, and the ex
 
 - crates.io, and any other package manager.
 
-### S6: Find the base of a ref in the library
+### S6: Find the bases of a ref in the library
 
 status: active
 risk: high
 
 #### Deliverable
 
-The library finds the base of a branch or commit R. The answer holds the base branch, the fork commit, the reason, and whether it is ambiguous. No command uses it yet.
+The library finds the bases of a branch or commit R, as defined under Conventions. The answer is the list of bases in the order in which `catchup` merges them. Each one has its branch, the fork commit, the reason, whether it is a top base, and the bases below it that it is behind, with the number of commits. The answer also says when it is ambiguous. No command uses it yet.
 
 1. **Protected branch:** it has no base. Print nothing, exit with 4.
-2. **Explicit base:** `branch.<name>.base` in the git config, or one that the caller passes in, such as the target of a merge request. The config wins. It sets only the name of the base; the fork commit still comes from the steps below. If the explicit base is finished, the rule for a finished parent applies. If it no longer exists, say so; `catchup` skips the branch.
-3. **Target:** the target T with the smallest `git rev-list --count T..R`. This tells `main` from a `release/*` branch. The same branch on several remotes counts once: the one that contains the others. If they have diverged: `upstream`, then the remote of the own upstream, then `origin`. In a fork this keeps `upstream/main` as the base after the first push to `origin`. On a tie, take the one that R was created from, then the default branch, and give the tie as the reason.
-4. **Parent:** among the other local and remote branches that are not protected, a possible parent has unlanded commits that are also on the first-parent chain of R, or R was created from it and shares any unlanded commit. A leftover sibling that only started at the same commit shares none. A branch that was merged into R shares some, but not on the first-parent chain. Neither counts. A local branch and its own upstream count once.
-5. **Direction**, for each possible parent C; the first rule that matches wins:
-   1. C was created from R: not a parent. This also covers a backup made with `git branch backup`.
-   2. C contains R: C is built on R, or equal to it. Not a parent.
-   3. R was created from C, or R contains C: parent.
-   4. C is finished and R is not: parent.
-   5. Otherwise the relation is unknown.
-6. **Nearest parent:** the one that leaves the fewest unlanded commits in R that it does not have. The answer is ambiguous only if a branch with an unknown relation is nearer than that, or if there is no parent but such a branch: list the candidates, exit with 3, and show the command that sets the base.
-7. **No parent:** the base is T.
+2. **Explicit bases:** `branch.<name>.base` in the git config, or those that the caller passes in, such as the target of a merge request. The config wins. The key can be repeated, and the values are the whole list: nothing is added to it, so a merge that was meant only once can be left out. It sets only the names; the fork commits still come from the steps below. If an explicit base is finished, the rule for a finished base applies. If it no longer exists, say so; `catchup` skips the branch.
+3. **Source:** the branch that R was created from, according to the reflog. It is a base also when it contains R or has moved on.
+4. **Joined:** for each merge commit on the first-parent chain of R that is not in the source, the branch that was merged. That is the branch with the merged commit on its own first-parent chain; the message of the merge and the reflog of R settle it when there are several. A merge of the own upstream, or of another copy of R, is not a base. If the merged branch no longer exists and its work has not landed, say so; there is nothing to catch up with.
+5. **Source without a reflog**, as in a clone, for a commit or for an old branch:
+   1. **Parent:** among the other local and remote branches that are not protected, a possible parent has unlanded commits that are also on the first-parent chain of R. A leftover sibling that only started at the same commit shares none. A local branch and its own upstream count once.
+   2. **Direction**, for each possible parent C; the first rule that matches wins: C was created from R: not a parent, which also covers a backup made with `git branch backup`. C contains R: not a parent. R contains C: parent. C is finished and R is not: parent. Otherwise the relation is unknown.
+   3. **Nearest parent:** the one that leaves the fewest unlanded commits in R that it does not have. The answer is ambiguous only if a branch with an unknown relation is nearer than that, or if there is no parent but such a branch: list the candidates, exit with 3, and show the command that sets the base.
+   4. **No parent:** the target T that R left last: the one with the fewest commits on the first-parent chain of R that T does not have. On a tie, the default branch, and give the tie as the reason.
+6. **One target on several remotes** counts once: the one that contains the others. If they have diverged: `upstream`, then the remote of the own upstream, then `origin`. In a fork this keeps `upstream/main` as the base after the first push to `origin`.
+7. **Order:** bases below others first. Bases that are not above or below each other: targets first, then the source, then the joined ones in the order of their merges. Branches that are each other's base have no order: say so, and `catchup` skips them.
 
-**Rewritten parent:** a parent that was rebased or amended may share nothing any more. Its earlier tips count too, but only those that an amend or a rebase has replaced, according to its reflog. A tip that was left by `git reset` or `git branch -f` does not count: that is how people move commits to another branch, and treating them as commits of the parent would drop them.
+**Rewritten parent:** a base that was rebased or amended may share nothing any more. Its earlier tips count too, but only those that an amend or a rebase has replaced, according to its reflog. A tip that was left by `git reset` or `git branch -f` does not count: that is how people move commits to another branch, and treating them as commits of the parent would drop them.
 
-**Finished parent:** the base becomes the base of the parent, and the fork commit stays the last commit that R shares with the parent. `catchup` needs both, or it replays the commits of the parent again.
+**Finished base:** it is replaced by its own bases, and the fork commit stays the last commit that R shares with it. `catchup` needs both, or it replays the commits of the parent again.
 
-**Created from** comes from the reflog: `branch: Created from <name>`, or, if that says `HEAD`, the matching `checkout: moving from <name> to <branch>` in the reflog of `HEAD`. It is a hint for ties and directions only. Clones and old branches do not have it.
+**Created from** comes from the reflog: `branch: Created from <name>`, or, if that says `HEAD`, the matching `checkout: moving from <name> to <branch>` in the reflog of `HEAD`. Clones and old branches do not have it.
 
 #### Files
 
 - `crates/workpot-git/src/base.rs`
+- `crates/workpot-git/src/base/`
 - `crates/workpot-git/src/reflog.rs`
 - `crates/workpot-git/src/lib.rs`
 - `crates/workpot-git/tests/base_test.rs`
 
 #### Done when
 
-- Tests check the base, the fork commit and the reason for these cases:
+- Tests check the bases, their order, the fork commits, the top bases and the reasons for these cases:
+- Created from `master`, then `release/2.0` and a feature branch merged in: three bases, two of them top bases; also after all three have moved on, and without the reflog
+- `release/2.0` that has all of `master`, and one that is behind it: reported with the number of commits
+- New branch without own commits whose parent moved on: the parent is the base
 - Parent and child that both moved on: right with the reflog, ambiguous without it
-- Leftover sibling with the same fork commit as the target
-- Child that merged `main` after its parent did
+- Leftover sibling with the same fork commit as the target: no base
+- Child that merged `main` after its parent did: the parent is the only top base
 - `release/*` cut before and after the branch; branch from a release without own commits
-- Finished parent; rewritten parent; stack of three
+- Finished source, finished joined branch; rewritten parent; stack of three
 - Commits moved from a local `main` to a new branch; parent that was reset: neither is a rewritten parent
-- Sibling merged into the branch: not a parent
+- Sibling merged into the branch: a joined base, and it does not replace the source
+- Joined branch that was deleted, with and without its work landed
+- Two branches that were merged into each other: no order
 - Two children of one open parent; backup copy of the branch: neither makes the base ambiguous
+- Merge of the own upstream, as `git pull` makes it: not a base
 - Fork: `upstream/main` stays the base after the push to `origin`
-- Explicit base that is finished, and one that is gone
+- Explicit base that is finished, and one that is gone; several explicit bases
 - New branch behind `main`; commit on `main`; `main` itself
 - Upstream set to `origin/main`; same branch on `origin` and `upstream`
 
@@ -441,19 +463,19 @@ The library finds the base of a branch or commit R. The answer holds the base br
 
 - The command, and any change to a repo.
 
-### S7: Show the base with the command git base
+### S7: Show the bases with the command git base
 
 status: active
 
 #### Deliverable
 
 ```
-git base                      base of the current branch
-git base <branch|commit>      base of any ref
+git base                      bases of the current branch
+git base <branch|commit>      bases of any ref
 git base -C <repo> <ref>      in another repo
 ```
 
-The plain output is only the name of the base. `-v` and `--json` also show the fork commit, the reason and the candidates. An ambiguous base exits with 3, lists the candidates and shows the command that sets one (`git config branch.<name>.base <base>`). A protected branch has no base: print nothing and exit with 4. The command never uses the network.
+The plain output is only the names of the top bases, one per line, in the order in which `catchup` merges them; most branches have one. `-v` and `--json` show all bases, the graph between them, the fork commits, the reasons, the candidates, and the bases that are behind. An ambiguous base exits with 3, lists the candidates and shows the command that sets one (`git config branch.<name>.base <base>`, with `--add` for a second one). A protected branch has no base: print nothing and exit with 4. The command never uses the network.
 
 The command is part of the archive and the formula `workpot-git`, with a man page.
 
@@ -469,7 +491,7 @@ The command is part of the archive and the formula `workpot-git`, with a man pag
 
 #### Done when
 
-- Tests cover the three forms above, a detached HEAD, `-v`, `--json`, the exit codes 0, 2, 3 and 4, and that the printed `git config` command settles an ambiguous base.
+- Tests cover the three forms above, a detached HEAD, `-v`, `--json`, a branch with several bases, the exit codes 0, 2, 3 and 4, and that the printed `git config` command settles an ambiguous base.
 - The release script test finds `git-base` and its man page in the archive.
 
 #### Out of scope
@@ -484,14 +506,14 @@ risk: high
 #### Deliverable
 
 ```
-git catchup                   update, then merge the base into the current branch
+git catchup                   update, then merge the bases into the current branch
 git catchup --push            also push
     --dry-run                 show the plan and stop
 ```
 
 It acts at once: there is no question and no `-y`. A conflict is undone, and nothing is pushed without `--push`.
 
-**Before anything changes:** fetch, run the checks below, and record the start commit, base and fork commit. Record the remote branches before the fetch: one that the fetch prunes can still be a parent in this run.
+**Before anything changes:** fetch, run the checks below, and record the start commit, the bases and the fork commits. Record the remote branches before the fetch: one that the fetch prunes can still be a parent in this run.
 
 **Then:**
 
@@ -500,10 +522,10 @@ It acts at once: there is no question and no `-y`. A conflict is undone, and not
    - The remote has nothing that the branch never had (compared with its reflog): nothing to do.
    - The branch is only behind: fast-forward.
    - Both have moved on: merge. If the branch was rewritten locally after its last push, skip it and say so.
-2. **Merge** the base. A target is taken from the remote, so an outdated local `main` does no harm. A parent in a stack is the local branch if there is one. An ambiguous or missing base is skipped and reported.
+2. **Merge** the top bases, one after the other, in the order of S6. One that the branch contains already, or that a later top base contains, needs no merge. A target is taken from the remote, so an outdated local `main` does no harm. A parent in a stack is the local branch if there is one. If a base is ambiguous or missing, or the bases have no order, the branch is skipped and reported. A top base that is behind a base below it is merged as it is, with a note that says by how much.
 3. **Push**, if asked.
 
-**Merge:** pass `--ff`, `--no-squash`, `--commit`, `--no-edit` and `--no-autostash`, so that user config does not change the action. Predict conflicts with `git merge-tree` and skip the branch without touching it. After a failed merge or Ctrl-C the branch goes back to its recorded start commit, including the update. If the parent was squashed and the merge conflicts, say that it has to be merged by hand.
+**Merge:** pass `--ff`, `--no-squash`, `--commit`, `--no-edit` and `--no-autostash`, so that user config does not change the action. Predict conflicts with `git merge-tree` and skip the branch without touching it. With several top bases, each prediction starts from the result of the merge before it. After a failed merge or Ctrl-C the branch goes back to its recorded start commit, including the update and the merges before it. If the parent was squashed and the merge conflicts, say that it has to be merged by hand.
 
 **Push**
 
@@ -554,7 +576,9 @@ The command is part of the archive and the formula `workpot-git`, with a man pag
 - `branch.<name>.mergeOptions=--squash` and `push.followTags=true`
 - `--no-fetch --push`: refused; fetch fails, then `--push`: nothing is pushed
 - Upstream set to `origin/main` with `push.default=upstream`: nothing goes to `main`
-- Conflict after the update step: branch is back at its start commit
+- Conflict after the update step, and in the second of two merges: branch is back at its start commit
+- `release/2.0` and a feature branch as top bases: merged in that order; one that contains the other gives one merge
+- `release/2.0` that is behind `master`: nothing of `master` is merged directly, the note says by how much, exit code 0
 - A remote branch into which somebody merged `main` is updated right.
 - Ctrl-C during a merge leaves the branch at its start commit.
 - The release script test finds `git-catchup` and its man page in the archive.
@@ -577,7 +601,7 @@ git catchup --rebase --push --force-with-lease   also push
 
 The update from the own upstream and the move onto the base both rebase instead of merging. Onto the base it is always `git rebase --onto <base> <recorded fork commit>`, which also handles a parent that was squashed. If the update moves the branch, the fork commit is worked out again against the recorded base.
 
-- `--rebase` skips branches with unlanded merge commits, on the branch or on its own upstream, before the update, because a rebase would flatten them.
+- `--rebase` skips branches with unlanded merge commits, on the branch or on its own upstream, before the update, because a rebase would flatten them. A branch with several top bases always has some, unless they are explicit; it is skipped then too.
 - If a branch was rewritten locally after its last push and the remote has new commits as well, skip it and say so.
 - Pass `--merge`, `--empty=drop`, `--reapply-cherry-picks`, `--no-update-refs`, `--no-fork-point`, `--no-autosquash`, `--no-autostash` and `--no-rebase-merges`. `rebase.updateRefs` would move other branches. Without `--reapply-cherry-picks`, git drops a commit that differs from one in the base only in whitespace.
 - Do not predict conflicts: `git merge-tree` reports some that `--onto` does not have. Try it, and on a conflict abort and go back to the recorded start commit.
@@ -632,9 +656,9 @@ risk: high
 
 `git catchup --all` works on all open local branches, with every option of the current branch (`--rebase`, `--push`, `--force-with-lease`, `--dry-run`).
 
-- **Order:** parents before children. The start commit, base and fork commit of every branch are recorded before the first change, because moving a parent changes what git can find out about its children. This run may rebase a parent; its child then uses `--onto` with its recorded fork commit.
+- **Order:** the graph of all branches: each one after all its bases, also the joined ones. The start commit, bases and fork commits of every branch are recorded before the first change, because moving a parent changes what git can find out about its children. This run may rebase a parent; its child then uses `--onto` with its recorded fork commit.
 - **Left out:** finished and protected branches, those without unlanded commits, and those whose unlanded commits are all by other authors (compared with `user.email`). The last ones are listed: a branch that was checked out for a review belongs to somebody else.
-- **Skipped and reported:** an ambiguous base, and branches that are each other's base because of explicit settings.
+- **Skipped and reported:** an ambiguous base, and branches that are each other's base, because they were merged into each other or because of explicit settings.
 - **Conflict or skip:** report it, skip the branches built on it, go on with the rest, and exit with 1.
 
 There is no `--worktree` flag, because this is the only mode for other branches:
@@ -661,7 +685,7 @@ A branch that needs a temporary worktree is skipped if the repo has submodules. 
 
 #### Done when
 
-- Tests cover each row of the worktree table, a stack of three, a detached HEAD with `--all`, a repo with submodules, and a temporary worktree left by a crash.
+- Tests cover each row of the worktree table, a stack of three, a branch with a joined base that is caught up in the same run, two branches that were merged into each other, a detached HEAD with `--all`, a repo with submodules, and a temporary worktree left by a crash.
 - Tests cover these cases:
 - `--all --push` with a local copy of somebody else's branch: left out
 - Squashed parent, and a parent rebased in the same run: only own commits are replayed
