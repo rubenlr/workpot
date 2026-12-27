@@ -382,6 +382,25 @@ fn packs_every_git_command_with_its_man_page() {
     assert_ok(&release.check_artifacts());
 }
 
+/// `release.yml` gives the build and the output folder relative to the checkout.
+#[test]
+fn packs_from_and_into_folders_that_are_given_relative() {
+    let release = Release::new();
+    for target in [MACOS, LINUX] {
+        release.build(target);
+        let output = release
+            .script_command(
+                "package-release.sh",
+                &[VERSION, target, target, "artifacts"],
+            )
+            .current_dir(release.dir.path())
+            .output()
+            .expect("run script");
+        assert_ok(&output);
+    }
+    assert_ok(&release.check_artifacts());
+}
+
 /// What S7 and S8 do: a name in the list is enough for the scripts.
 #[test]
 fn a_second_command_in_the_list_is_packed_checked_and_published() {

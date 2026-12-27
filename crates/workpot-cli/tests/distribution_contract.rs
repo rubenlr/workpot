@@ -455,6 +455,10 @@ fn release_workflows_know_every_archive_of_every_target() {
     assert!(download.contains(&format!("{patterns}--dir artifacts")));
     assert_eq!(download.matches("--pattern ").count(), archives.len());
 
+    // The smoke build shows and parses the formula of each.
+    let rehearsal = format!("for name in {}; do", archives.join(" "));
+    assert!(release_job("check").contains(&rehearsal));
+
     // Each archive has a checksum file.
     let files = targets.len() * archives.len() * 2;
     assert!(workflow_text("tagpr.yml").contains(&format!("\n          EXPECTED: {files} #")));
