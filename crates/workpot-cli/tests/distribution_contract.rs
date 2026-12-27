@@ -1,6 +1,6 @@
 //! Distribution — repo invariants: tarballs of the CLI and of the git commands for two targets, a
-//! Homebrew formula with a service for the one and a formula for the other. Guards against the return of the desktop app, the cask, `workpot update`, DMG artifacts
-//! or install.sh.
+//! Homebrew formula with a service for the one and a formula for the other. Guards against the
+//! return of the desktop app, the cask, `workpot update`, DMG artifacts or install.sh.
 
 use assert_cmd::Command;
 use predicates::prelude::*;

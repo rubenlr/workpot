@@ -20,6 +20,10 @@ fn git_commands() -> Vec<&'static str> {
         .collect()
 }
 
+fn archive_name(formula: &str, target: &str) -> String {
+    format!("{formula}-{VERSION}-{target}.tar.gz")
+}
+
 struct Release {
     dir: TempDir,
 }
@@ -70,13 +74,12 @@ impl Release {
     }
 
     fn archive(&self, formula: &str, target: &str) -> PathBuf {
-        self.path(&format!("artifacts/{formula}-{VERSION}-{target}.tar.gz"))
+        self.path("artifacts").join(archive_name(formula, target))
     }
 
     fn checksum_file(&self, formula: &str, target: &str) -> PathBuf {
-        self.path(&format!(
-            "artifacts/{formula}-{VERSION}-{target}.tar.gz.sha256"
-        ))
+        self.path("artifacts")
+            .join(format!("{}.sha256", archive_name(formula, target)))
     }
 
     fn checksum(&self, formula: &str, target: &str) -> String {
@@ -128,7 +131,7 @@ impl Release {
             fs::create_dir_all(file.parent().expect("parent")).expect("create dir");
             fs::write(file, "").expect("write file");
         }
-        let name = format!("{formula}-{VERSION}-{target}.tar.gz");
+        let name = archive_name(formula, target);
         let repack = format!(
             "tar -C '{}' -czf '{name}' {} && shasum -a 256 '{name}' > '{name}.sha256'",
             arg(&staging),
@@ -166,7 +169,7 @@ impl Release {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "the update must fail: {reason}");
         assert!(stderr.contains(reason), "{reason:?} not in {stderr:?}");
-        assert_eq!(self.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+        assert_eq!(self.commits(), 1);
         assert_eq!(self.git(&["status", "--porcelain"]), "");
     }
 }
@@ -235,10 +238,11 @@ fn packs_the_cli_with_the_license() {
 #[test]
 fn packs_every_git_command_with_its_man_page() {
     let release = Release::packed();
+    let commands = git_commands();
+    assert!(!commands.is_empty());
     for target in [MACOS, LINUX] {
         let unpacked = release.unpack("workpot-git", target);
-        assert!(!git_commands().is_empty());
-        for name in git_commands() {
+        for name in &commands {
             let run = Command::new(unpacked.join("bin").join(name))
                 .output()
                 .expect("run the unpacked binary");

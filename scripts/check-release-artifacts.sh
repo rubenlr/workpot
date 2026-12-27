@@ -20,6 +20,7 @@ fail() {
   echo "release artifacts: $1" >&2
   exit 1
 }
+[[ -n "$commands" ]] || fail "scripts/git-commands.txt lists no command"
 
 # What each tarball holds, sorted as `tar -t` is below.
 contents() {
@@ -33,7 +34,6 @@ contents() {
       ;;
   esac | LC_ALL=C sort
 }
-[[ -n "$commands" ]] || fail "scripts/git-commands.txt lists no command"
 
 expected="$(for target in "${TARGETS[@]}"; do
   for name in "${ARCHIVES[@]}"; do

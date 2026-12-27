@@ -41,21 +41,21 @@ tap_is_newer() {
 
 # The formula of one archive, with the version and the checksums of this release.
 render() {
-  local formula checksum target placeholder
-  formula="$(sed "s/@VERSION@/${version}/g" "$files/Formula/$1.rb")"
-  # `$1-$version-` does not match the other archive: a version starts with a digit.
-  for checksum in "$artifacts/$1-${version}-"*.sha256; do
+  local archive="$1" formula checksum target placeholder
+  formula="$(sed "s/@VERSION@/${version}/g" "$files/Formula/$archive.rb")"
+  # `$archive-$version-` does not match the other archive: a version starts with a digit.
+  for checksum in "$artifacts/$archive-${version}-"*.sha256; do
     target="$(basename "$checksum" .tar.gz.sha256)"
-    target="${target#"$1-${version}-"}"
+    target="${target#"$archive-${version}-"}"
     placeholder="@SHA256:${target}@"
     if [[ "$formula" != *"$placeholder"* ]]; then
-      echo "the template of $1 has no $placeholder" >&2
+      echo "the template of $archive has no $placeholder" >&2
       return 1
     fi
     formula="${formula//"$placeholder"/$(cut -d' ' -f1 "$checksum")}"
   done
   if grep -n '@[A-Z]' <<<"$formula" >&2; then
-    echo "placeholders left in the formula $1" >&2
+    echo "placeholders left in the formula $archive" >&2
     return 1
   fi
   printf '%s\n' "$formula"
@@ -77,13 +77,12 @@ if [[ ${#names[@]} -eq 0 ]]; then
 fi
 
 mkdir -p "$tap/Formula"
-for i in "${!names[@]}"; do
-  printf '%s\n' "${rendered[$i]}" > "$tap/Formula/${names[$i]}.rb"
-  git -C "$tap" add "Formula/${names[$i]}.rb"
-done
 changed=()
-for name in "${names[@]}"; do
-  git -C "$tap" diff --cached --quiet -- "Formula/$name.rb" || changed+=("$name")
+for i in "${!names[@]}"; do
+  path="Formula/${names[$i]}.rb"
+  printf '%s\n' "${rendered[$i]}" > "$tap/$path"
+  git -C "$tap" add "$path"
+  git -C "$tap" diff --cached --quiet -- "$path" || changed+=("${names[$i]}")
 done
 # The README of a newer release stays.
 if [[ $newer -eq 0 ]]; then
