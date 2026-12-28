@@ -46,6 +46,11 @@ pub(crate) fn config_command(git_dir: &Path, settings: &[Setting]) -> String {
     steps.join(" && ")
 }
 
+/// A POSIX shell command that adds this value to the key, after those that it has.
+pub(crate) fn add_command(git_dir: &Path, (key, value): &Setting) -> String {
+    set(&git(git_dir), "--add", key, value)
+}
+
 fn git(git_dir: &Path) -> String {
     format!("git --git-dir={}", word(git_dir.as_os_str()))
 }

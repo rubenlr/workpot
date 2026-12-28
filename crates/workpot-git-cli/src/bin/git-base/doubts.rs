@@ -35,32 +35,29 @@ pub(crate) fn say_rest(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
 fn say_doubts(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
     // Two doubts can have the same way out: it is printed once.
     let mut printed = HashSet::new();
-    let mut branches = HashSet::new();
-    let mut several = false;
     for (ambiguity, choices) in graph.ambiguous.iter().zip(choices) {
         say(&format!("ambiguous: {}", doubted(&ambiguity.doubt)));
         for candidate in &ambiguity.candidates {
             say(&format!("  candidate: {}", shown_name(&candidate.name)));
         }
-        let new: Vec<&Choice> = choices
+        let (added, set): (Vec<&Choice>, Vec<&Choice>) = choices
             .iter()
             .filter(|choice| printed.insert(&choice.command))
-            .collect();
-        if !new.is_empty() {
-            let of: HashSet<&str> = new.iter().map(|choice| choice.branch.as_str()).collect();
-            several |= of.into_iter().any(|branch| !branches.insert(branch));
-            say("set the base with one of:");
-            for choice in new {
-                say(&format!("  {}", choice.command));
-            }
-        } else if choices.is_empty() {
+            .partition(|choice| choice.adds);
+        say_commands("set the base with one of:", &set);
+        say_commands("then, for this doubt too, add one of:", &added);
+        if choices.is_empty() {
             say(&why_no_command(found, &ambiguity.doubt));
         }
     }
-    if several {
-        say(
-            "branch.<name>.base replaces the whole list: add the choice for each other doubt with `git config --add`",
-        );
+}
+
+fn say_commands(heading: &str, choices: &[&Choice]) {
+    if !choices.is_empty() {
+        say(heading);
+        for choice in choices {
+            say(&format!("  {}", choice.command));
+        }
     }
 }
 

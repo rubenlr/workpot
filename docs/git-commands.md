@@ -208,7 +208,7 @@ set the base with one of:
   git --git-dir='/code/api/.git' config --replace-all 'branch.child.base' 'origin/main'
 ```
 
-The values of `branch.<name>.base` are the whole list of bases, and nothing is added to them. So each command sets every base that is sure, and then one candidate. With more than one doubt about a branch, add the choice for the others with `git config --add`. Where the doubt is about a branch below yours, the command sets the bases of that branch. Only a local branch has such a key.
+The values of `branch.<name>.base` are the whole list of bases, and nothing is added to them. So each command sets every base that is sure, and then one candidate. With more than one doubt about a branch, run one command of the first, and then one of each other: those add to what the first one set. Where the doubt is about a branch below yours, the command sets the bases of that branch. Only a local branch has such a key.
 
 A name with a character that is invisible, or that changes the order in which characters are shown, is printed as `\u{200b}`, so that it cannot pass for another branch. `--json` has the names as git has them.
 
@@ -241,7 +241,7 @@ A base has `name`, `ref` (the full ref name, which is what to merge), `commit`, 
 | `default-on-tie`  | The default branch, because several targets are equally near    |
 | `joined`          | Merged into it                                                  |
 
-A doubt is `source` (which branch it was created from), `merge` (which branch the commit `merge` brought in), `ref` (which ref `name` means), `order` (whether another base is below `name`) or `finished` (whether `name` is finished). `candidates` are objects with `name`, `ref` and `fork`. `settle` holds objects with `branch` (whose bases are set), `base` (what is added) and `command`.
+A doubt is `source` (which branch it was created from), `merge` (which branch the commit `merge` brought in), `ref` (which ref `name` means), `order` (whether another base is below `name`) or `finished` (whether `name` is finished). `candidates` are objects with `name`, `ref` and `fork`. `settle` holds objects with `branch` (whose bases are set), `base` (what is added), `command` and `adds`: `true` for a command of a further doubt about the branch, which is run after one of the first.
 
 A note is `explicit-gone`, `explicit-itself`, `source-gone`, `merged-gone`, `no-common-history` or `cycle`.
 

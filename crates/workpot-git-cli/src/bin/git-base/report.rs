@@ -67,6 +67,7 @@ struct Settling<'a> {
     branch: &'a str,
     base: &'a str,
     command: &'a str,
+    adds: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -177,6 +178,7 @@ fn doubt_row<'a>(ambiguity: &'a Ambiguity, choices: &'a [Choice]) -> Doubted<'a>
                 branch: &choice.branch,
                 base: &choice.base,
                 command: &choice.command,
+                adds: choice.adds,
             })
             .collect(),
     }

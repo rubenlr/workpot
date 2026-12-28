@@ -18,6 +18,9 @@ pub struct Choice {
     pub base: String,
     /// A POSIX shell command.
     pub command: String,
+    /// The branch has an earlier doubt: the command adds its base to what the command of that
+    /// one set, so it is run after it.
+    pub adds: bool,
 }
 
 impl Finder<'_> {
@@ -55,7 +58,13 @@ impl Finder<'_> {
     ) -> Result<Vec<Choice>> {
         match ambiguity.doubt {
             Doubt::Source | Doubt::Merge(_) | Doubt::Ref(_) => {
-                self.choices(branch, graph, &ambiguity.candidates)
+                // The list is replaced by one command only, that of the first doubt.
+                let adds = graph
+                    .ambiguous
+                    .iter()
+                    .take_while(|earlier| !std::ptr::eq(*earlier, ambiguity))
+                    .any(settable);
+                self.choices(branch, graph, &ambiguity.candidates, adds)
             }
             Doubt::Order(_) | Doubt::Finished(_) => Ok(Vec::new()),
         }
@@ -97,29 +106,30 @@ impl Finder<'_> {
         branch: &str,
         graph: &Graph,
         candidates: &[Candidate],
+        adds: bool,
     ) -> Result<Vec<Choice>> {
-        let own = format!("{HEADS}{branch}");
-        let subject = self.subject(&own)?;
+        let subject = self.subject(&format!("{HEADS}{branch}"))?;
         let sure = self.sure_values(&subject, graph)?;
         let key = base_key(branch);
         let mut choices = Vec::new();
-        let others = candidates
-            .iter()
-            .filter(|candidate| candidate.fork.is_some() && candidate.refname != own);
-        for candidate in others {
+        for candidate in candidates.iter().filter(|c| may_be_set(c)) {
             let base = self.value_of(&subject, &candidate.refname)?;
-            let mut values = sure.clone();
-            if !values.contains(&base) {
-                values.push(base.clone());
-            }
-            let settings: Vec<restore::Setting> = values
-                .into_iter()
-                .map(|value| (key.clone(), value.into()))
-                .collect();
+            let setting = |value: &String| (key.clone(), value.into());
+            let command = if adds {
+                restore::add_command(self.repo.git_dir(), &setting(&base))
+            } else {
+                let mut values = sure.clone();
+                if !values.contains(&base) {
+                    values.push(base.clone());
+                }
+                let settings: Vec<restore::Setting> = values.iter().map(setting).collect();
+                restore::config_command(self.repo.git_dir(), &settings)
+            };
             choices.push(Choice {
                 branch: branch.to_string(),
                 base,
-                command: restore::config_command(self.repo.git_dir(), &settings),
+                command,
+                adds,
             });
         }
         Ok(choices)
@@ -158,4 +168,17 @@ impl Finder<'_> {
             refname.to_string()
         })
     }
+}
+
+/// Whether the candidate can be named as a base: it has a history in common.
+fn may_be_set(candidate: &Candidate) -> bool {
+    candidate.fork.is_some()
+}
+
+/// Whether the doubt has a command.
+fn settable(ambiguity: &Ambiguity) -> bool {
+    matches!(
+        ambiguity.doubt,
+        Doubt::Source | Doubt::Merge(_) | Doubt::Ref(_)
+    ) && ambiguity.candidates.iter().any(may_be_set)
 }

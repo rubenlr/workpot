@@ -91,6 +91,8 @@ Commands for a POSIX shell are printed that set
 .BR branch.<name>.base .
 The values of that key are the whole list of bases, so each command sets every
 base that is sure, and then one candidate.
+With more than one doubt about a branch, run one command of the first, and then
+one of each other: those add to what the first one set.
 .SH CONFIGURATION
 .TP
 .B branch.<name>.base
