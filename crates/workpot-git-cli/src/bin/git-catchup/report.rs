@@ -94,6 +94,10 @@ impl<'a> Report<'a> {
                 )?;
                 write_restored(out, &failure.restored, self.plan)
             }
+            Some(Outcome::Stale(why)) => {
+                writeln!(out, "failed {branch}: {}", printable_line(why))?;
+                writeln!(out, "  nothing was changed by this run")
+            }
         }
     }
 
@@ -148,6 +152,7 @@ impl<'a> Report<'a> {
             (None, None) => ("planned", plan.start),
             (None, Some(Outcome::Done { head, .. })) => ("done", *head),
             (None, Some(Outcome::Failed(_))) => ("failed", plan.start),
+            (None, Some(Outcome::Stale(_))) => ("stale", plan.start),
         };
         let failure = match self.outcome {
             Some(Outcome::Failed(failure)) => Some(failure),
@@ -162,6 +167,7 @@ impl<'a> Report<'a> {
             head: match failure.map(|f| &f.restored) {
                 // Where it is, is not known.
                 Some(Restored::Left { .. }) => None,
+                _ if status == "stale" => None,
                 _ => Some(head.to_string()),
             },
             steps: plan.steps.iter().map(|step| merge(step, done)).collect(),
@@ -193,6 +199,7 @@ impl<'a> Report<'a> {
         }
         let why_not = || Some(self.plan.push.to_string());
         match (&self.plan.push, self.outcome) {
+            (_, Some(Outcome::Stale(why))) => ("not-pushed", Some(why.clone())),
             (Push::To { .. }, None) => ("planned", None),
             (Push::To { .. }, Some(Outcome::Done { pushed, .. })) => match pushed {
                 Pushed::Done => ("pushed", None),

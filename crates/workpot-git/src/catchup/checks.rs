@@ -110,10 +110,13 @@ pub(super) fn hidden(repo: &Repo) -> Result<Vec<PathBuf>> {
 
 /// Whether git writes down how remote-tracking branches change: it does unless it is told not to.
 pub(super) fn keeps_reflogs(repo: &Repo) -> Result<bool> {
-    let set = repo.config(r"^core\.logallrefupdates$")?;
-    Ok(!set.last().is_some_and(|(_, value)| {
-        ["false", "no", "off", "0"].contains(&value.to_ascii_lowercase().as_str())
-    }))
+    // Git reads it: an empty value is false, a key without `=` is true. Unset, and `always`,
+    // which is no boolean, print nothing.
+    let output = repo
+        .git()
+        .args(["config", "--type=bool", "--get", "core.logAllRefUpdates"])
+        .output()?;
+    Ok(output.stdout.trim_ascii() != b"false")
 }
 
 /// Which of `incoming`, files that git is about to create, would replace something that is not

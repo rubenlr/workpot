@@ -91,7 +91,7 @@ fn exit_code(plan: &Plan, outcome: Option<&Outcome>, unfetched: &[Unfetched]) ->
         };
     }
     let failed = match outcome {
-        Some(Outcome::Failed(_)) => true,
+        Some(Outcome::Failed(_) | Outcome::Stale(_)) => true,
         Some(Outcome::Done { pushed, .. }) => matches!(pushed, Pushed::Failed(_)),
         None => false,
     };

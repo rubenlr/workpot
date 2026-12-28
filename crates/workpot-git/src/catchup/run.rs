@@ -3,7 +3,7 @@
 use super::checks::{self, KEEP_SUBMODULES, at_top};
 use super::plan::{Plan, Push, Source, Step};
 use super::simulate::Simulation;
-use super::undo::{Restored, Way};
+use super::undo::{Restored, Tried, Way, is_result};
 use crate::refs::HEADS;
 use crate::repo::Repo;
 use crate::unattended::{printable, printable_line, read_all};
@@ -46,6 +46,9 @@ pub enum Outcome {
         pushed: Pushed,
     },
     Failed(Failure),
+    /// The repository is no longer as it was planned for, for this reason: this run changed
+    /// nothing.
+    Stale(String),
 }
 
 /// Why a run that the user stopped failed.
@@ -67,13 +70,7 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
         start: plan.start,
     };
     if let Err(why) = unchanged(repo, plan, branch) {
-        return Outcome::Failed(Failure {
-            with: None,
-            why,
-            restored: Restored::AtStart {
-                changed: Vec::new(),
-            },
-        });
+        return Outcome::Stale(why);
     }
     let mut run = Run {
         repo,
@@ -87,7 +84,7 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
             return Outcome::Failed(Failure {
                 with: halt.with,
                 why: halt.why,
-                restored: way.back(halt.at, halt.simulated),
+                restored: way.back(halt.at, halt.tried),
             });
         }
     };
@@ -128,8 +125,8 @@ struct Halt {
     why: String,
     /// The commit that the last step that was done left the branch at.
     at: Oid,
-    /// The tree that the step that failed would have made, when git may have staged it.
-    simulated: Option<Oid>,
+    /// The step that failed, when git may have done some of it.
+    tried: Option<Tried>,
 }
 
 /// A plan that is being done.
@@ -146,7 +143,11 @@ impl Run<'_, '_, '_> {
     fn merge_all(&mut self, steps: &[Step], start: Oid) -> std::result::Result<Oid, Halt> {
         let mut at = start;
         for step in steps {
-            let (why, simulated) = if (self.runner.stop)() {
+            let ran = Tried {
+                commit: step.commit,
+                tree: step.tree,
+            };
+            let (why, tried) = if (self.runner.stop)() {
                 (STOPPED.to_string(), None)
             } else {
                 match self.merge(step, at) {
@@ -154,16 +155,16 @@ impl Run<'_, '_, '_> {
                         at = now;
                         continue;
                     }
-                    Ok(Merge::Failed(why)) => (why, Some(step.tree)),
+                    Ok(Merge::Failed(why)) => (why, Some(ran)),
                     Ok(Merge::Moved(why)) => (why, None),
-                    Err(e) => (e.to_string(), Some(step.tree)),
+                    Err(e) => (e.to_string(), Some(ran)),
                 }
             };
             return Err(Halt {
                 with: Some(step.name.clone()),
                 why,
                 at,
-                simulated,
+                tried,
             });
         }
         if (self.runner.stop)() {
@@ -171,7 +172,7 @@ impl Run<'_, '_, '_> {
                 with: None,
                 why: STOPPED.to_string(),
                 at,
-                simulated: None,
+                tried: None,
             });
         }
         Ok(at)
@@ -191,10 +192,8 @@ impl Run<'_, '_, '_> {
                 "a hook switched to another branch".to_string(),
             ));
         }
-        let history = self.repo.history();
-        let now = history.refname_to_id("HEAD")?;
-        let parents: Vec<Oid> = history.find_commit(now)?.parent_ids().collect();
-        if now == step.commit || parents == [at, step.commit] {
+        let now = self.repo.history().refname_to_id("HEAD")?;
+        if is_result(self.repo, now, at, step.commit)? {
             Ok(Merge::Done(now))
         } else {
             Ok(Merge::Moved("something else moved the branch".to_string()))

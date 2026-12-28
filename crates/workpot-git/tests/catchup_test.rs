@@ -150,6 +150,7 @@ fn done(outcome: &Outcome) -> &Pushed {
     match outcome {
         Outcome::Done { pushed, .. } => pushed,
         Outcome::Failed(failure) => panic!("{failure:?}"),
+        Outcome::Stale(why) => panic!("{why}"),
     }
 }
 
@@ -1303,4 +1304,485 @@ fn nothing_is_pushed_when_git_keeps_no_reflog() {
     assert_eq!(plan.push, Push::NoReflog);
     assert_eq!(*done(&outcome), Pushed::Not);
     assert_eq!(on_remote(&fixture, "feat"), removed_from);
+}
+
+/// Git runs `post-merge` when `HEAD` is at the result already, so an end of git there leaves it.
+#[test]
+fn git_killed_after_the_merge_is_made_takes_the_branch_back() {
+    // A merge commit, a fast-forward, and a second step after one that was done.
+    for (theirs, mine, kill_at) in [(false, true, 1), (true, false, 1), (true, true, 2)] {
+        let fixture = feature();
+        if theirs {
+            theirs_moves(&fixture);
+        }
+        if mine {
+            fixture.commit("local");
+        }
+        if !theirs || kill_at == 2 {
+            main_moves(&fixture, "base", "b");
+        }
+        let start = head(&fixture);
+        let (repo, plan) = planned(&fixture, How::default());
+        assert_eq!(plan.skip, None);
+        hook(
+            &fixture,
+            "post-merge",
+            &format!("echo . >>.git/ran; [ $(wc -l <.git/ran) -lt {kill_at} ] || kill -KILL $PPID"),
+        );
+
+        let outcome = run(&repo, &plan);
+
+        assert_failed_and_back(&fixture, &outcome, &start);
+    }
+}
+
+/// Somebody else adds an empty commit to `feat` on the remote.
+fn theirs_moves(fixture: &Fixture) {
+    elsewhere(fixture, "feat", |git| {
+        git(&["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        git(&["push", "-q", "origin", "feat"]);
+    });
+}
+
+#[test]
+fn a_removal_is_seen_when_what_it_led_to_is_pruned() {
+    let fixture = feature();
+    for message in ["first", "second"] {
+        elsewhere(&fixture, "feat", |git| {
+            git(&["commit", "-q", "--amend", "-m", message]);
+            git(&["push", "-q", "--force", "origin", "feat"]);
+        });
+        fixture.git(&["fetch", "-q"]);
+    }
+    let replaced = on_remote(&fixture, "feat");
+    // The tip that the first removal led to is gone, as `gc` prunes it.
+    let gone = rev(&fixture, "origin/feat@{1}");
+    let (folder, file) = gone.split_at(2);
+    fs::remove_file(fixture.work.join(".git/objects").join(folder).join(file)).expect("prune");
+
+    let skip = skipped(&fixture);
+
+    assert!(matches!(skip, Skip::Removed { .. }), "{skip:?}");
+    assert_eq!(on_remote(&fixture, "feat"), replaced);
+}
+
+#[test]
+fn a_run_of_an_outdated_plan_does_nothing_and_says_so() {
+    let fixture = feature();
+    main_moves(&fixture, "base", "b");
+    let (repo, plan) = planned(&fixture, How::default());
+    fixture.commit("since");
+    let now = head(&fixture);
+
+    let outcome = run(&repo, &plan);
+
+    assert!(matches!(outcome, Outcome::Stale(_)), "{outcome:?}");
+    assert_untouched(&fixture, &now);
+}
+
+/// What git itself writes down is what decides whether a push can be judged. A key without `=`
+/// is not among them: git 2.54 stops with "missing value" on it.
+#[test]
+fn the_reflog_setting_is_read_as_git_reads_it() {
+    for setting in [
+        "logAllRefUpdates =",
+        "logAllRefUpdates = always",
+        "logAllRefUpdates = 0",
+        "logAllRefUpdates = Off",
+        "logAllRefUpdates = 1",
+    ] {
+        let fixture = feature();
+        fixture.commit("local");
+        let config = fixture.work.join(".git/config");
+        let mut text = read(&fixture, ".git/config");
+        text.push_str(&format!("[core]\n\t{setting}\n"));
+        fs::write(config, text).expect("config");
+        // A ref that has no reflog yet gets one only if git keeps them.
+        fixture.git(&["update-ref", "refs/remotes/origin/probe", "HEAD"]);
+        let kept = fixture
+            .work
+            .join(".git/logs/refs/remotes/origin/probe")
+            .exists();
+
+        let (_, plan) = planned(
+            &fixture,
+            How {
+                push: true,
+                ..How::default()
+            },
+        );
+
+        assert_eq!(
+            plan.push == Push::NoReflog,
+            !kept,
+            "{setting}: {:?}",
+            plan.push
+        );
+    }
+}
+
+#[test]
+fn a_revert_and_git_am_in_progress_skip_the_branch() {
+    let fixture = feature();
+    commit_text(&fixture, "shared", "one\n");
+    commit_text(&fixture, "shared", "two\n");
+    let skip = || planned(&fixture, How::default()).1.skip;
+
+    refuses(&fixture, &["revert", "--no-edit", "HEAD~1"]);
+    assert_eq!(skip(), Some(Skip::InProgress("revert")));
+    fixture.git(&["revert", "--abort"]);
+
+    let patch = fixture.git(&["format-patch", "-1", "HEAD"]);
+    refuses(&fixture, &["am", &patch]);
+    assert_eq!(skip(), Some(Skip::InProgress("rebase or `git am`")));
+}
+
+/// Git that has to stop, as on a conflict.
+fn refuses(fixture: &Fixture, args: &[&str]) {
+    let mut command = std::process::Command::new("git");
+    common::isolate(&mut command, fixture.dir.path());
+    let output = command
+        .arg("-C")
+        .arg(&fixture.work)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(!output.status.success(), "{args:?}");
+}
+
+/// `feat` with `release/2.0` and `topic` as top bases, which both change `shared` since.
+fn two_bases_that_change_a_file(driver: Option<&str>) -> Fixture {
+    let fixture = fixture();
+    commit_text(&fixture, ".gitattributes", "shared merge=flaky\n");
+    commit_text(&fixture, "shared", "0\n");
+    fixture.git(&["push", "-q", "origin", "main"]);
+    for name in ["release/2.0", "topic"] {
+        fixture.git(&["switch", "-q", "-c", name, "main"]);
+        fixture.commit(&name.replace('/', "-"));
+        fixture.git(&["push", "-q", "-u", "origin", name]);
+    }
+    fixture.git(&["switch", "-q", "-c", "feat", "main"]);
+    fixture.commit("mine");
+    for name in ["release/2.0", "topic"] {
+        fixture.git(&["merge", "-q", "--no-edit", name]);
+    }
+    for name in ["release/2.0", "topic"] {
+        fixture.git(&["switch", "-q", name]);
+        commit_text(&fixture, "shared", &format!("{name}\n"));
+        fixture.git(&["push", "-q", "origin", name]);
+    }
+    fixture.git(&["switch", "-q", "feat"]);
+    if let Some(driver) = driver {
+        fixture.git(&["config", "merge.flaky.driver", driver]);
+    }
+    fixture
+}
+
+#[test]
+fn a_conflict_in_the_second_of_two_merges_is_predicted() {
+    let fixture = two_bases_that_change_a_file(None);
+
+    let skip = skipped(&fixture);
+
+    assert!(
+        matches!(&skip, Skip::Conflict { with, .. } if with == "topic"),
+        "{skip:?}"
+    );
+}
+
+/// Also: `rerere` records nothing of it.
+#[test]
+fn a_conflict_in_the_second_of_two_merges_that_was_not_predicted_is_undone() {
+    let flag = "\"$(git rev-parse --git-common-dir)/ran\"";
+    // Settles the simulated merge, and leaves a conflict in the real one.
+    let driver = format!(
+        "test ! -e {flag} && : >{flag} || \
+         {{ printf '<<<<<<< a\\nx\\n=======\\ny\\n>>>>>>> b\\n' >%A; false; }}"
+    );
+    let fixture = two_bases_that_change_a_file(Some(&driver));
+    fixture.git(&["config", "rerere.enabled", "true"]);
+    let start = head(&fixture);
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.steps.len(), 2, "{:?}", plan.skip);
+    assert_failed_and_back(&fixture, &outcome, &start);
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(failure.with.as_deref(), Some("topic"));
+    let recorded =
+        fs::read_dir(fixture.work.join(".git/rr-cache")).map_or(0, std::iter::Iterator::count);
+    assert_eq!(recorded, 0);
+}
+
+#[test]
+fn a_branch_name_with_an_equals_sign_is_caught_up_unless_it_has_merge_options() {
+    let fixture = feature();
+    fixture.git(&["branch", "-q", "-m", "a=b"]);
+    main_moves(&fixture, "base", "b");
+    let start = head(&fixture);
+    fixture.git(&["config", "branch.a=b.mergeoptions", "-s ours"]);
+
+    let (_, outcome) = catchup(&fixture, How::default());
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        failure.why.contains("remove branch.a=b.mergeoptions"),
+        "{}",
+        failure.why
+    );
+    assert_eq!(head(&fixture), start);
+
+    fixture.git(&["config", "--unset", "branch.a=b.mergeoptions"]);
+    let (_, outcome) = catchup(&fixture, How::default());
+    done(&outcome);
+    assert_eq!(read(&fixture, "base"), "b");
+}
+
+#[test]
+fn a_submodule_is_left_as_it_is() {
+    let fixture = feature();
+    let root = fixture.dir.path().to_path_buf();
+    fixture.git_in(&root, &["init", "-q", "-b", "main", "lib"]);
+    let lib = root.join("lib");
+    fixture.git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    fixture.git(&[&add[..], &["../lib", "lib"]].concat());
+    fixture.git(&["commit", "-q", "-m", "lib"]);
+    let checked_out = fixture.git_in(&fixture.work.join("lib"), &["rev-parse", "HEAD"]);
+    fixture.git(&["push", "-q", "origin", "HEAD:main", "feat"]);
+    fixture.git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let two = fixture.git_in(&lib, &["rev-parse", "HEAD"]);
+    elsewhere(&fixture, "main", |git| {
+        git(&["update-index", "--cacheinfo", &format!("160000,{two},lib")]);
+        git(&["commit", "-q", "-m", "bump"]);
+        git(&["push", "-q", "origin", "main"]);
+    });
+    fixture.git(&["config", "submodule.recurse", "true"]);
+    // A change inside it is no reason to skip.
+    write(&fixture, "lib/scratch", "s");
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(
+        fixture.git_in(&fixture.work.join("lib"), &["rev-parse", "HEAD"]),
+        checked_out
+    );
+    assert_eq!(read(&fixture, "lib/scratch"), "s");
+}
+
+/// Git refuses the change of the ref, as when it has moved since it was looked at.
+#[test]
+fn a_way_back_that_cannot_move_the_branch_leaves_it_and_its_files() {
+    let (fixture, repo, plan, start) = updated_then_failing();
+    hook(&fixture, "pre-merge-commit", "exit 1");
+    hook(
+        &fixture,
+        "reference-transaction",
+        &format!("[ \"$1\" != prepared ] || ! grep -q ' {start} refs/heads/feat$'"),
+    );
+
+    let outcome = run(&repo, &plan);
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        matches!(failure.restored, Restored::Left { .. }),
+        "{failure:?}"
+    );
+    assert_eq!(
+        head(&fixture),
+        on_remote(&fixture, "feat"),
+        "after the update"
+    );
+    assert_eq!(status(&fixture), "");
+}
+
+#[test]
+fn what_is_staged_from_elsewhere_during_a_merge_is_not_thrown_away() {
+    for body in [
+        "echo x >extra; git add extra; exit 1",
+        "echo x >mine; git add mine; exit 1",
+    ] {
+        let fixture = feature();
+        main_moves(&fixture, "base", "b");
+        let (repo, plan) = planned(&fixture, How::default());
+        hook(&fixture, "pre-merge-commit", body);
+
+        let outcome = run(&repo, &plan);
+
+        let Outcome::Failed(failure) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(
+            matches!(failure.restored, Restored::Left { .. }),
+            "{body}: {failure:?}"
+        );
+        let staged = fixture.git(&["diff", "--cached", "--name-only"]);
+        assert!(
+            staged.contains("extra") || staged.contains("mine"),
+            "{staged}"
+        );
+    }
+}
+
+#[test]
+fn what_is_staged_between_two_steps_stops_the_way_back() {
+    let (fixture, repo, plan, _) = updated_then_failing();
+    let asked = Cell::new(0);
+
+    let outcome = run_stopping(&repo, &plan, &|| {
+        asked.set(asked.get() + 1);
+        if asked.get() < 2 {
+            return false;
+        }
+        write(&fixture, "extra", "x");
+        fixture.git(&["add", "extra"]);
+        true
+    });
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        failure.restored,
+        Restored::Left {
+            why: "the index holds changes of something else".to_string()
+        }
+    );
+    assert_eq!(read(&fixture, "extra"), "x");
+}
+
+/// `parent` and `x`, both merged into `feat`, of which only the reflogs say which is below.
+#[test]
+fn bases_without_an_order_skip_the_branch() {
+    let fixture = fixture();
+    let create = |name: &str, from: &str| {
+        fixture.git(&["switch", "-q", "--no-track", "-c", name, from]);
+    };
+    create("parent", "main");
+    fixture.commit("p1");
+    create("x", "parent");
+    fixture.commit("x1");
+    fixture.git(&["switch", "-q", "parent"]);
+    fixture.commit("p2");
+    create("feat", "main");
+    fixture.commit("own1");
+    for name in ["parent", "x"] {
+        fixture.git(&["merge", "-q", "--no-edit", name]);
+    }
+    fixture.git(&["reflog", "expire", "--expire=all", "--all"]);
+
+    assert_eq!(skipped(&fixture), Skip::Ambiguous);
+    let found = planned(&fixture, How::default())
+        .1
+        .found
+        .expect("looked for");
+    let workpot_git::base::Answer::Bases(graph) = &found.answer else {
+        panic!("{:?}", found.answer);
+    };
+    let order =
+        |a: &workpot_git::base::Ambiguity| matches!(a.doubt, workpot_git::base::Doubt::Order(_));
+    assert!(graph.ambiguous.iter().any(order), "{graph:#?}");
+}
+
+#[test]
+fn a_commit_made_during_the_way_back_stays() {
+    let (fixture, repo, plan, _) = updated_then_failing();
+    hook(&fixture, "pre-merge-commit", ": >.git/failed; exit 1");
+    // Runs when git writes the index: once the failed merge is left, another program commits.
+    hook(
+        &fixture,
+        "post-index-change",
+        "[ -e .git/failed ] && [ ! -e .git/MERGE_HEAD ] && [ ! -e .git/moved ] || exit 0\n\
+         : >.git/moved\n\
+         git update-ref refs/heads/feat $(git commit-tree -p HEAD -m meanwhile 'HEAD^{tree}')",
+    );
+
+    let outcome = run(&repo, &plan);
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        matches!(failure.restored, Restored::Left { .. }),
+        "{failure:?}"
+    );
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]), "meanwhile");
+}
+
+/// The push is plain: what arrives after the fetch is not replaced.
+#[test]
+fn a_commit_that_reaches_the_remote_after_the_fetch_stays() {
+    let fixture = feature();
+    fixture.commit("local");
+    let (repo, plan) = planned(
+        &fixture,
+        How {
+            push: true,
+            ..How::default()
+        },
+    );
+    theirs_moves(&fixture);
+    let theirs = on_remote(&fixture, "feat");
+
+    let outcome = run(&repo, &plan);
+
+    assert!(matches!(done(&outcome), Pushed::Failed(_)));
+    assert_eq!(on_remote(&fixture, "feat"), theirs);
+}
+
+/// `submodule.recurse` would make the way back refuse a submodule with changes.
+#[test]
+fn a_changed_submodule_is_no_hindrance_on_the_way_back() {
+    let fixture = feature();
+    let root = fixture.dir.path().to_path_buf();
+    fixture.git_in(&root, &["init", "-q", "-b", "main", "lib"]);
+    let lib = root.join("lib");
+    let lib_commit = |text: &str| {
+        fs::write(lib.join("code"), text).expect("write");
+        fixture.git_in(&lib, &["add", "code"]);
+        fixture.git_in(&lib, &["commit", "-q", "-m", text]);
+        fixture.git_in(&lib, &["rev-parse", "HEAD"])
+    };
+    lib_commit("one");
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    fixture.git(&[&add[..], &["../lib", "lib"]].concat());
+    fixture.git(&["commit", "-q", "-m", "lib"]);
+    fixture.git(&["push", "-q", "origin", "HEAD:main", "feat"]);
+    let two = lib_commit("two");
+    fixture.git_in(&fixture.work.join("lib"), &["fetch", "-q", "origin"]);
+    // The update brings the new commit of the submodule, then the merge of the base fails.
+    elsewhere(&fixture, "feat", |git| {
+        git(&["update-index", "--cacheinfo", &format!("160000,{two},lib")]);
+        git(&["commit", "-q", "-m", "bump"]);
+        git(&["push", "-q", "origin", "feat"]);
+    });
+    main_moves(&fixture, "base", "b");
+    fixture.git(&["config", "submodule.recurse", "true"]);
+    write(&fixture, "lib/code", "in work");
+    let start = head(&fixture);
+    let (repo, plan) = planned(&fixture, How::default());
+    assert_eq!(plan.steps.len(), 2, "{:?}", plan.skip);
+    hook(&fixture, "pre-merge-commit", "exit 1");
+
+    let outcome = run(&repo, &plan);
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        failure.restored,
+        Restored::AtStart {
+            changed: Vec::new()
+        }
+    );
+    assert_eq!(head(&fixture), start);
+    assert_eq!(read(&fixture, "lib/code"), "in work");
 }

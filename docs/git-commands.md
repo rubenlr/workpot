@@ -281,7 +281,7 @@ It [fetches](#fetch) first, as `git leftovers` does. `--dry-run` fetches too, an
 
 ### Steps
 
-1. **Update** from the own upstream, the one with the same name, if it still exists. A branch that is only behind is fast-forwarded; when both have moved on, the upstream is merged. Nothing happens when the upstream has nothing that the branch never had. The branch is skipped when:
+1. **Update** from the own upstream, the one with the same name, if it still exists. A branch that is only behind is fast-forwarded; when both have moved on, the upstream is merged. Nothing happens when the upstream has nothing that the branch never had. Like `git pull`, a fast-forward brings back commits that you dropped with `git reset` and never pushed away, when the remote has added commits on top of them. The branch is skipped when:
    - somebody has taken commits off the upstream that the branch still has, by a forced push for example. When all its commits were on the remote once, the message has the `git reset --hard` that takes what is there now.
    - the branch was rewritten after it was pushed, and the upstream has new commits.
 2. **Merge** the top bases, one after the other, in the order of [`git base`](#bases). A base that the branch contains, or that a later one contains, needs no merge. A base that is behind a base below it is merged as it is, with a note. A parent branch that the fetch of this run has deleted still counts.
@@ -310,9 +310,12 @@ The command stops with a message on a detached `HEAD`, on a branch without commi
 
 ### Back to the start
 
+When the repository changes between the look and the run, for example by a commit from another terminal, nothing is done, and the output says so.
+
 When a step fails, for example because a hook does, and when you press Ctrl-C, the branch goes back to the commit it started at, with the update and the merges before. Nothing that is not committed is overwritten on the way. So the branch can stay where it is, and the message says so, when:
 
 - a file that is not tracked, an ignored one too, or a change of yours is in the way.
+- a change to a file that the merge does not touch is staged while it runs, by a hook or by you.
 - a hook or another program has moved the branch or switched to another one. Its commits stay.
 
 Some things are not taken back:
@@ -337,7 +340,7 @@ Stdout holds one object. Every key is always there; a value that does not apply 
 | Key | Holds |
 | --- | --- |
 | `schema` | `1` |
-| `status` | `done`, `planned` (a dry run), `skipped` or `failed` |
+| `status` | `done`, `planned` (a dry run), `skipped`, `failed` or `stale` (the repository changed after it was looked at, and this run changed nothing) |
 | `branch` | The current branch; `null` during a rebase |
 | `start`, `head` | The commit that the branch started at, and where it is. `head` is `null` when that is not known |
 | `steps` | Objects with `source` (`upstream` or `base`), `name`, `ref`, `commit`, `fast_forward` and `done` |
@@ -353,7 +356,7 @@ Stdout holds one object. Every key is always there; a value that does not apply 
 | Code | Meaning |
 | ---- | ------- |
 | 0 | The branch is up to date |
-| 1 | It was skipped, a step or the push failed or was not possible, a remote was not fetched, or the repository cannot be judged |
+| 1 | It was skipped, a step or the push failed or was not possible, the repository changed during the run or cannot be judged, or a remote was not fetched |
 | 2 | Wrong arguments |
 | 3 | A base is in doubt or missing |
 | 4 | There is no base, as for a protected branch |

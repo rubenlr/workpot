@@ -1,5 +1,7 @@
 //! The step from the own upstream. It does what `git pull` does, but never brings back commits
-//! that somebody has taken off the remote branch, or that the local branch has dropped.
+//! that somebody has taken off the remote branch, and does not merge commits that the local branch
+//! has dropped. A branch that is only behind is fast-forwarded, as `git pull` does, even when it
+//! dropped some of those commits before the remote added to them.
 
 use super::plan::Skip;
 use crate::branches::{Branches, RemoteBranch, Upstream};
@@ -108,7 +110,6 @@ impl FromUpstream<'_> {
                 pushed: false,
             });
         }
-        changes.retain(|c| self.exists(c.new));
         Ok(changes)
     }
 
@@ -120,11 +121,19 @@ impl FromUpstream<'_> {
     /// local one still has. Commits that a target has come with the bases anyway.
     fn taken_off(&self, changes: &[Change], theirs: Oid) -> Result<bool> {
         for &Change { old, new, pushed } in changes {
-            if pushed || !self.exists(old) || self.repo.contains(new, old)? {
+            // Without the old tip, nothing local can depend on what it had.
+            if pushed || !self.exists(old) {
                 continue;
             }
             let mut hidden = self.targets();
-            hidden.extend([new, theirs]);
+            hidden.push(theirs);
+            // Gone when `gc` has pruned it: what it took off is judged by the tips of now.
+            if self.exists(new) {
+                if self.repo.contains(new, old)? {
+                    continue;
+                }
+                hidden.push(new);
+            }
             for commit in self.walk(&[old], &hidden)? {
                 if self.repo.contains(self.tip, commit)? {
                     return Ok(true);
