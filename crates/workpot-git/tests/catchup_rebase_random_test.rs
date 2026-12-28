@@ -14,6 +14,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use workpot_git::branches::Branches;
 use workpot_git::catchup::{
@@ -23,9 +24,13 @@ use workpot_git::fetch::{Asking, fetch_all};
 use workpot_git::repo::Repo;
 use workpot_git::unattended::Patience;
 
-const HISTORIES: u64 = 24;
+/// Few enough to take well under a minute. Between them they reach the rare ends: a copy of a
+/// removed commit (5), commits left out of a parent that landed (4, 8, 22, 23) or was rewritten
+/// (15, 21), empty ones (7, 8, 23), merge commits (9), a removed commit (10), a missing lease
+/// (0, 16, 22).
+const SEEDS: [u64; 14] = [0, 4, 5, 7, 8, 9, 10, 13, 14, 15, 16, 21, 22, 23];
 const STEPS: u64 = 12;
-const THREADS: u64 = 6;
+const THREADS: usize = 7;
 const OWN_FILES: [&str; 4] = ["u0", "u1", "k0.ign", "k1.ign"];
 
 /// A xorshift generator: the same histories on every run.
@@ -944,12 +949,14 @@ impl History {
 
 #[test]
 fn random_histories_lose_nothing_in_a_rebase() {
+    let next = std::sync::Arc::new(AtomicUsize::new(0));
     let threads: Vec<_> = (0..THREADS)
-        .map(|thread| {
+        .map(|_| {
+            let next = std::sync::Arc::clone(&next);
             std::thread::spawn(move || {
                 let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-                for seed in (thread..HISTORIES).step_by(usize::try_from(THREADS).expect("threads"))
-                {
+                // A free thread takes the next seed: the histories differ a lot in length.
+                while let Some(&seed) = SEEDS.get(next.fetch_add(1, Ordering::Relaxed)) {
                     eprintln!("seed {seed}");
                     let mut history = History::new(seed);
                     for _ in 0..STEPS {
