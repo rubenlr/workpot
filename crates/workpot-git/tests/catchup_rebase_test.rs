@@ -1442,3 +1442,212 @@ fn the_lease_holds_the_commit_that_was_checked_even_after_a_fetch() {
         "colleague"
     );
 }
+
+/// Two commits of the branch, `main` moved on, and `body` run once, by git right after it has
+/// made a copy: with `first`, the first one, and else the second.
+fn tampering(
+    first: bool,
+    arrange: impl FnOnce(&Fixture),
+    body: &str,
+) -> (Fixture, String, Outcome) {
+    let fixture = feature();
+    arrange(&fixture);
+    main_moves(&fixture, "theirs", "x");
+    let start = rev(&fixture, "HEAD");
+    let seen = fixture.dir.path().join("seen");
+    let seen = seen.display();
+    let wanted = if first { 1 } else { 2 };
+    hook(
+        &fixture,
+        "post-commit",
+        &format!(
+            "echo >> '{seen}'\n[ $(wc -l < '{seen}') -eq {wanted} ] || exit 0\nexport GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\"\n{body}"
+        ),
+    );
+    let (_, outcome) = catchup(&fixture, How::default());
+    (fixture, start, outcome)
+}
+
+fn second(fixture: &Fixture) {
+    fixture.commit("second");
+}
+
+/// The result is refused, and the branch is back.
+fn assert_refused(fixture: &Fixture, outcome: &Outcome, start: &str) {
+    let why = assert_failed_and_back(fixture, outcome, start);
+    assert!(
+        why.contains("did not keep") || why.contains("commits of its own"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_copy_that_got_another_parent_is_not_taken() {
+    let (fixture, start, outcome) = tampering(
+        false,
+        second,
+        "seed=$(git rev-list --max-parents=0 HEAD)\nnew=$(git cat-file commit HEAD | awk -v s=\"$seed\" '{print} /^parent / && !d {print \"parent \" s; d=1}' | git hash-object -t commit -w --stdin)\ngit update-ref --no-deref HEAD \"$new\"",
+    );
+
+    assert_refused(&fixture, &outcome, &start);
+}
+
+#[test]
+fn a_copy_that_got_another_tree_is_not_taken() {
+    let (fixture, start, outcome) = tampering(
+        false,
+        second,
+        "echo more >> mine\ngit add mine\ntree=$(git write-tree)\nnew=$(git cat-file commit HEAD | sed \"1s/.*/tree $tree/\" | git hash-object -t commit -w --stdin)\ngit update-ref --no-deref HEAD \"$new\"",
+    );
+
+    assert_refused(&fixture, &outcome, &start);
+}
+
+#[test]
+fn a_copy_that_disappears_is_not_taken_for_one_that_became_empty() {
+    let (fixture, start, outcome) = tampering(false, second, "git reset -q --hard HEAD^");
+
+    assert_refused(&fixture, &outcome, &start);
+}
+
+#[test]
+fn an_empty_commit_that_disappears_is_not_taken_for_one_that_became_empty() {
+    let empty = |fixture: &Fixture| {
+        fixture.git(&["commit", "-q", "--allow-empty", "-m", "on purpose"]);
+    };
+    let (fixture, start, outcome) = tampering(false, empty, "git reset -q --hard HEAD^");
+
+    assert_refused(&fixture, &outcome, &start);
+}
+
+#[test]
+fn an_empty_copy_of_a_commit_that_the_base_has_is_not_taken() {
+    let same = |fixture: &Fixture| commit_text(fixture, "theirs", "x", "same here");
+    // `theirs` is in the base: git drops that commit, and the hook makes it again, empty.
+    let (fixture, start, outcome) =
+        tampering(true, same, "git commit -q --allow-empty -C refs/heads/feat");
+
+    assert_refused(&fixture, &outcome, &start);
+}
+
+#[test]
+fn an_own_commit_that_landed_is_dropped_as_empty_and_not_as_a_parents() {
+    let fixture = feature();
+    fixture.commit("second");
+    their_commit(&fixture, "main", "mine", "mine", "the same in main");
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(left(&plan), []);
+    assert_eq!(emptied(&plan), ["mine"]);
+    assert_eq!(subjects(&fixture, "origin/main..HEAD"), ["second"]);
+}
+
+#[test]
+fn after_an_update_the_fork_is_the_last_commit_of_the_parent_that_the_branch_has_now() {
+    let fixture = fixture();
+    fixture.git(&["switch", "-q", "-c", "parent", "main"]);
+    fixture.commit("p1");
+    fixture.git(&["push", "-q", "-u", "origin", "parent"]);
+    fixture.git(&["switch", "-q", "-c", "child"]);
+    fixture.git(&["push", "-q", "-u", "origin", "child"]);
+    // Somebody else adds to the parent, and then to the child on top of that.
+    elsewhere(&fixture, "parent", |git| {
+        git(&["commit", "-q", "--allow-empty", "-m", "p2"]);
+        git(&["push", "-q", "origin", "parent", "HEAD:child"]);
+    });
+    fixture.git(&["fetch", "-q"]);
+    their_commit(&fixture, "child", "c1", "c1", "c1");
+    squash_on_host(&fixture, "parent");
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(left(&plan), [("p1", Why::Finished), ("p2", Why::Finished)]);
+    assert_eq!(emptied(&plan), [""; 0]);
+    assert_eq!(subjects(&fixture, "origin/main..HEAD"), ["c1"]);
+}
+
+#[test]
+fn a_commit_that_the_base_has_above_the_fork_is_not_replayed() {
+    let fixture = stack();
+    fixture.commit("c2");
+    fixture.git(&["push", "-q", "origin", "child"]);
+    // The host lands the parent, and then the first commit of the child.
+    elsewhere(&fixture, "main", |git| {
+        git(&["merge", "-q", "--no-ff", "-m", "parent", "origin/parent"]);
+        git(&["merge", "-q", "--no-ff", "-m", "first", "origin/child^"]);
+        git(&["push", "-q", "origin", "main"]);
+        git(&["push", "-q", "origin", ":parent"]);
+    });
+    fixture.git(&["branch", "-q", "-D", "parent"]);
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(emptied(&plan), [""; 0]);
+    assert_eq!(subjects(&fixture, "origin/main..HEAD"), ["c2"]);
+}
+
+#[test]
+fn commits_of_a_target_on_top_of_the_upstream_are_not_copied_by_the_update() {
+    let fixture = fixture();
+    fixture.git(&["switch", "-q", "-c", "feat", "main"]);
+    fixture.git(&["push", "-q", "-u", "origin", "feat"]);
+    main_moves(&fixture, "theirs", "x");
+    fixture.git(&["pull", "-q", "--ff-only", "origin", "main"]);
+    fixture.commit("mine");
+    their_commit(&fixture, "feat", "other", "o", "colleague");
+
+    assert!(matches!(
+        skipped(&fixture, How::default()),
+        Skip::Rewritten { .. }
+    ));
+}
+
+#[test]
+fn an_ignored_file_that_appears_during_a_stopped_rebase_is_not_overwritten() {
+    let fixture = feature();
+    fixture.commit("second");
+    fixture.commit("third");
+    main_moves(&fixture, "theirs", "x");
+    write(&fixture, ".git/info/exclude", "third\n");
+    let seen = fixture.dir.path().join("first-done");
+    let seen = seen.display();
+    hook(
+        &fixture,
+        "prepare-commit-msg",
+        &format!("if [ -e '{seen}' ]; then\necho for myself > third\nexit 1\nfi\n: > '{seen}'"),
+    );
+
+    let (_, outcome) = catchup(&fixture, How::default());
+
+    assert_left_in_the_rebase(&fixture, &outcome, "third is in the way");
+    assert_eq!(read(&fixture, "third"), "for myself\n");
+}
+
+/// A last line of defence, against a mistake in the plan.
+#[test]
+fn a_commit_that_the_plan_does_not_account_for_takes_the_branch_back() {
+    let fixture = stack();
+    fixture.git(&["branch", "-q", "-D", "parent"]);
+    squash_on_host(&fixture, "parent");
+    let start = rev(&fixture, "HEAD");
+    let (repo, mut plan) = planned(&fixture, How::default());
+    plan.left_out.clear();
+
+    let Outcome::Failed(failure) = run_stopping(&repo, &plan, &|| false) else {
+        panic!("not failed");
+    };
+
+    assert!(
+        failure.why.ends_with("would not be in the result"),
+        "{failure:?}"
+    );
+    assert_eq!(rev(&fixture, "HEAD"), start);
+    assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+}
