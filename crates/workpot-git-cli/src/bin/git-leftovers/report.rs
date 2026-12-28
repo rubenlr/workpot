@@ -7,7 +7,7 @@ use workpot_git::branches::Skipped;
 use workpot_git::delete::Deleted;
 use workpot_git::fetch::Unfetched;
 use workpot_git::leftovers::{Label, Leftover, Listing};
-use workpot_git::unattended::{printable, printable_line};
+use workpot_git::unattended::{printable, printable_line, shown_name};
 use workpot_git_cli::{Problem, say, short_hash};
 
 /// The length of the longest label.
@@ -27,11 +27,7 @@ pub(crate) fn print_listing(listing: &Listing) -> io::Result<()> {
 fn print_table(out: &mut impl Write, listing: &Listing) -> io::Result<()> {
     for branch in &listing.branches {
         let label = branch.label.name();
-        write!(
-            out,
-            "{label:<LABEL_WIDTH$}  {}",
-            printable_line(&branch.name)
-        )?;
+        write!(out, "{label:<LABEL_WIDTH$}  {}", shown_name(&branch.name))?;
         if let Label::New {
             dropped: Some(commit),
         } = branch.label
@@ -47,7 +43,7 @@ fn warn(what: &str, branches: &[Skipped]) {
     for branch in branches {
         say(&format!(
             "warning: {what} {}: {}",
-            printable_line(&branch.name),
+            shown_name(&branch.name),
             printable_line(&branch.reason)
         ));
     }

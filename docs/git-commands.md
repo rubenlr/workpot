@@ -25,6 +25,8 @@ git leftovers -C ~/code/api   # another repository
 
 Without `--delete` it only lists: no local branch and no file of yours changes. The fetch updates and prunes the remote-tracking branches, and can add tags, as `git fetch` does.
 
+In the table, the questions and the messages, a character of a name that is invisible, or that changes the order in which characters are shown, is printed by its code, such as `\u{200b}`, so that the name cannot pass for that of another branch.
+
 ### Words
 
 | Word           | Meaning                                                                                                                                                      |
@@ -168,7 +170,7 @@ git base -v                     # every base, and how it was found
 git base --json                 # for scripts
 ```
 
-It prints the names of the top bases, one per line, in the order in which they are merged. Most branches have one. A top base is one that no other base of the branch is built on: the lower ones arrive through it.
+It prints the names of the top bases, one per line, in the order in which they are merged. Each name is one that git reads as that base: it is the full ref name, such as `refs/heads/parser`, when a tag or another branch has the short one too, or when it starts with `-`. Most branches have one. A top base is one that no other base of the branch is built on: the lower ones arrive through it.
 
 The answer comes from the reflog where there is one. Without it, as in a clone or for an old branch, it is the best that the commits tell, and it can be wrong without a doubt being raised: `git config branch.<name>.base <base>` settles it.
 
@@ -208,9 +210,9 @@ set the base with one of:
   git --git-dir='/code/api/.git' config --replace-all 'branch.child.base' 'origin/main'
 ```
 
-The values of `branch.<name>.base` are the whole list of bases, and nothing is added to them. So each command sets every base that is sure, and then one candidate. With more than one doubt about a branch, run one command of the first, and then one of each other: those add to what the first one set. Where the doubt is about a branch below yours, the command sets the bases of that branch. Only a local branch has such a key.
+The values of `branch.<name>.base` are the whole list of bases, and nothing is added to them. So each command sets every base that is sure, and then one candidate. With more than one doubt about a branch, run one command of the first, and then one of each other: those add to what the first one set, and do nothing when run before it. Where the doubt is about a branch below yours, the command sets the bases of that branch. Only a local branch has such a key.
 
-A name with a character that is invisible, or that changes the order in which characters are shown, is printed as `\u{200b}`, so that it cannot pass for another branch. `--json` has the names as git has them.
+In a name, a character that is invisible, or that changes the order in which characters are shown, is printed by its code, such as `\u{200b}`, so that the name cannot pass for that of another branch. `--json` has the names as git has them.
 
 ### JSON
 

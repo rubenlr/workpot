@@ -27,12 +27,16 @@ pub fn printable_line(text: &str) -> String {
 #[must_use]
 pub fn shown_name(name: &str) -> String {
     let mut shown = String::with_capacity(name.len());
+    let mut after_ascii = true;
     for c in name.chars() {
-        if c.is_control() || c.is_whitespace() || is_invisible(c) {
+        let hidden = c.is_control() || c.is_whitespace() || is_invisible(c) || is_blank(c);
+        if hidden || (after_ascii && is_modifier(c)) {
             shown.extend(c.escape_unicode());
         } else {
             shown.push(c);
         }
+        // What was written out is shown as ASCII.
+        after_ascii = hidden || c.is_ascii();
     }
     shown
 }
@@ -55,6 +59,35 @@ fn is_invisible(c: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// Characters that show as nothing, or as a gap, but that [`printable`] keeps.
+fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+    )
+}
+
+/// Joiners and variation selectors: they change the character before them, and after ASCII
+/// there is nothing that they could change.
+fn is_modifier(c: char) -> bool {
+    matches!(
+        c,
+        '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{200C}'
+            | '\u{200D}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -218,6 +251,13 @@ mod tests {
             shown_name("fe\u{200b}at\u{a0}\u{202e}"),
             "fe\\u{200b}at\\u{a0}\\u{202e}"
         );
+        assert_eq!(
+            shown_name("fe\u{200c}at\u{3164}\u{fe0f}"),
+            "fe\\u{200c}at\\u{3164}\\u{fe0f}"
+        );
+        for name in ["می\u{200c}خوام", "👩\u{200d}💻", "❤\u{fe0f}"] {
+            assert_eq!(shown_name(name), name);
+        }
         // Names and titles in other scripts stay as they are.
         for text in ["Lisa vahemälu", "إضافة ذاكرة", "キャッシュ 🎉"] {
             assert_eq!(printable_line(text), text);

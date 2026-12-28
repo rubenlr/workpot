@@ -33,6 +33,13 @@ pub(crate) fn say_rest(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
 }
 
 fn say_doubts(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
+    // One command of the first doubt alone would leave the others open without saying so.
+    let more = choices.iter().flatten().any(|choice| choice.adds);
+    let set_heading = if more {
+        "set the base with one of, and then add one for each further doubt:"
+    } else {
+        "set the base with one of:"
+    };
     // Two doubts can have the same way out: it is printed once.
     let mut printed = HashSet::new();
     for (ambiguity, choices) in graph.ambiguous.iter().zip(choices) {
@@ -44,7 +51,7 @@ fn say_doubts(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
             .iter()
             .filter(|choice| printed.insert(&choice.command))
             .partition(|choice| choice.adds);
-        say_commands("set the base with one of:", &set);
+        say_commands(set_heading, &set);
         say_commands("then, for this doubt too, add one of:", &added);
         if choices.is_empty() {
             say(&why_no_command(found, &ambiguity.doubt));

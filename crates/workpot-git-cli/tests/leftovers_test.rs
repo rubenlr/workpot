@@ -1314,3 +1314,16 @@ fn closed_stderr_does_not_end_the_run() {
     assert_eq!(report["deleted"][1]["name"], "c");
     assert_eq!(branches(&repo), "a main open");
 }
+
+#[test]
+fn a_name_with_a_hidden_character_does_not_pass_for_another() {
+    let repo = with_one_branch();
+    repo.git(&["branch", "fe\u{200b}at", "feat"]);
+
+    let (_, stdout, stderr) = run(&mut leftovers(&repo, &repo.work));
+
+    assert_eq!(
+        stdout, "local     feat\nlocal     fe\\u{200b}at\n",
+        "{stderr}"
+    );
+}

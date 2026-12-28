@@ -1029,3 +1029,148 @@ fn a_doubt_below_branches_that_name_each_other_is_still_found() {
         "{report}"
     );
 }
+
+/// What `git base` of `mine` prints, and the ref that git reads that as.
+#[track_caller]
+fn printed_and_read(repo: &Fixture) -> (String, String) {
+    let (code, stdout, stderr) = run(base(repo, &repo.work).arg("mine"));
+    assert_eq!(code, 0, "{stderr}");
+    let name = stdout.trim_end();
+    let read = repo.git(&["rev-parse", "--symbolic-full-name", name]);
+    (name.to_string(), read)
+}
+
+/// `mine` with `top` as its only top base.
+fn on_top_of(top: &str) -> Fixture {
+    let repo = Fixture::new();
+    start(&repo, "parser", "main");
+    repo.commit("parser");
+    if top != "parser" {
+        repo.git(&["update-ref", &format!("refs/heads/{top}"), "parser"]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["branch", "-q", "-D", "parser"]);
+    }
+    repo.git(&["switch", "-q", "-c", "mine", "main"]);
+    repo.commit("own");
+    repo.git(&["config", "branch.mine.base", &format!("refs/heads/{top}")]);
+    repo
+}
+
+#[test]
+fn a_printed_name_is_one_that_git_reads_as_the_base() {
+    let repo = on_top_of("parser");
+    let full = "refs/heads/parser".to_string();
+    assert_eq!(
+        printed_and_read(&repo),
+        ("parser".to_string(), full.clone())
+    );
+
+    repo.git(&["tag", "parser", "main"]);
+    assert_eq!(printed_and_read(&repo), (full.clone(), full));
+
+    let repo = on_top_of("-x");
+    assert_eq!(printed_and_read(&repo).0, "refs/heads/-x");
+}
+
+#[test]
+fn a_local_branch_named_like_a_remote_one_does_not_take_its_place() {
+    let repo = Fixture::new();
+    start(&repo, "mine", "main");
+    repo.commit("own");
+    repo.git(&["branch", "origin/main", "mine"]);
+
+    let full = "refs/remotes/origin/main".to_string();
+    assert_eq!(printed_and_read(&repo), (full.clone(), full));
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_error() {
+    for args in [&[][..], &["-v"], &["--json"]] {
+        let repo = several_bases();
+        let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("git-base"));
+        common::isolate(&mut command, repo.dir.path());
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+
+        let output = command
+            .current_dir(&repo.work)
+            .args(args)
+            .stdout(writer)
+            .output()
+            .expect("run");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!((output.status.code(), &*stderr), (Some(0), ""), "{args:?}");
+    }
+}
+
+#[test]
+fn a_command_of_a_further_doubt_does_nothing_on_its_own() {
+    let repo = moved_apart();
+    merge_of_unclear_branch(&repo);
+    forget_reflogs(&repo);
+    let (_, _, stderr) = run(&mut base(&repo, &repo.work));
+    let (_, add) = stderr
+        .split_once("then, for this doubt too, add one of:")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        stderr.contains("and then add one for each further doubt:"),
+        "{stderr}"
+    );
+    let saved = config(&repo, "config");
+
+    for command in commands(add) {
+        let mut shell = std::process::Command::new("sh");
+        common::isolate(&mut shell, repo.dir.path());
+        let status = shell.args(["-c", command]).status().expect("sh");
+
+        assert!(!status.success(), "{command}");
+        assert_eq!(config(&repo, "config"), saved, "{command}");
+    }
+}
+
+#[test]
+fn a_command_of_a_linked_worktree_works_when_that_is_gone() {
+    let repo = moved_apart();
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["worktree", "add", "-q", "../linked", "child"]);
+    let linked = repo.dir.path().join("linked");
+    let (_, _, stderr) = run(&mut base(&repo, &linked));
+    let command = commands(&stderr)[0].to_string();
+    repo.git(&["worktree", "remove", "../linked"]);
+
+    paste(&repo, &command);
+
+    assert_eq!(repo.git(&["config", "branch.child.base"]), "parent");
+}
+
+#[test]
+fn a_branch_that_cannot_be_read_is_said() {
+    let repo = several_bases();
+    let tip = repo.git(&["rev-parse", "parser"]);
+    repo.git(&["pack-refs", "--all"]);
+    let packed = repo.work.join(".git/packed-refs");
+    // Without its header, which says that the file is sorted, git sorts it itself.
+    let mut refs: Vec<u8> = std::fs::read_to_string(&packed)
+        .expect("packed-refs")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .flat_map(|line| format!("{line}\n").into_bytes())
+        .collect();
+    refs.extend(format!("{tip} refs/heads/zz-").into_bytes());
+    refs.extend(b"\xff\n");
+    std::fs::write(&packed, refs).expect("write");
+
+    let (code, _, stderr) = run(&mut base(&repo, &repo.work));
+
+    assert!(
+        stderr.contains("warning: cannot judge zz-"),
+        "{code} {stderr}"
+    );
+    let (_, report) = json(&repo, &[]);
+    assert_eq!(
+        report["unjudged"].as_array().map(Vec::len),
+        Some(1),
+        "{report}"
+    );
+}

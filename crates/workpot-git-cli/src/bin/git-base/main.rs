@@ -9,7 +9,7 @@ use doubts::{names, say_rest};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use workpot_git::base::{Answer, Base, Choice, Finder, Found, Reason, Setting, Status};
+use workpot_git::base::{Answer, Base, Choice, Finder, Found, Graph, Reason, Setting, Status};
 use workpot_git::branches::Branches;
 use workpot_git::repo::Repo;
 use workpot_git::unattended::shown_name;
@@ -63,33 +63,52 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
     let found = finder.find(&args.revision, &[])?;
     let choices = finder.settle(&found)?;
     if args.json {
-        print_json(&report::report(&found, &choices))?;
+        unless_closed(print_json(&report::report(&found, &choices)))?;
     } else {
-        print_text(args.verbose, &found, &choices)?;
+        print_text(args.verbose, &finder, &found, &choices)?;
     }
     Ok(exit_code(found.answer.status()))
 }
 
+/// A reader that has enough, such as `head -1`, is no error.
+fn unless_closed(written: io::Result<()>) -> io::Result<()> {
+    written.or_else(|e| match e.kind() {
+        io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    })
+}
+
 /// The bases on stdout; the doubts and what else there is to say on stderr.
-fn print_text(verbose: bool, found: &Found, choices: &[Vec<Choice>]) -> io::Result<()> {
-    let out = &mut io::stdout().lock();
+fn print_text(
+    verbose: bool,
+    finder: &Finder,
+    found: &Found,
+    choices: &[Vec<Choice>],
+) -> io::Result<()> {
     let Answer::Bases(graph) = &found.answer else {
         if verbose {
             say("this branch is protected: it has no base");
         }
         return Ok(());
     };
+    let written = write_bases(verbose, finder, found.answer.status(), graph);
+    say_rest(found, graph, choices);
+    unless_closed(written)
+}
+
+fn write_bases(verbose: bool, finder: &Finder, status: Status, graph: &Graph) -> io::Result<()> {
+    let out = &mut io::stdout().lock();
     if verbose {
         for base in &graph.bases {
             print_base(out, base)?;
         }
-    } else if found.answer.status() == Status::Found {
+    } else if status == Status::Found {
         // A list that may lack a base is not given to a script.
         for base in graph.top() {
-            writeln!(out, "{}", shown_name(&base.name))?;
+            let name = finder.written_name(&base.refname);
+            writeln!(out, "{}", shown_name(name))?;
         }
     }
-    say_rest(found, graph, choices);
     Ok(())
 }
 

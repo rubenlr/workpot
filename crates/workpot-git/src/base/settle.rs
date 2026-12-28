@@ -7,6 +7,7 @@ use super::{Ambiguity, Answer, Candidate, Doubt, Finder, Found, Graph, Subject, 
 use crate::Result;
 use crate::refs::HEADS;
 use crate::restore;
+use std::path::PathBuf;
 
 /// One way to settle a doubt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,19 +112,21 @@ impl Finder<'_> {
         let subject = self.subject(&format!("{HEADS}{branch}"))?;
         let sure = self.sure_values(&subject, graph)?;
         let key = base_key(branch);
+        // Not that of a linked worktree, which goes away with it. Without the `/` at its end.
+        let git_dir: PathBuf = self.repo.history().commondir().components().collect();
         let mut choices = Vec::new();
         for candidate in candidates.iter().filter(|c| may_be_set(c)) {
             let base = self.value_of(&subject, &candidate.refname)?;
             let setting = |value: &String| (key.clone(), value.into());
             let command = if adds {
-                restore::add_command(self.repo.git_dir(), &setting(&base))
+                restore::add_command(&git_dir, &setting(&base))
             } else {
                 let mut values = sure.clone();
                 if !values.contains(&base) {
                     values.push(base.clone());
                 }
                 let settings: Vec<restore::Setting> = values.iter().map(setting).collect();
-                restore::config_command(self.repo.git_dir(), &settings)
+                restore::config_command(&git_dir, &settings)
             };
             choices.push(Choice {
                 branch: branch.to_string(),

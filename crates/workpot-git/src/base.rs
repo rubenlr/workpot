@@ -166,6 +166,8 @@ impl<'a> Finder<'a> {
             Answer::Bases(self.graph(&subject, explicit)?)
         };
         let mut unjudged = std::mem::take(&mut self.unjudged);
+        // A branch that could not be read could be a base.
+        unjudged.extend(self.branches.skipped.iter().cloned());
         unjudged.sort_by(|one, other| one.name.cmp(&other.name));
         unjudged.dedup_by(|one, other| one.name == other.name);
         Ok(Found {
@@ -174,6 +176,20 @@ impl<'a> Finder<'a> {
             answer,
             unjudged,
         })
+    }
+
+    /// The name of the base `refname` for a script that gives it to git: the short one, unless
+    /// git would read that as another ref, such as a tag of that name, or as an option.
+    #[must_use]
+    pub fn written_name<'name>(&self, refname: &'name str) -> &'name str {
+        let short = short_name(refname);
+        let read = self.repo.history().resolve_reference_from_short_name(short);
+        let same = read.is_ok_and(|found| found.name().ok() == Some(refname));
+        if same && !short.starts_with('-') {
+            short
+        } else {
+            refname
+        }
     }
 
     fn local_branch(&self, name: &str) -> Option<&'a LocalBranch> {

@@ -15,6 +15,9 @@ merged into it later.
 prints the names of the top bases, one per line, in the order in which they are
 merged.
 A top base is one that no other base of the branch is built on.
+A name is the full ref name when a tag or another branch has the short one
+too, or when it starts with
+.BR \- .
 Without
 .I branch
 or
@@ -92,7 +95,8 @@ Commands for a POSIX shell are printed that set
 The values of that key are the whole list of bases, so each command sets every
 base that is sure, and then one candidate.
 With more than one doubt about a branch, run one command of the first, and then
-one of each other: those add to what the first one set.
+one of each other: those add to what the first one set, and do nothing when run
+before it.
 .SH CONFIGURATION
 .TP
 .B branch.<name>.base
