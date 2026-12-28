@@ -10,6 +10,10 @@ license.workspace = true
 workspace = true
 
 [[bin]]
+name = "git-base"
+path = "src/bin/git-base/main.rs"
+
+[[bin]]
 name = "git-leftovers"
 path = "src/bin/git-leftovers/main.rs"
 

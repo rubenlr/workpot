@@ -3,7 +3,7 @@
 
 use crate::Oid;
 use crate::refs::HEADS;
-use crate::unattended::{printable, redact_urls};
+use crate::unattended::{printable, redact_urls, shown_name};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -36,11 +36,33 @@ pub(crate) fn writes<'a>(
     })
 }
 
+/// A POSIX shell command that sets these keys in the config of the repository to these values,
+/// whatever they held. A key can be given several times.
+pub(crate) fn config_command(git_dir: &Path, settings: &[Setting]) -> String {
+    let git = git(git_dir);
+    let steps: Vec<String> = writes(settings)
+        .map(|(how, key, value)| set(&git, how, key, value))
+        .collect();
+    steps.join(" && ")
+}
+
+/// A POSIX shell command that adds this value to the key, after those that it has. Where the key
+/// has none, it does nothing and fails: the value alone would not be the whole list.
+pub(crate) fn add_command(git_dir: &Path, (key, value): &Setting) -> String {
+    let git = git(git_dir);
+    let has_one = format!("{git} config --get {} >/dev/null", word(OsStr::new(key)));
+    format!("{has_one} && {}", set(&git, "--add", key, value))
+}
+
+fn git(git_dir: &Path) -> String {
+    format!("git --git-dir={}", word(git_dir.as_os_str()))
+}
+
 /// A POSIX shell command that creates the branch again, with its settings. It does nothing when a
 /// branch of that name exists. The second value is the keys that are left out, because their value
 /// holds what may be a password.
 pub(crate) fn command<'a>(git_dir: &Path, lost: &Lost<'a>) -> (String, Vec<&'a str>) {
-    let git = format!("git --git-dir={}", word(git_dir.as_os_str()));
+    let git = git(git_dir);
     let (secret, shown): (Vec<_>, Vec<_>) = lost
         .settings
         .iter()
@@ -83,8 +105,12 @@ fn holds_password(value: &OsStr) -> bool {
 /// One word of a shell command. Text that would not survive being shown, such as with characters
 /// that reverse the order, is written as the octal numbers of its bytes, for `printf`.
 fn word(text: &OsStr) -> String {
+    // Two commands must not look alike when their words differ. A space is the one gap that
+    // can be shown.
     let shown = text.to_str().filter(|text| {
-        printable(text) == *text && !text.contains(['\n', '\t']) && !text.contains("://")
+        printable(text) == *text
+            && text.split(' ').all(|part| shown_name(part) == part)
+            && !text.contains("://")
     });
     match shown {
         Some(text) => format!("'{}'", text.replace('\'', r"'\''")),
@@ -125,6 +151,7 @@ mod tests {
             "=cmd;|&<>!",
             "a\u{202e}b",
             "a\u{9b}31mb",
+            "fe\u{200c}at\u{3164}",
             "tab\there",
             " padded ",
             "ssh://git@git.example.com/acme/platform.git",
@@ -135,7 +162,9 @@ mod tests {
 
     #[test]
     fn hidden_characters_are_not_printed_and_passwords_are_left_out() {
-        assert!(!word(OsStr::new("a\u{202e}b")).contains('\u{202e}'));
+        for hidden in ['\u{202e}', '\u{200c}', '\u{3164}', '\u{a0}'] {
+            assert!(!word(OsStr::new(&format!("a{hidden}b"))).contains(hidden));
+        }
         let settings = [(
             "branch.a.remote".to_string(),
             "https://me:secret@git.example.com/x".into(),

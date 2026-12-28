@@ -1,11 +1,12 @@
 //! `--delete`: asks about each finished branch, deletes, and says what happened.
 
+use crate::Args;
 use crate::interrupt::Interrupts;
-use crate::{Args, say};
 use std::io::{self, BufRead, IsTerminal, Write};
 use workpot_git::delete::{Deleted, Deleter, Outcome};
 use workpot_git::leftovers::{Leftover, Listing};
-use workpot_git::unattended::{printable, printable_line};
+use workpot_git::unattended::{printable, printable_line, shown_name};
+use workpot_git_cli::say;
 
 /// What `--delete` did.
 #[derive(Default)]
@@ -86,7 +87,7 @@ impl Removal {
 
     fn keep(&mut self, name: &str, reason: String) {
         let reason = printable(&reason);
-        say(&format!("kept {}: {reason}", printable_line(name)));
+        say(&format!("kept {}: {reason}", shown_name(name)));
         self.kept.push((name.to_string(), reason));
     }
 }
@@ -111,7 +112,7 @@ fn ask(input: &mut impl BufRead, prompt: &mut impl Write, branch: &Leftover) -> 
         write!(
             prompt,
             "delete {} ({})? [y/N/all/quit] ",
-            printable_line(&branch.name),
+            shown_name(&branch.name),
             branch.label.name()
         )?;
         prompt.flush()?;
@@ -146,7 +147,7 @@ fn told(gone: &Deleted) -> String {
     // The command is made to be pasted as it is.
     let mut text = format!(
         "deleted {} (was {}{upstream})\n  restore: {}",
-        printable_line(&gone.name),
+        shown_name(&gone.name),
         gone.commit,
         gone.restore
     );

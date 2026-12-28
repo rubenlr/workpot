@@ -1,7 +1,7 @@
 //! Why a finished branch stays.
 
 use crate::Oid;
-use crate::unattended::printable_line;
+use crate::unattended::{printable_line, shown_name};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -71,7 +71,7 @@ impl fmt::Display for Kept {
 impl Builder {
     fn shown(&self) -> String {
         match self {
-            Self::Branch(name) => format!("the branch {} is", printable_line(name)),
+            Self::Branch(name) => format!("the branch {} is", shown_name(name)),
             Self::DetachedHead(at) => format!(
                 "the detached HEAD in {} is",
                 printable_line(&at.to_string_lossy())

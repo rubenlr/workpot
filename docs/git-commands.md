@@ -25,6 +25,8 @@ git leftovers -C ~/code/api   # another repository
 
 Without `--delete` it only lists: no local branch and no file of yours changes. The fetch updates and prunes the remote-tracking branches, and can add tags, as `git fetch` does.
 
+In the table, the questions and the messages, a character of a name that is invisible, or that changes the order in which characters are shown, is printed by its code, such as `\u{200b}`, so that the name cannot pass for that of another branch.
+
 ### Words
 
 | Word           | Meaning                                                                                                                                                      |
@@ -155,3 +157,102 @@ Names are as git has them: remove control characters before you print them in a 
 | 2    | Wrong arguments                                                                                           |
 
 A repository cannot be judged when it is a shallow clone, has no remote or no target, or when git is older than 2.39. The message says what fixes it.
+
+## `git base`
+
+Shows the bases of a branch or commit: the branch that it was created from, and those that were merged into it later. It never uses the network and writes nothing, so it reads the remote branches as they were last fetched.
+
+```bash
+git base                        # the current branch
+git base feature/search         # another branch, a remote branch or a commit
+git base -C ~/code/api HEAD     # another repository
+git base -v                     # every base, and how it was found
+git base --json                 # for scripts
+```
+
+It prints the names of the top bases, one per line, in the order in which they are merged. Each name is one that git reads as that base: it is the full ref name, such as `refs/heads/parser`, when a tag or another branch has the short one too, or when it starts with `-`. Most branches have one. A top base is one that no other base of the branch is built on: the lower ones arrive through it.
+
+The answer comes from the reflog where there is one. Without it, as in a clone or for an old branch, it is the best that the commits tell, and it can be wrong without a doubt being raised: `git config branch.<name>.base <base>` settles it.
+
+### Bases
+
+| Word        | Meaning                                                                                                          |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| Source      | The branch that it was created from. It stays a base when it moves on                                            |
+| Joined      | A branch that was merged into it later                                                                           |
+| Fork commit | The last commit that it shares with a base. What follows is its own work                                         |
+| Behind      | A top base that lacks commits of a base below it. The branch does not get those directly; `-v` says how many     |
+
+A protected branch has no base. A finished base, one whose work landed, is replaced by its own bases. Target and protected mean what they mean for [`git leftovers`](#words), and the two `workpot-git` keys apply.
+
+`-v` prints one block for each base:
+
+```
+origin/release/2.0  (top)
+  found: merged in with c7984fe287f5
+  fork: 570126257128
+  bases below: origin/main
+  behind: origin/main by 1 commit
+```
+
+Warnings, notes (such as a merged branch that no longer exists) and doubts go to stderr.
+
+### Ambiguous bases
+
+When two readings are possible, or an explicit base is missing, nothing is printed on stdout and the exit code is 3; `-v` and `--json` still show the bases that are sure. The candidates are listed, with commands for a POSIX shell that settle the doubt:
+
+```
+ambiguous: which branch it was created from
+  candidate: parent
+  candidate: origin/main
+set the base with one of:
+  git --git-dir='/code/api/.git' config --replace-all 'branch.child.base' 'parent'
+  git --git-dir='/code/api/.git' config --replace-all 'branch.child.base' 'origin/main'
+```
+
+The values of `branch.<name>.base` are the whole list of bases, and nothing is added to them. So each command sets every base that is sure, and then one candidate. With more than one doubt about a branch, run one command of the first, and then one of each other: those add to what the first one set, and do nothing when run before it. Where the doubt is about a branch below yours, the command sets the bases of that branch. Only a local branch has such a key.
+
+In a name, a character that is invisible, or that changes the order in which characters are shown, is printed by its code, such as `\u{200b}`, so that the name cannot pass for that of another branch. `--json` has the names as git has them.
+
+### JSON
+
+Stdout holds one object, also for the exit codes 3 and 4. Every key is always there; a value that does not apply is `null`. `schema` changes when a key goes away or gets another meaning.
+
+| Key         | Holds                                                                                  |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `schema`    | `1`                                                                                    |
+| `status`    | `found`, `ambiguous`, `no-base` or `protected`                                         |
+| `branch`    | The local branch that was asked about, else `null`                                     |
+| `commit`    | The commit that was asked about                                                        |
+| `bases`     | Objects, in the order in which they are merged; see below                              |
+| `doubts`    | Objects with `doubt`, `name`, `merge`, `candidates` and `settle`; see below            |
+| `unordered` | Groups of branches that are each other's base                                          |
+| `notes`     | Objects with `note`, `name`, `by` (`config` or `caller`), `merge` and `path`           |
+| `unjudged`  | Branches that could not be judged, with `name` and `reason`                            |
+
+A base has `name`, `ref` (the full ref name, which is what to merge), `commit`, `fork`, `reason`, `merge` (the commit that brought it in, for `joined`), `top`, `below` (the names of the bases below it), `behind` (objects with `name` and `commits`) and `finished` (finished branches that were passed over to get to it).
+
+| `reason`          | The base is                                                     |
+| ----------------- | --------------------------------------------------------------- |
+| `config`          | Named by `branch.<name>.base`                                   |
+| `caller`          | Named by the program that asked the library                     |
+| `created-from`    | What the reflog says that it was created from                   |
+| `contained`       | A parent that it contains                                       |
+| `finished-parent` | A parent whose work landed, while its own did not               |
+| `target`          | The target that it left last                                    |
+| `default-on-tie`  | The default branch, because several targets are equally near    |
+| `joined`          | Merged into it                                                  |
+
+A doubt is `source` (which branch it was created from), `merge` (which branch the commit `merge` brought in), `ref` (which ref `name` means), `order` (whether another base is below `name`) or `finished` (whether `name` is finished). `candidates` are objects with `name`, `ref` and `fork`. `settle` holds objects with `branch` (whose bases are set), `base` (what is added), `command` and `adds`: `true` for a command of a further doubt about the branch, which is run after one of the first.
+
+A note is `explicit-gone`, `explicit-itself`, `source-gone`, `merged-gone`, `no-common-history` or `cycle`.
+
+### Exit codes
+
+| Code | Meaning                                                                        |
+| ---- | ------------------------------------------------------------------------------ |
+| 0    | The bases are shown                                                            |
+| 1    | The repository cannot be judged, or another error; nothing is printed on stdout |
+| 2    | Wrong arguments                                                                |
+| 3    | A base is in doubt or missing, or two branches are each other's base           |
+| 4    | There is no base, as for a protected branch                                    |

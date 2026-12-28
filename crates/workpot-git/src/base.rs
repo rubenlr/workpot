@@ -65,13 +65,15 @@ mod nearest; // Rule 5.3.
 mod order; // Rule 7, top bases and what they are behind.
 mod parents; // Rules 5.1 and 5.2, and the order of rules 5.1 to 5.3.
 mod reflogs; // Rewritten parent, and created from.
+mod settle; // The commands that settle a doubt.
 mod source; // Rule 3.
 mod subject; // What R is.
 mod targets; // Rule 5.4.
 
 pub use answer::{
-    Ambiguity, Answer, Base, Behind, Candidate, Doubt, Found, Graph, Note, Reason, Setting,
+    Ambiguity, Answer, Base, Behind, Candidate, Doubt, Found, Graph, Note, Reason, Setting, Status,
 };
+pub use settle::Choice;
 
 use crate::branches::{Branches, LocalBranch, RemoteBranch, Skipped};
 use crate::landed::{Checker, Proof};
@@ -164,6 +166,8 @@ impl<'a> Finder<'a> {
             Answer::Bases(self.graph(&subject, explicit)?)
         };
         let mut unjudged = std::mem::take(&mut self.unjudged);
+        // A branch that could not be read could be a base.
+        unjudged.extend(self.branches.skipped.iter().cloned());
         unjudged.sort_by(|one, other| one.name.cmp(&other.name));
         unjudged.dedup_by(|one, other| one.name == other.name);
         Ok(Found {
@@ -172,6 +176,20 @@ impl<'a> Finder<'a> {
             answer,
             unjudged,
         })
+    }
+
+    /// The name of the base `refname` for a script that gives it to git: the short one, unless
+    /// git would read that as another ref, such as a tag of that name, or as an option.
+    #[must_use]
+    pub fn written_name<'name>(&self, refname: &'name str) -> &'name str {
+        let short = short_name(refname);
+        let read = self.repo.history().resolve_reference_from_short_name(short);
+        let same = read.is_ok_and(|found| found.name().ok() == Some(refname));
+        if same && !short.starts_with('-') {
+            short
+        } else {
+            refname
+        }
     }
 
     fn local_branch(&self, name: &str) -> Option<&'a LocalBranch> {

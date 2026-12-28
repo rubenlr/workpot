@@ -1,0 +1,153 @@
+.TH GIT\-BASE 1 "2026-12-28" "Workpot" "Git commands"
+.SH NAME
+git\-base \- show the bases of a branch or commit
+.SH SYNOPSIS
+.B git base
+.RB [ \-C
+.IR path ]
+.RB [ \-v ]
+.RB [ \-\-json ]
+.RI [ branch | commit ]
+.SH DESCRIPTION
+A base of a branch is the branch that it was created from, or one that was
+merged into it later.
+.B git base
+prints the names of the top bases, one per line, in the order in which they are
+merged.
+A top base is one that no other base of the branch is built on.
+A name is the full ref name when a tag or another branch has the short one
+too, or when it starts with
+.BR \- .
+Without
+.I branch
+or
+.I commit
+it looks at the current branch.
+It never uses the network and writes nothing: it reads the remote branches as
+they were last fetched.
+.PP
+The answer comes from the reflog where there is one.
+Without it, as in a clone or for an old branch, the answer is the best that the
+commits tell, and it can be wrong without a doubt being raised:
+.B git config branch.<name>.base <base>
+settles it.
+.SH OPTIONS
+.TP
+.BI \-C " path"
+Run as if git was started in this folder.
+.TP
+.BR \-v ", " \-\-verbose
+Show every base: how it was found, the fork commit, whether it is a top base,
+the bases below it, and how far behind them it is.
+.TP
+.B \-\-json
+Print one JSON object.
+See
+.BR JSON .
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options.
+Git opens this page for
+.BR "git base \-\-help" .
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH BASES
+.TP
+.B Target
+A remote branch where work lands: the default branch of a remote,
+.BR main ,
+.B master
+and
+.B release/*
+on any remote, and what
+.B workpot\-git.target
+names.
+.TP
+.B Protected
+A branch with the name of a target,
+.BR main ,
+.B master
+or
+.BR release/* ,
+or one that
+.B workpot\-git.protected
+names.
+It has no base.
+.TP
+.B Fork commit
+The last commit that the branch shares with a base.
+What follows it is the work of the branch.
+.TP
+.B Behind
+A top base that lacks commits of a base below it.
+The branch does not get those commits directly.
+.PP
+A finished base, one whose work landed, is replaced by its own bases.
+.SH AMBIGUOUS
+When two readings are possible, nothing is printed on stdout, the candidates are
+listed on stderr, and the exit status is 3.
+With
+.B \-v
+the bases that are sure are shown.
+Commands for a POSIX shell are printed that set
+.BR branch.<name>.base .
+The values of that key are the whole list of bases, so each command sets every
+base that is sure, and then one candidate.
+With more than one doubt about a branch, run one command of the first, and then
+one of each other: those add to what the first one set, and do nothing when run
+before it.
+.SH CONFIGURATION
+.TP
+.B branch.<name>.base
+The bases of the branch.
+It can be repeated, and nothing is added to what it names.
+.TP
+.B workpot\-git.target
+A branch where work lands, such as
+.BR develop .
+.TP
+.B workpot\-git.protected
+A branch that is protected, such as
+.BR deploy/* .
+.SH NAMES
+A character of a name that is invisible, or that changes the order in which
+characters are shown, is written as
+.BR \eu{200b} .
+The JSON output has names as git has them.
+.SH JSON
+Stdout holds one object with the keys
+.BR schema ,
+.BR status ,
+.BR branch ,
+.BR commit ,
+.BR bases ,
+.BR doubts ,
+.BR unordered ,
+.B notes
+and
+.BR unjudged .
+Every key is always there, and a value that does not apply is
+.BR null .
+.SH EXIT STATUS
+.TP
+.B 0
+The bases are shown.
+.TP
+.B 1
+The repository cannot be judged: a shallow clone, no remote or no target, or
+git older than 2.39; or another error, such as a name that is no commit.
+.TP
+.B 2
+Wrong arguments.
+.TP
+.B 3
+A base is in doubt or missing, or two branches are each other's base.
+.TP
+.B 4
+There is no base, as for a protected branch.
+.SH SEE ALSO
+.BR git\-leftovers (1),
+.BR git\-merge\-base (1)
+.PP
+https://github.com/rubenlr/workpot/blob/master/docs/git\-commands.md
