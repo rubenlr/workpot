@@ -7,6 +7,7 @@ use super::Request;
 use super::checks;
 use super::own;
 use super::plan::{Candidate, Note, Planner, Push, Skip, Source, local, own_upstream};
+use super::removed;
 use super::replay::Replay;
 use super::update::FromUpstream;
 use crate::base::Base;
@@ -134,7 +135,7 @@ impl Planner<'_> {
             .collect();
         let linear = local_only.iter().all(|commit| unlanded.contains(commit));
         let Some(&oldest) = local_only.first().filter(|_| linear) else {
-            return Ok(Some(Skip::Rewritten {
+            return Ok(Some(Skip::TargetCommits {
                 upstream: upstream.short_name(),
             }));
         };
@@ -480,33 +481,66 @@ impl Planner<'_> {
     /// Why a push could bring back what was taken off the upstream. Whatever replaced commits of
     /// the branch, such as an amend, a reset and a new commit, a rebase or a filter, can have
     /// made copies of them, so that is looked for in the tips that were replaced too. What a tip
-    /// holds is held by all that come after it, up to the next replacement.
+    /// holds is held by all that come after it, up to the next replacement. What was replaced
+    /// before the branch was put on what the upstream had does not count by itself: only when
+    /// a commit that would be pushed carries it.
     pub(super) fn copies_taken_off(
         &self,
         from: FromUpstream<'_>,
         theirs: Oid,
     ) -> Result<Option<Push>> {
-        let remote = from.upstream.remote.clone();
-        let mut tips = own::replaced(self.repo, from.branch)?;
-        if tips.is_empty() && !self.rebases_base() {
+        let own::Replaced { mut since, before } =
+            own::replaced(self.repo, from.branch, from.upstream)?;
+        if since.is_empty() && before.is_empty() && !self.rebases_base() {
             return Ok(None);
         }
-        tips.push(self.plan.start);
-        tips.sort_unstable();
-        tips.dedup();
-        for tip in tips {
+        let remote = from.upstream.remote.clone();
+        let taken = || Push::TakenOff {
+            remote: remote.clone(),
+        };
+        let unknowable = || Push::Unknowable {
+            remote: remote.clone(),
+            branch: from.branch.to_string(),
+        };
+        since.push(self.plan.start);
+        since.sort_unstable();
+        since.dedup();
+        for tip in since {
             let had = FromUpstream { tip, ..from };
             if had.was_taken_off(theirs)? {
-                return Ok(Some(Push::TakenOff { remote }));
+                return Ok(Some(taken()));
             }
             if had.may_have_been_removed(theirs)? {
-                return Ok(Some(Push::Unknowable {
-                    remote,
-                    branch: from.branch.to_string(),
-                }));
+                return Ok(Some(unknowable()));
             }
         }
-        Ok(None)
+        let (mut removed, mut maybe) = (Vec::new(), Vec::new());
+        for tip in before {
+            let had = FromUpstream { tip, ..from };
+            removed.extend(had.taken_off_commits(theirs)?);
+            maybe.extend(had.maybe_removed(theirs)?);
+        }
+        let pushed = self.to_be_pushed(from, theirs)?;
+        let targets = from.targets();
+        let back =
+            |commits: &[Oid]| removed::brought_back(self.repo, &pushed, commits, theirs, &targets);
+        Ok(if back(&removed)? {
+            Some(taken())
+        } else if back(&maybe)? {
+            Some(unknowable())
+        } else {
+            None
+        })
+    }
+
+    /// The commits of the branch that a push would add to the upstream, by what they are before
+    /// the run.
+    fn to_be_pushed(&self, from: FromUpstream<'_>, theirs: Oid) -> Result<Vec<Oid>> {
+        let mut hidden = from.targets();
+        hidden.push(theirs);
+        let mut pushed = own::walk(self.repo, self.plan.start, &hidden)?;
+        pushed.retain(|commit| !self.plan.left_out.iter().any(|out| out.commit == *commit));
+        Ok(pushed)
     }
 
     fn rebases_base(&self) -> bool {

@@ -125,6 +125,11 @@ impl fmt::Display for Skip {
                     )
                 }
             }
+            Self::TargetCommits { upstream } => write!(
+                f,
+                "it has commits of a branch that work lands on, which {0} does not have, and {0} has new commits, so a rebase would copy them; merge with `git catchup` instead",
+                shown_name(upstream)
+            ),
             Self::NoReflog => f.write_str(
                 "without reflogs it cannot be told which commits are its own; set core.logAllRefUpdates to true",
             ),

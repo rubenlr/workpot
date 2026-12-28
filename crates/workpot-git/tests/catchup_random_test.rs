@@ -44,6 +44,8 @@ struct History {
     commits: u32,
     /// What somebody else took off `feat` on the remote.
     removed: BTreeSet<String>,
+    /// The user took the remote version with `reset --hard`, and nothing was pushed since.
+    took: bool,
     log: Vec<String>,
     /// How often each kind of end was seen.
     seen: BTreeMap<&'static str, u32>,
@@ -68,6 +70,7 @@ impl History {
             random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             commits: 0,
             removed: BTreeSet::new(),
+            took: false,
             log: Vec::new(),
             seen: BTreeMap::new(),
         }
@@ -185,6 +188,60 @@ impl History {
             .collect()
     }
 
+    /// The user drops their own version for the one of the remote, and works on.
+    fn take_theirs(&mut self) {
+        self.git(&["fetch", "-q"]);
+        self.attempt(&["reset", "-q", "--hard", "origin/feat"]);
+        self.took = true;
+        self.commit();
+        if self.random.below(2) == 0 {
+            self.catch_up();
+        }
+    }
+
+    /// The user makes one commit of all they have on top of the remote version.
+    fn commit_again(&mut self) {
+        self.git(&["fetch", "-q"]);
+        self.attempt(&["reset", "-q", "--soft", "origin/feat"]);
+        self.commits += 1;
+        let message = format!("again {}", self.commits);
+        self.git(&["commit", "-q", "--allow-empty", "-m", &message]);
+        if self.random.below(2) == 0 {
+            self.catch_up();
+        }
+    }
+
+    /// Content that was taken off `feat`, and that no branch of `remote` has, is not in what a run
+    /// added to `feat`.
+    fn check_content(&self, remote: &BTreeMap<String, String>, on_remote: &BTreeSet<String>) {
+        let folder = &self.fixture.remote;
+        let gone: BTreeSet<String> = self
+            .removed
+            .iter()
+            .flat_map(|commit| self.fixture.introduced(folder, commit))
+            .collect();
+        let there: BTreeSet<String> = remote
+            .values()
+            .flat_map(|tip| self.fixture.contents(folder, tip))
+            .collect();
+        let mut had = BTreeSet::new();
+        for tip in remote.values() {
+            had.extend(self.reachable(folder, tip));
+        }
+        for commit in on_remote.difference(&had) {
+            let back: Vec<String> = self
+                .fixture
+                .introduced(folder, commit)
+                .into_iter()
+                .filter(|blob| gone.contains(blob) && !there.contains(blob))
+                .collect();
+            self.check(
+                back.is_empty(),
+                &format!("removed content is back: {back:?}"),
+            );
+        }
+    }
+
     fn step(&mut self) {
         match self.random.below(100) {
             0..16 => self.commit(),
@@ -219,6 +276,8 @@ impl History {
                     self.log.push(format!("write {name}"));
                 }
             }
+            74..79 => self.take_theirs(),
+            79..83 => self.commit_again(),
             _ => self.catch_up(),
         }
     }
@@ -345,6 +404,7 @@ impl History {
             back.is_empty(),
             &format!("removed commits are back: {back:?}"),
         );
+        self.check_content(&remote, &on_remote);
         for (name, text) in &own {
             let after = fs::read_to_string(self.fixture.work.join(name)).ok();
             self.check(after.as_ref() == Some(text), &format!("{name} changed"));
@@ -388,6 +448,10 @@ impl History {
             Outcome::Stale(why) => panic!("{why}"),
         };
         *self.seen.entry(end).or_default() += 1;
+        if end == "pushed" && self.took {
+            *self.seen.entry("pushed after reset --hard").or_default() += 1;
+            self.took = false;
+        }
         // The user takes what is on the remote, or the branch would be skipped from now on.
         let gives_in = ["removed", "conflict"].contains(&end) && self.random.below(2) == 0;
 
@@ -465,6 +529,7 @@ fn random_histories_lose_nothing_and_bring_nothing_back() {
         "conflict",
         "in the way",
         "failed",
+        "pushed after reset --hard",
     ] {
         assert!(seen.contains_key(end), "no run ended as {end}: {seen:?}");
     }

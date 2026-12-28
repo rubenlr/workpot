@@ -1653,7 +1653,7 @@ fn commits_of_a_target_on_top_of_the_upstream_are_not_copied_by_the_update() {
 
     assert!(matches!(
         skipped(&fixture, How::default()),
-        Skip::Rewritten { .. }
+        Skip::TargetCommits { .. }
     ));
 }
 
@@ -1768,4 +1768,287 @@ fn a_second_run_in_the_same_work_tree_waits_for_no_one_and_changes_nothing() {
             "another `git catchup` is at work here".to_string()
         ))
     );
+}
+
+const SECRET: &str = "the first secret line\nthe second secret line\n";
+
+/// `feat` with what `work` committed, pushed, which a colleague then took off the remote again,
+/// and fetched here. Returns the removed tip.
+fn taken_off_there(work: impl FnOnce(&Fixture)) -> (Fixture, String) {
+    let fixture = feature();
+    let kept = rev(&fixture, "HEAD");
+    work(&fixture);
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    let removed = rev(&fixture, "HEAD");
+    elsewhere(&fixture, "feat", |git| {
+        git(&["reset", "-q", "--hard", &kept]);
+        git(&["push", "-q", "--force", "origin", "feat"]);
+    });
+    fixture.git(&["fetch", "-q"]);
+    (fixture, removed)
+}
+
+fn secret(fixture: &Fixture) {
+    commit_text(fixture, "secret", SECRET, "secret");
+}
+
+/// What a run makes of the branch after `then`, pushed plainly and with the lease of a rebase:
+/// whether the push went through, which it must not do partly.
+fn pushes(work: fn(&Fixture), then: impl Fn(&Fixture, &str)) -> [bool; 2] {
+    [false, true].map(|rebase| {
+        let (fixture, removed) = taken_off_there(work);
+        then(&fixture, &removed);
+        let before = on_remote(&fixture, "feat");
+        let (plan, outcome) = if rebase {
+            main_moves(&fixture, "theirs-on-main", "main");
+            catchup(&fixture, LEASE)
+        } else {
+            merging(&fixture, true)
+        };
+        let pushed = *done(&outcome) == Pushed::Done;
+        if pushed {
+            assert_eq!(on_remote(&fixture, "feat"), rev(&fixture, "HEAD"));
+        } else {
+            // A rebase can find it before the push does, and then leaves the branch as it is.
+            let remote = "origin".to_string();
+            assert!(
+                matches!(plan.skip, Some(Skip::Removed { .. }))
+                    || plan.push == Push::TakenOff { remote },
+                "rebase: {rebase}: {:?} {:?}",
+                plan.skip,
+                plan.push
+            );
+            assert_eq!(on_remote(&fixture, "feat"), before);
+        }
+        pushed
+    })
+}
+
+const PUSHED: [bool; 2] = [true, true];
+const REFUSED: [bool; 2] = [false, false];
+
+fn reset(fixture: &Fixture, how: &str) {
+    fixture.git(&["reset", "-q", how, "origin/feat"]);
+}
+
+#[test]
+fn new_work_is_pushed_after_the_removal_was_taken_with_a_hard_reset() {
+    let pushed = pushes(secret, |fixture, _| {
+        reset(fixture, "--hard");
+        commit_text(fixture, "new", "unrelated new work", "new");
+    });
+
+    assert_eq!(pushed, PUSHED);
+}
+
+#[test]
+fn new_work_is_pushed_after_a_rebase_of_another_computer_was_taken_with_a_hard_reset() {
+    for rebase in [false, true] {
+        let fixture = feature();
+        commit_text(&fixture, "more", "more of my own work", "more");
+        fixture.git(&["push", "-q", "origin", "feat"]);
+        main_moves(&fixture, "newer", "newer main");
+        elsewhere(&fixture, "feat", |git| {
+            git(&["rebase", "-q", "origin/main"]);
+            git(&["push", "-q", "--force", "origin", "feat"]);
+        });
+        fixture.git(&["fetch", "-q"]);
+        reset(&fixture, "--hard");
+        commit_text(&fixture, "more", "more of my own work, and on", "on");
+
+        // A new commit on the base would make --rebase replay what was not made here: skipped.
+        let (_, outcome) = if rebase {
+            catchup(&fixture, LEASE)
+        } else {
+            merging(&fixture, true)
+        };
+
+        assert_eq!(*done(&outcome), Pushed::Done, "rebase: {rebase}");
+        assert_eq!(on_remote(&fixture, "feat"), rev(&fixture, "HEAD"));
+    }
+}
+
+#[test]
+fn new_work_is_pushed_when_the_upstream_has_moved_on_since_the_reset() {
+    let pushed = pushes(secret, |fixture, _| {
+        reset(fixture, "--hard");
+        commit_text(fixture, "new", "unrelated new work", "new");
+        // Apart from the reflog entry of the reset, the upstream is not at that tip any more.
+        std::thread::sleep(Duration::from_millis(1100));
+        their_commit(fixture, "feat", "theirs", "theirs", "theirs");
+    });
+
+    assert_eq!(pushed, PUSHED);
+}
+
+#[test]
+fn removed_content_that_was_reset_softly_and_committed_again_is_not_pushed() {
+    for message in ["secret", "another message"] {
+        let pushed = pushes(secret, |fixture, _| {
+            reset(fixture, "--soft");
+            fixture.git(&["commit", "-q", "-m", message]);
+        });
+
+        assert_eq!(pushed, REFUSED, "{message}");
+    }
+}
+
+#[test]
+fn removed_content_is_not_pushed_with_one_more_file() {
+    let pushed = pushes(secret, |fixture, _| {
+        reset(fixture, "--soft");
+        write(fixture, "new", "unrelated new work");
+        fixture.git(&["add", "-A"]);
+        fixture.git(&["commit", "-q", "-m", "both"]);
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn removed_files_are_not_pushed_spread_over_two_commits() {
+    let two = |fixture: &Fixture| {
+        write(fixture, "one", "one");
+        write(fixture, "two", "two");
+        fixture.git(&["add", "-A"]);
+        fixture.git(&["commit", "-q", "-m", "secrets"]);
+    };
+    let pushed = pushes(two, |fixture, _| {
+        reset(fixture, "--mixed");
+        for file in ["one", "two"] {
+            fixture.git(&["add", "--", file]);
+            fixture.git(&["commit", "-q", "-m", file]);
+        }
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn removed_lines_are_not_pushed_in_a_file_that_was_edited() {
+    let pushed = pushes(secret, |fixture, _| {
+        reset(fixture, "--hard");
+        for line in SECRET.lines() {
+            commit_text(fixture, "secret", &format!("new\n  {line}\n"), line);
+        }
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn a_cherry_pick_of_a_removed_commit_is_not_pushed() {
+    let pushed = pushes(secret, |fixture, removed| {
+        reset(fixture, "--hard");
+        fixture.git(&["cherry-pick", removed]);
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn the_message_author_and_date_of_a_removed_commit_are_not_pushed_again() {
+    let pushed = pushes(secret, |fixture, removed| {
+        reset(fixture, "--hard");
+        write(fixture, "new", "unrelated new work");
+        fixture.git(&["add", "-A"]);
+        fixture.git(&["commit", "-q", "-C", removed]);
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn new_work_in_a_file_of_a_removed_commit_is_pushed_without_its_lines() {
+    let pushed = pushes(secret, |fixture, _| {
+        reset(fixture, "--hard");
+        commit_text(fixture, "secret", "a file of the same name, new", "new");
+    });
+
+    assert_eq!(pushed, PUSHED);
+}
+
+#[test]
+fn a_removed_deletion_is_not_made_again() {
+    let delete = |fixture: &Fixture| {
+        fixture.git(&["rm", "-q", "mine"]);
+        fixture.git(&["commit", "-q", "-m", "delete"]);
+    };
+    let pushed = pushes(delete, |fixture, _| {
+        reset(fixture, "--hard");
+        fixture.git(&["rm", "-q", "mine"]);
+        fixture.git(&["commit", "-q", "-m", "delete once more"]);
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn a_removed_change_of_mode_is_not_made_again() {
+    let executable = |fixture: &Fixture| {
+        fixture.git(&["update-index", "--chmod=+x", "mine"]);
+        fixture.git(&["commit", "-q", "-m", "executable"]);
+        fixture.git(&["checkout", "-q", "--", "mine"]);
+    };
+    let pushed = pushes(executable, |fixture, _| {
+        reset(fixture, "--hard");
+        fixture.git(&["update-index", "--chmod=+x", "mine"]);
+        fixture.git(&["commit", "-q", "-m", "once more"]);
+        fixture.git(&["checkout", "-q", "--", "mine"]);
+    });
+
+    assert_eq!(pushed, REFUSED);
+}
+
+#[test]
+fn what_the_upstream_has_of_a_removed_commit_is_no_sign() {
+    let fixture = feature();
+    commit_text(&fixture, "more", "more of my own work", "more");
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    // Replaced on another computer: the commit is gone, and its content is there.
+    their_amend(&fixture, "feat", "said otherwise");
+    fixture.git(&["fetch", "-q"]);
+    reset(&fixture, "--hard");
+    commit_text(
+        &fixture,
+        "copy",
+        "more of my own work",
+        "a copy of the file",
+    );
+    commit_text(&fixture, "more", "something else now", "without the line");
+    let both = "on top of it\nmore of my own work";
+    commit_text(&fixture, "more", both, "with the line again");
+
+    let (_, outcome) = merging(&fixture, true);
+
+    assert_eq!(*done(&outcome), Pushed::Done);
+    assert_eq!(on_remote(&fixture, "feat"), rev(&fixture, "HEAD"));
+}
+
+#[test]
+fn without_a_reset_an_amend_that_says_it_all_otherwise_stays_refused() {
+    let fixture = feature();
+    let kept = rev(&fixture, "HEAD");
+    secret(&fixture);
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    write(&fixture, "secret", "in other words");
+    fixture.git(&["commit", "-q", "-a", "--amend", "-m", "reworded"]);
+    elsewhere(&fixture, "feat", |git| {
+        git(&["reset", "-q", "--hard", &kept]);
+        git(&["push", "-q", "--force", "origin", "feat"]);
+    });
+
+    let (plan, outcome) = merging(&fixture, true);
+
+    let remote = "origin".to_string();
+    assert_eq!(plan.push, Push::TakenOff { remote });
+    assert_eq!(*done(&outcome), Pushed::Not);
+    assert_eq!(on_remote(&fixture, "feat"), kept);
+}
+
+fn their_amend(fixture: &Fixture, branch: &str, message: &str) {
+    elsewhere(fixture, branch, |git| {
+        git(&["commit", "-q", "--amend", "-m", message]);
+        git(&["push", "-q", "--force", "origin", branch]);
+    });
 }

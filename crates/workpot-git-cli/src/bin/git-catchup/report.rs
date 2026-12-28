@@ -520,6 +520,7 @@ fn reason(skip: &Skip) -> &'static str {
         Skip::Unrelated { .. } => "no-common-history",
         Skip::InTheWay(_) => "in-the-way",
         Skip::Conflict { .. } => "conflict",
+        Skip::TargetCommits { .. } => "target-commits",
         Skip::NoReflog => "no-reflog",
         Skip::Elsewhere(_) => "checked-out-elsewhere",
         Skip::SeveralBases(_) => "several-bases",

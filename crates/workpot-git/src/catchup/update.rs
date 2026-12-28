@@ -93,11 +93,16 @@ impl FromUpstream<'_> {
     /// oldest entry created it, other than by a push from here, and the branch had commits by
     /// then that `theirs_tip` and the targets do not have.
     pub(super) fn may_have_been_removed(&self, theirs_tip: Oid) -> Result<bool> {
+        Ok(!self.maybe_removed(theirs_tip)?.is_empty())
+    }
+
+    /// The commits that [`Self::may_have_been_removed`] is about.
+    pub(super) fn maybe_removed(&self, theirs_tip: Oid) -> Result<Vec<Oid>> {
         let Some(first) = reflog::entries(self.repo, &self.upstream.tracking)?.pop() else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         if !first.old.is_zero() || first.message == BY_PUSH {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let mut hidden = self.targets();
         hidden.push(theirs_tip);
@@ -109,12 +114,13 @@ impl FromUpstream<'_> {
             .is_some_and(|entry| entry.old.is_zero() || entry.time <= first.time);
         if !reaches_back {
             let history = self.repo.history();
+            let mut removed = Vec::new();
             for commit in open {
                 if history.find_commit(commit)?.time().seconds() <= first.time {
-                    return Ok(true);
+                    removed.push(commit);
                 }
             }
-            return Ok(false);
+            return Ok(removed);
         }
         let tips: Vec<Oid> = log
             .iter()
@@ -123,7 +129,10 @@ impl FromUpstream<'_> {
             .filter(|tip| self.repo.has_commit(*tip))
             .collect();
         let had: HashSet<Oid> = self.walk(&tips, &hidden)?.into_iter().collect();
-        Ok(open.iter().any(|commit| had.contains(commit)))
+        Ok(open
+            .into_iter()
+            .filter(|commit| had.contains(commit))
+            .collect())
     }
 
     /// Every change that the reflog of the remote-tracking branch knows, and the one of this
@@ -161,6 +170,16 @@ impl FromUpstream<'_> {
     /// Whether a change that was no push from here took commits off the remote branch that the
     /// local one still has. Commits that a target has come with the bases anyway.
     fn taken_off(&self, changes: &[Change], theirs: Oid) -> Result<bool> {
+        Ok(!self.commits_taken_off(changes, theirs)?.is_empty())
+    }
+
+    /// The commits of [`Self::tip`] that [`Self::was_taken_off`] is about.
+    pub(super) fn taken_off_commits(&self, theirs: Oid) -> Result<Vec<Oid>> {
+        self.commits_taken_off(&self.changes()?, theirs)
+    }
+
+    fn commits_taken_off(&self, changes: &[Change], theirs: Oid) -> Result<Vec<Oid>> {
+        let mut taken = Vec::new();
         for &Change { old, new, pushed } in changes {
             // Without the old tip, nothing local can depend on what it had.
             if pushed || !self.repo.has_commit(old) {
@@ -177,11 +196,11 @@ impl FromUpstream<'_> {
             }
             for commit in self.walk(&[old], &hidden)? {
                 if self.repo.contains(self.tip, commit)? {
-                    return Ok(true);
+                    taken.push(commit);
                 }
             }
         }
-        Ok(false)
+        Ok(taken)
     }
 
     /// Whether every local commit was on the remote once, as after a rebase on another computer.
@@ -207,7 +226,7 @@ impl FromUpstream<'_> {
         Ok(self.walk(&tips, &[self.tip])?.into_iter().collect())
     }
 
-    fn targets(&self) -> Vec<Oid> {
+    pub(super) fn targets(&self) -> Vec<Oid> {
         self.branches.targets.iter().map(|t| t.tip).collect()
     }
 

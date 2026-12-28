@@ -51,6 +51,8 @@ to replay are its own, and when a commit would be left out that may not be.
 A commit may be left out when the base has it, when the new base has exactly the
 same change, or when it belongs to a parent that has landed or that was amended or
 rebased.
+It is also skipped when it has commits of a target that its upstream does not
+have and the upstream has new commits.
 .PP
 On a conflict, and when the result is not what replaying the commits gives, for
 example because a hook changed a message, the branch goes back to the commit it
@@ -80,6 +82,14 @@ A removal whose reflog entry has expired
 A branch is not pushed when commits that one of its replaced tips had, for
 example before an amend, a reset or a rebase, were removed from the upstream:
 a copy would bring one back.
+Once the branch was put on a tip of its upstream with nothing of its own on top,
+as with
+.BR "git reset" ,
+what was replaced before counts only when a commit to push has the content of a
+file that a removed commit added or changed, its deletion or change of mode, a
+line of 12 characters or more that it added to the same text file, or its
+author, author date and message, and neither the upstream nor a target has that.
+Removed work that is written again in another way is not recognised.
 .TP
 .B \-\-rebase
 Rebase instead of merging.

@@ -103,17 +103,40 @@ pub(super) fn commits(
 
 /// The tips that the branch had and that the change after them did not keep, as after an amend,
 /// a reset, a rebase or a filter. Without those that are pruned.
-pub(super) fn replaced(repo: &Repo, name: &str) -> Result<Vec<Oid>> {
-    let mut tips = Vec::new();
+#[derive(Default)]
+pub(super) struct Replaced {
+    /// What they hold counts: the branch can still have copies of it.
+    pub(super) since: Vec<Oid>,
+    /// Replaced before, or when, the branch was last put on a tip of its own upstream, with
+    /// nothing of its own on top.
+    pub(super) before: Vec<Oid>,
+}
+
+pub(super) fn replaced(repo: &Repo, name: &str, upstream: &Upstream) -> Result<Replaced> {
+    let theirs = reflog::entries(repo, &upstream.tracking)?;
+    // What the upstream was at when the branch was moved, or is now.
+    let on_upstream = |entry: &Entry| {
+        let then = theirs.iter().find(|change| change.time <= entry.time);
+        !entry.made_commit()
+            && (upstream.tip == Some(entry.new) || then.is_some_and(|t| t.new == entry.new))
+    };
+    let mut replaced = Replaced::default();
+    let mut adopted = false;
     for entry in log(repo, name)? {
+        adopted |= on_upstream(&entry);
         if !repo.has_commit(entry.old) {
             continue;
         }
         if !repo.has_commit(entry.new) || !repo.contains(entry.new, entry.old)? {
+            let tips = if adopted {
+                &mut replaced.before
+            } else {
+                &mut replaced.since
+            };
             tips.push(entry.old);
         }
     }
-    Ok(tips)
+    Ok(replaced)
 }
 
 /// Whether a rebase of the branch took `commit` off it, and nothing but commits, amends and

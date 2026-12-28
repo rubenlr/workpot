@@ -46,6 +46,35 @@ pub struct Fixture {
 }
 
 impl Fixture {
+    /// The content that `commit` of `folder` brought: the files it added or changed.
+    #[allow(dead_code)]
+    pub fn introduced(&self, folder: &std::path::Path, commit: &str) -> Vec<String> {
+        let args = [
+            "diff-tree",
+            "-r",
+            "--root",
+            "--no-commit-id",
+            "--no-renames",
+        ];
+        self.git_in(folder, &[&args[..], &[commit]].concat())
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace().skip(2);
+                let (old, new) = (fields.next()?, fields.next()?);
+                (old != new && new.bytes().any(|byte| byte != b'0')).then(|| new.to_string())
+            })
+            .collect()
+    }
+
+    /// The content of all files that `rev` of `folder` has.
+    #[allow(dead_code)]
+    pub fn contents(&self, folder: &std::path::Path, rev: &str) -> Vec<String> {
+        self.git_in(folder, &["ls-tree", "-r", "--format=%(objectname)", rev])
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     /// `main` with one commit, pushed, and `origin/HEAD` set by the clone.
     pub fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");

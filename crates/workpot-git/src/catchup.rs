@@ -13,6 +13,7 @@ mod checks; // The state of the work tree, and what is in the way of a merge.
 mod own; // Which commits are the branch's own, as the reflogs say.
 mod plan; // What would happen.
 mod rebase; // The plan of a rebase: what is replayed and what is left out.
+mod removed;
 mod replay; // A rebase, and the proof that nothing got lost in it.
 mod run; // Doing it.
 mod simulate; // Merges that change nothing.

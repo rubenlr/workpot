@@ -71,6 +71,10 @@ struct History {
     rewritten: BTreeSet<String>,
     /// What somebody else took off `feat` on the remote.
     removed: BTreeSet<String>,
+    /// The commits that `feat` had here, as long as its reflog tells of them.
+    had: BTreeSet<String>,
+    /// The user took the remote version with `reset --hard`, and nothing was pushed since.
+    took: bool,
     log: Vec<String>,
     seen: BTreeMap<String, u32>,
 }
@@ -109,6 +113,8 @@ impl History {
             squashed: BTreeSet::new(),
             rewritten: BTreeSet::new(),
             removed: BTreeSet::new(),
+            had: BTreeSet::new(),
+            took: false,
             log: vec![format!("seed {seed}")],
             seen: BTreeMap::new(),
         };
@@ -385,7 +391,81 @@ impl History {
         self.git(&["switch", "-q", "--no-overwrite-ignore", "feat"]);
     }
 
+    /// The user drops their own version for the one of the remote, and works on.
+    fn take_theirs(&mut self) {
+        if !self.on_feat() || !self.remote_has("feat") {
+            return;
+        }
+        self.git(&["fetch", "-q"]);
+        self.attempt(&["reset", "-q", "--hard", "origin/feat"]);
+        self.took = true;
+        self.commit();
+        if self.random.one_in(2) {
+            self.catch_up();
+        }
+    }
+
+    /// The user makes one commit of all they have on top of the remote version.
+    fn commit_again(&mut self) {
+        if !self.on_feat() || !self.remote_has("feat") {
+            return;
+        }
+        self.git(&["fetch", "-q"]);
+        self.attempt(&["reset", "-q", "--soft", "origin/feat"]);
+        self.commits += 1;
+        let message = format!("again {}", self.commits);
+        self.git(&["commit", "-q", "--allow-empty", "-m", &message]);
+        if self.random.one_in(2) {
+            self.catch_up();
+        }
+    }
+
+    fn remember(&mut self) {
+        let had = self.fixture.git(&["rev-list", "refs/heads/feat"]);
+        self.had.extend(had.lines().map(str::to_string));
+    }
+
+    /// Content that was taken off `feat` after the branch had it here, and that no branch of the
+    /// remote has, is not in what a run added to `feat`.
+    fn check_content(&self, before: &Before) {
+        let folder = &self.fixture.remote;
+        let gone: BTreeSet<String> = self
+            .had
+            .iter()
+            .filter(|commit| {
+                let subject = self
+                    .fixture
+                    .git(&["log", "-1", "--format=%s", commit.as_str()]);
+                self.removed.contains(&subject)
+            })
+            .flat_map(|commit| self.fixture.introduced(&self.fixture.work, commit))
+            .collect();
+        let there: BTreeSet<String> = before
+            .remote
+            .values()
+            .flat_map(|tip| self.fixture.contents(folder, tip))
+            .collect();
+        let tips: Vec<&str> = before.remote.values().map(String::as_str).collect();
+        let added = self.fixture.git_in(
+            folder,
+            &[&["rev-list", "feat", "--not"][..], &tips[..]].concat(),
+        );
+        for commit in added.lines() {
+            let back: Vec<String> = self
+                .fixture
+                .introduced(folder, commit)
+                .into_iter()
+                .filter(|blob| gone.contains(blob) && !there.contains(blob))
+                .collect();
+            self.check(
+                back.is_empty(),
+                &format!("removed content is back: {back:?}"),
+            );
+        }
+    }
+
     fn step(&mut self) {
+        self.remember();
         match self.random.below(100) {
             0..10 => {
                 self.commit();
@@ -442,6 +522,8 @@ impl History {
                 }
             }
             71 => {
+                // What only the reflog told of is forgotten with it.
+                self.had.clear();
                 if self.random.one_in(2) {
                     self.git(&["reflog", "expire", "--expire=all", "refs/heads/feat"]);
                 } else if self.fixture.work.join(".git/logs/refs/heads/feat").exists() {
@@ -457,6 +539,8 @@ impl History {
                     self.log.push(format!("write {name}"));
                 }
             }
+            79..84 => self.take_theirs(),
+            84..87 => self.commit_again(),
             _ => self.catch_up(),
         }
     }
@@ -555,6 +639,18 @@ impl History {
             .collect()
     }
 
+    /// Whether `copy` has each file that `commit` changed as `commit` left it: so it is when the
+    /// new base had a part of a commit that was made of all there was after a `reset --soft`.
+    fn same_files(&self, commit: &str, copy: &str) -> bool {
+        self.fixture
+            .git(&["show", "--format=", "--name-only", "--no-renames", commit])
+            .lines()
+            .all(|file| {
+                let at = |rev: &str| self.fixture.git(&["ls-tree", rev, "--", file]);
+                at(copy) == at(commit)
+            })
+    }
+
     fn check(&self, holds: bool, wrong: &str) {
         assert!(holds, "{wrong}\n  {}", self.log.join("\n  "));
     }
@@ -591,6 +687,7 @@ impl History {
         // When its fetch changed what is known of the remote, the run after it knows less: a
         // parent that the fetch has pruned is remembered by that run only.
         let comparable = tracking(self) == known;
+        self.remember();
         let before = self.look();
         let (repo, plan) = self.plan(mode);
         if comparable {
@@ -763,7 +860,8 @@ impl History {
                 ]);
                 let same = copy.lines().any(|copy| {
                     self.fixture.git(&["log", "-1", "--format=%s", copy]) == *subject
-                        && self.change(copy) == self.change(commit)
+                        && (self.change(copy) == self.change(commit)
+                            || subject.starts_with("again ") && self.same_files(commit, copy))
                 });
                 self.check(
                     same || left_subjects.contains(subject),
@@ -811,6 +909,7 @@ impl History {
         if self.remote_has("feat") {
             let on_feat = self.subjects(&self.fixture.remote, &["feat"]);
             if pushed {
+                self.check_content(before);
                 for subject in before.on_feat.iter().filter(|s| s.starts_with('t')) {
                     self.check(
                         on_feat.contains(subject)
@@ -911,6 +1010,10 @@ impl History {
                 ..
             }
         ) {
+            if self.took {
+                self.count("pushed after reset --hard");
+                self.took = false;
+            }
             self.count(match plan.push {
                 Push::Lease { .. } => "pushed with lease",
                 _ => "pushed",
@@ -989,6 +1092,7 @@ fn random_histories_lose_nothing_in_a_rebase() {
         "failed",
         "skip Uncertain",
         "skip NeedsLease",
+        "pushed after reset --hard",
     ] {
         assert!(seen.contains_key(end), "no run ended as {end}: {seen:?}");
     }

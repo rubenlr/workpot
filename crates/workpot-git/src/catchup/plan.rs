@@ -86,6 +86,12 @@ pub enum Skip {
         /// Finished branches that the base takes the place of.
         finished: Vec<String>,
     },
+    /// The branch has commits that a target has and its upstream does not, such as after a
+    /// fast-forward to `main`, and the upstream has new commits: a rebase onto it would copy
+    /// them.
+    TargetCommits {
+        upstream: String,
+    },
     /// `--rebase` needs the reflogs to tell which commits are the branch's own.
     NoReflog,
     /// Another worktree, in this folder, has the branch checked out, or is rebasing it.
