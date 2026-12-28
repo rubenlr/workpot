@@ -1,7 +1,7 @@
 //! Merges as git will do them, with the config, the attributes and the merge drivers of the user,
 //! and without a change to the repository: what they write goes to an object folder of its own.
 
-use super::checks::{at_top, paths};
+use super::checks::{git_at_top, paths};
 use crate::repo::{Repo, failure, stdout_of};
 use crate::sandbox::quoted;
 use crate::{Oid, Result};
@@ -29,7 +29,7 @@ impl Simulation {
     }
 
     fn git(&self, repo: &Repo) -> Command {
-        let mut command = at_top(repo, repo.git());
+        let mut command = git_at_top(repo);
         command
             .env("GIT_OBJECT_DIRECTORY", self.objects.path())
             .env(

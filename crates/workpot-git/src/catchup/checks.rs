@@ -1,12 +1,16 @@
 //! The state of the work tree, and the files that a merge or the way back would overwrite.
 
 use crate::repo::{Repo, failure, stdout_of};
+use crate::unattended::printable_line;
 use crate::{Error, Result};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Before a git command that writes the work tree: submodules stay as they are.
+pub(super) const KEEP_SUBMODULES: [&str; 2] = ["-c", "submodule.recurse=false"];
 
 /// What the git directory of this work tree holds while an operation is not finished.
 const IN_PROGRESS: [(&str, &str); 7] = [
@@ -50,6 +54,11 @@ pub(super) fn at_top(repo: &Repo, mut command: Command) -> Command {
     command
 }
 
+/// The user's git, without questions, at the top of the work tree.
+pub(super) fn git_at_top(repo: &Repo) -> Command {
+    at_top(repo, repo.git())
+}
+
 /// The paths that `git ... -z` prints.
 pub(super) fn paths(printed: &[u8]) -> Vec<PathBuf> {
     printed
@@ -62,7 +71,7 @@ pub(super) fn paths(printed: &[u8]) -> Vec<PathBuf> {
 /// The tracked files that are changed or staged. Changes inside a submodule do not count: a
 /// merge does not touch them.
 pub(super) fn changed(repo: &Repo) -> Result<Vec<PathBuf>> {
-    let mut command = at_top(repo, repo.git());
+    let mut command = git_at_top(repo);
     command.args([
         "status",
         "--porcelain=v1",
@@ -81,8 +90,8 @@ pub(super) fn changed(repo: &Repo) -> Result<Vec<PathBuf>> {
 /// The files whose changes git does not look at: `--assume-unchanged` and `--skip-worktree`. In a
 /// sparse checkout, a file that is not there is no change.
 pub(super) fn hidden(repo: &Repo) -> Result<Vec<PathBuf>> {
-    let sparse = config_flag(repo, "core.sparsecheckout")?;
-    let mut command = at_top(repo, repo.git());
+    let sparse = repo.config_flag("core.sparsecheckout")?;
+    let mut command = git_at_top(repo);
     command.args(["ls-files", "-v", "-z"]);
     let printed = stdout_of(&mut command)?;
     let top = repo.work_tree().unwrap_or(Path::new("."));
@@ -107,23 +116,15 @@ pub(super) fn keeps_reflogs(repo: &Repo) -> Result<bool> {
     }))
 }
 
-fn config_flag(repo: &Repo, key: &str) -> Result<bool> {
-    match repo.history().config()?.get_bool(key) {
-        Ok(value) => Ok(value),
-        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
-
 /// Which of `incoming`, files that git is about to create, would replace something that is not
 /// tracked. Git does that without a word to an ignored file.
 pub(super) fn in_the_way(repo: &Repo, incoming: &[PathBuf]) -> Result<Vec<PathBuf>> {
     if incoming.is_empty() {
         return Ok(Vec::new());
     }
-    let mut command = at_top(repo, repo.git());
+    let mut command = git_at_top(repo);
     command.args(["ls-files", "-z"]);
-    let ignore_case = config_flag(repo, "core.ignorecase")?;
+    let ignore_case = repo.config_flag("core.ignorecase")?;
     let tracked = Tracked {
         top: repo.work_tree().unwrap_or(Path::new(".")),
         ignore_case,
@@ -141,6 +142,14 @@ pub(super) fn in_the_way(repo: &Repo, incoming: &[PathBuf]) -> Result<Vec<PathBu
         }
     }
     Ok(found)
+}
+
+/// Why git must not create `incoming`: the first of them that is in the way.
+pub(super) fn first_in_the_way(repo: &Repo, incoming: &[PathBuf]) -> Result<Option<String>> {
+    Ok(in_the_way(repo, incoming)?.first().map(|path| {
+        let path = printable_line(&path.to_string_lossy());
+        format!("{path} is in the way")
+    }))
 }
 
 /// As the file system compares it.

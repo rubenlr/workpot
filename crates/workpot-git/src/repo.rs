@@ -1,7 +1,7 @@
 //! The repository that a command works on.
 
 use crate::unattended::{forbid_questions, git, prepare_git_command, printable};
-use crate::{Error, Result};
+use crate::{Error, Oid, Result};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,20 @@ impl Repo {
     /// For reading commits and reflogs without a process each.
     pub(crate) fn history(&self) -> &git2::Repository {
         &self.history
+    }
+
+    /// Whether `commit` is `tip`, or one of those before it.
+    pub(crate) fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
+        Ok(tip == commit || self.history.graph_descendant_of(tip, commit)?)
+    }
+
+    /// A yes or no of the config. No when it is not set.
+    pub(crate) fn config_flag(&self, key: &str) -> Result<bool> {
+        match self.history.config()?.get_bool(key) {
+            Ok(value) => Ok(value),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The standard output of a git command that only reads.

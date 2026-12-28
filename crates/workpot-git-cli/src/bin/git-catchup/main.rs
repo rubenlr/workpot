@@ -8,23 +8,12 @@ use report::Report;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 use workpot_git::branches::Branches;
-use workpot_git::catchup::{Outcome, Plan, Push, Pushed, Request, Runner, Session, Skip, execute};
-use workpot_git::fetch::{Asking, Unfetched, fetch_all};
+use workpot_git::catchup::{Outcome, Plan, Pushed, Request, Runner, Session, Skip, execute};
+use workpot_git::fetch::Unfetched;
 use workpot_git::repo::Repo;
-use workpot_git::unattended::{Patience, printable, printable_line};
 use workpot_git_cli::interrupt::Interrupts;
-use workpot_git_cli::{say, say_error, start_folder};
-
-/// For a fetch that no user waits for.
-const FETCH_LIMIT: Duration = Duration::from_secs(120);
-
-/// The exit code for a base that is not sure.
-const AMBIGUOUS: u8 = 3;
-
-/// The exit code when there is no base.
-const NO_BASE: u8 = 4;
+use workpot_git_cli::{AMBIGUOUS, NO_BASE, fetch, say, say_error, start_folder};
 
 /// Bring the current branch up to date: update it from its upstream, then merge its bases into
 /// it. A merge that fails is undone, and nothing is pushed without --push
@@ -106,33 +95,9 @@ fn exit_code(plan: &Plan, outcome: Option<&Outcome>, unfetched: &[Unfetched]) ->
         Some(Outcome::Done { pushed, .. }) => matches!(pushed, Pushed::Failed(_)),
         None => false,
     };
-    let not_pushed = !matches!(
-        plan.push,
-        Push::NotAsked | Push::To { .. } | Push::UpToDate { .. }
-    );
-    if failed || not_pushed || !unfetched.is_empty() {
+    if failed || plan.push.refused() || !unfetched.is_empty() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }
-}
-
-fn fetch(repo: &Repo, at_terminal: bool) -> anyhow::Result<Vec<Unfetched>> {
-    let asking = if at_terminal {
-        Asking::User
-    } else {
-        Asking::Nobody(Patience {
-            limit: FETCH_LIMIT,
-            wanted: &|| true,
-        })
-    };
-    let unfetched = fetch_all(repo, asking)?;
-    for failed in &unfetched {
-        say(&format!(
-            "warning: cannot fetch {}, so what is known of it may be old: {}",
-            printable_line(&failed.remote),
-            printable(&failed.reason)
-        ));
-    }
-    Ok(unfetched)
 }

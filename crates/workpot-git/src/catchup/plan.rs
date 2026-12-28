@@ -2,7 +2,7 @@
 
 use super::checks;
 use super::simulate::{Merged, Simulation};
-use super::update::{Behind, Update};
+use super::update::{FromUpstream, Update};
 use super::{Request, Session};
 use crate::base::{Answer, Base, Choice, Finder, Found, Status};
 use crate::branches::{Branches, LocalBranch};
@@ -33,8 +33,6 @@ pub struct Step {
     pub fast_forward: bool,
     /// What git is given: a name that it reads as this ref, for the message of the merge.
     pub(super) written: String,
-    /// The finished branches that this base takes the place of.
-    pub(super) finished: Vec<String>,
     /// The tree that the branch has after the step, as simulated.
     pub(super) tree: Oid,
 }
@@ -110,6 +108,17 @@ pub enum Push {
     },
 }
 
+impl Push {
+    /// Whether a push was asked for and does not happen.
+    #[must_use]
+    pub fn refused(&self) -> bool {
+        !matches!(
+            self,
+            Self::NotAsked | Self::To { .. } | Self::UpToDate { .. }
+        )
+    }
+}
+
 /// What a run does with the current branch.
 pub struct Plan {
     /// `None` while a rebase or a bisect has `HEAD` detached.
@@ -132,6 +141,17 @@ struct Sofar {
     tip: Oid,
     /// The commits of the repository that it has.
     has: Vec<Oid>,
+}
+
+/// A commit that the plan can merge next, before it is simulated.
+struct Candidate {
+    source: Source,
+    name: String,
+    refname: String,
+    commit: Oid,
+    fast_forward: bool,
+    /// The finished branches that this base takes the place of.
+    finished: Vec<String>,
 }
 
 struct Planner<'r> {
@@ -189,28 +209,11 @@ impl Planner<'_> {
         session: &Session,
         name: &str,
     ) -> Result<Option<Skip>> {
-        let changed = checks::changed(self.repo)?;
-        if !changed.is_empty() {
-            return Ok(Some(Skip::Changed(changed)));
-        }
-        let hidden = checks::hidden(self.repo)?;
-        if !hidden.is_empty() {
-            return Ok(Some(Skip::Hidden(hidden)));
+        if let Some(skip) = self.unclean()? {
+            return Ok(Some(skip));
         }
         // The bases are those of the start: the update must not change what is looked for.
-        let mut finder = Finder::new(self.repo, branches)?;
-        finder.remember(&session.before);
-        let found = finder.find(&format!("{HEADS}{name}"), &[])?;
-        let status = found.answer.status();
-        let mut bases = Vec::new();
-        if let Answer::Bases(graph) = &found.answer {
-            bases = graph
-                .top()
-                .map(|base| (base.clone(), finder.written_name(&base.refname).to_string()))
-                .collect();
-        }
-        self.plan.choices = finder.settle(&found)?;
-        self.plan.found = Some(found);
+        let (status, bases) = self.look_for_bases(branches, session, name)?;
         match status {
             Status::Protected => return Ok(Some(Skip::Protected)),
             Status::NoBase => return Ok(Some(Skip::NoBase)),
@@ -221,6 +224,36 @@ impl Planner<'_> {
             return Ok(Some(skip));
         }
         self.bases(&bases)
+    }
+
+    /// Changes in the work tree that a merge must not meet.
+    fn unclean(&self) -> Result<Option<Skip>> {
+        let changed = checks::changed(self.repo)?;
+        if !changed.is_empty() {
+            return Ok(Some(Skip::Changed(changed)));
+        }
+        let hidden = checks::hidden(self.repo)?;
+        Ok((!hidden.is_empty()).then_some(Skip::Hidden(hidden)))
+    }
+
+    /// Keep what was found of the bases in the plan, and give the top ones.
+    fn look_for_bases(
+        &mut self,
+        branches: &Branches,
+        session: &Session,
+        name: &str,
+    ) -> Result<(Status, Vec<Base>)> {
+        let mut finder = Finder::new(self.repo, branches)?;
+        finder.remember(&session.before);
+        let found = finder.find(&format!("{HEADS}{name}"), &[])?;
+        let status = found.answer.status();
+        let bases = match &found.answer {
+            Answer::Bases(graph) => graph.top().cloned().collect(),
+            _ => Vec::new(),
+        };
+        self.plan.choices = finder.settle(&found)?;
+        self.plan.found = Some(found);
+        Ok((status, bases))
     }
 
     fn update(
@@ -235,7 +268,7 @@ impl Planner<'_> {
         let Some(tip) = upstream.tip else {
             return Ok(None);
         };
-        let behind = Behind {
+        let from = FromUpstream {
             repo: self.repo,
             branches,
             branch: name,
@@ -243,29 +276,25 @@ impl Planner<'_> {
             upstream,
             before: &session.before,
         };
-        let fast_forward = match behind.update(tip)? {
+        let fast_forward = match from.update(tip)? {
             Update::Nothing => return Ok(None),
             Update::Skip(skip) => return Ok(Some(skip)),
             Update::FastForward => true,
             Update::Merge => false,
         };
-        let short = upstream.short_name();
-        let written = written_name(self.repo.history(), &upstream.tracking).to_string();
-        self.add(Step {
+        self.add(Candidate {
             source: Source::Upstream,
-            name: short,
+            name: upstream.short_name(),
             refname: upstream.tracking.clone(),
             commit: tip,
             fast_forward,
-            written,
             finished: Vec::new(),
-            tree: Oid::ZERO_SHA1,
         })
     }
 
     /// One merge for each top base that the branch does not get anyway, in their order.
-    fn bases(&mut self, bases: &[(Base, String)]) -> Result<Option<Skip>> {
-        for (position, (base, written)) in bases.iter().enumerate() {
+    fn bases(&mut self, bases: &[Base]) -> Result<Option<Skip>> {
+        for (position, base) in bases.iter().enumerate() {
             for behind in &base.behind {
                 self.plan.notes.push(Note::Behind {
                     name: base.name.clone(),
@@ -279,8 +308,8 @@ impl Planner<'_> {
                 continue;
             }
             let mut through = None;
-            for (later, _) in &bases[position + 1..] {
-                if self.contains(later.tip, base.tip)? {
+            for later in &bases[position + 1..] {
+                if self.repo.contains(later.tip, base.tip)? {
                     through = Some(later.name.clone());
                     break;
                 }
@@ -291,16 +320,14 @@ impl Planner<'_> {
             }
             // A simulated commit is in no repository: nothing fast-forwards from it.
             let fast_forward = self.result.has.last() == Some(&self.result.tip)
-                && self.contains(base.tip, self.result.tip)?;
-            let skip = self.add(Step {
+                && self.repo.contains(base.tip, self.result.tip)?;
+            let skip = self.add(Candidate {
                 source: Source::Base,
                 name,
                 refname: base.refname.clone(),
                 commit: base.tip,
                 fast_forward,
-                written: written.clone(),
                 finished: base.finished.clone(),
-                tree: Oid::ZERO_SHA1,
             })?;
             if skip.is_some() {
                 return Ok(skip);
@@ -309,29 +336,30 @@ impl Planner<'_> {
         Ok(None)
     }
 
-    /// Simulate the step on the result so far. It is skipped for a conflict, and for a file that
-    /// is in the way.
-    fn add(&mut self, mut step: Step) -> Result<Option<Skip>> {
+    /// Simulate the merge into the result so far, and make it a step. The branch is skipped for
+    /// a conflict, and for a file that is in the way.
+    fn add(&mut self, next: Candidate) -> Result<Option<Skip>> {
         let before = self.result.tip;
-        if step.fast_forward {
-            step.tree = self.repo.history().find_commit(step.commit)?.tree_id();
-            self.result.tip = step.commit;
+        let tree = if next.fast_forward {
+            let tree = self.repo.history().find_commit(next.commit)?.tree_id();
+            self.result.tip = next.commit;
+            tree
         } else {
-            match self.plan.simulation.merge(self.repo, before, step.commit)? {
+            match self.plan.simulation.merge(self.repo, before, next.commit)? {
                 Merged::Conflict(paths) => {
                     return Ok(Some(Skip::Conflict {
-                        with: step.name,
+                        with: next.name,
                         paths,
-                        finished: step.finished,
+                        finished: next.finished,
                     }));
                 }
                 Merged::Tree(tree) => {
-                    step.tree = tree;
-                    let parents = [before, step.commit];
+                    let parents = [before, next.commit];
                     self.result.tip = self.plan.simulation.commit(self.repo, tree, parents)?;
+                    tree
                 }
             }
-        }
+        };
         let incoming = self
             .plan
             .simulation
@@ -340,8 +368,17 @@ impl Planner<'_> {
         if !blocked.is_empty() {
             return Ok(Some(Skip::InTheWay(blocked)));
         }
-        self.result.has.push(step.commit);
-        self.plan.steps.push(step);
+        self.result.has.push(next.commit);
+        let written = written_name(self.repo.history(), &next.refname).to_string();
+        self.plan.steps.push(Step {
+            source: next.source,
+            name: next.name,
+            refname: next.refname,
+            commit: next.commit,
+            fast_forward: next.fast_forward,
+            written,
+            tree,
+        });
         Ok(None)
     }
 
@@ -371,15 +408,11 @@ impl Planner<'_> {
     /// Whether the branch has `commit`, as far as the plan has brought it.
     fn has(&self, commit: Oid) -> Result<bool> {
         for part in &self.result.has {
-            if self.contains(*part, commit)? {
+            if self.repo.contains(*part, commit)? {
                 return Ok(true);
             }
         }
         Ok(false)
-    }
-
-    fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
-        Ok(tip == commit || self.repo.history().graph_descendant_of(tip, commit)?)
     }
 }
 

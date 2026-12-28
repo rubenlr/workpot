@@ -1,7 +1,7 @@
 //! The way back to the commit that the branch started at. Nothing that is not committed is
 //! overwritten on the way: where that cannot be done, the branch is left as it is, and it is said.
 
-use super::checks::{at_top, changed, in_the_way, paths};
+use super::checks::{KEEP_SUBMODULES, changed, first_in_the_way, git_at_top, paths};
 use crate::Result;
 use crate::reflog::UNDONE;
 use crate::refs::HEADS;
@@ -74,8 +74,8 @@ impl Way<'_> {
         if let Some(why) = self.blocked(at)? {
             return Ok(Some(why));
         }
-        let mut command = at_top(self.repo, self.repo.git());
-        command.args(["-c", "submodule.recurse=false"]);
+        let mut command = git_at_top(self.repo);
+        command.args(KEEP_SUBMODULES);
         if merging {
             // Keeps what is not staged, or refuses.
             command.args(["reset", "--quiet", "--merge"]);
@@ -113,9 +113,10 @@ impl Way<'_> {
 
     /// Two-way, so that changes of the user stay, and a file that would be lost stops it.
     fn check_out(&self, from: Oid, to: Oid) -> Result<()> {
-        let mut command = at_top(self.repo, self.repo.git());
+        let mut command = git_at_top(self.repo);
         command
-            .args(["-c", "submodule.recurse=false", "read-tree", "-m", "-u"])
+            .args(KEEP_SUBMODULES)
+            .args(["read-tree", "-m", "-u"])
             .args([from.to_string(), to.to_string()]);
         stdout_of(&mut command)?;
         Ok(())
@@ -123,7 +124,7 @@ impl Way<'_> {
 
     /// Git overwrites an ignored file without a word, so that is looked at here.
     fn blocked(&self, to: Oid) -> Result<Option<String>> {
-        let mut command = at_top(self.repo, self.repo.git());
+        let mut command = git_at_top(self.repo);
         command.args([
             "diff-index",
             "--cached",
@@ -134,14 +135,11 @@ impl Way<'_> {
             &to.to_string(),
         ]);
         let coming = paths(&stdout_of(&mut command)?);
-        Ok(in_the_way(self.repo, &coming)?.first().map(|path| {
-            let path = crate::unattended::printable_line(&path.to_string_lossy());
-            format!("{path} is in the way")
-        }))
+        first_in_the_way(self.repo, &coming)
     }
 
     fn refresh(&self) -> Result<()> {
-        let mut command = at_top(self.repo, self.repo.git());
+        let mut command = git_at_top(self.repo);
         command.args(["update-index", "-q", "--refresh"]);
         // Fails for files that are changed, which is not an error here.
         let status = command.output()?.status;
@@ -150,7 +148,7 @@ impl Way<'_> {
     }
 
     fn index_tree(&self) -> Result<Oid> {
-        let printed = stdout_of(at_top(self.repo, self.repo.git()).arg("write-tree"))?;
+        let printed = stdout_of(git_at_top(self.repo).arg("write-tree"))?;
         Ok(Oid::from_str(String::from_utf8_lossy(&printed).trim())?)
     }
 }

@@ -21,7 +21,15 @@ pub(super) enum Update {
     Skip(Skip),
 }
 
-pub(super) struct Behind<'r> {
+/// A change of the remote-tracking branch.
+struct Change {
+    old: Oid,
+    new: Oid,
+    /// Whether a push from here made it.
+    pushed: bool,
+}
+
+pub(super) struct FromUpstream<'r> {
     pub(super) repo: &'r Repo,
     pub(super) branches: &'r Branches,
     pub(super) branch: &'r str,
@@ -31,10 +39,10 @@ pub(super) struct Behind<'r> {
     pub(super) before: &'r [RemoteBranch],
 }
 
-impl Behind<'_> {
+impl FromUpstream<'_> {
     /// `theirs_tip` is the upstream as it is now.
     pub(super) fn update(&self, theirs_tip: Oid) -> Result<Update> {
-        let earlier = self.earlier_tips()?;
+        let earlier = self.changes()?;
         if self.taken_off(&earlier, theirs_tip)? {
             return Ok(Update::Skip(Skip::Removed {
                 upstream: self.upstream.short_name(),
@@ -49,7 +57,7 @@ impl Behind<'_> {
         if theirs.iter().all(|commit| had.contains(commit)) {
             return Ok(Update::Nothing);
         }
-        if self.contains(theirs_tip, self.tip)? {
+        if self.repo.contains(theirs_tip, self.tip)? {
             return Ok(Update::FastForward);
         }
         let open = self.walk(&[theirs_tip], &self.targets())?;
@@ -72,13 +80,16 @@ impl Behind<'_> {
     }
 
     /// Every change that the reflog of the remote-tracking branch knows, and the one of this
-    /// fetch, which there is no reflog for when it is turned off: old, new, and whether a push
-    /// from here made it.
-    fn earlier_tips(&self) -> Result<Vec<(Oid, Oid, bool)>> {
+    /// fetch, which there is no reflog for when it is turned off.
+    fn changes(&self) -> Result<Vec<Change>> {
         let tracking = &self.upstream.tracking;
-        let mut changes: Vec<(Oid, Oid, bool)> = reflog::entries(self.repo, tracking)?
+        let mut changes: Vec<Change> = reflog::entries(self.repo, tracking)?
             .into_iter()
-            .map(|entry| (entry.old, entry.new, entry.message == BY_PUSH))
+            .map(|entry| Change {
+                old: entry.old,
+                new: entry.new,
+                pushed: entry.message == BY_PUSH,
+            })
             .collect();
         let before = self
             .before
@@ -87,11 +98,17 @@ impl Behind<'_> {
         if let (Some(before), Some(now)) = (before, self.upstream.tip)
             && before.tip != now
             // A push from another run between the two would be in the reflog.
-            && !changes.iter().any(|(old, new, pushed)| *pushed && *old == before.tip && *new == now)
+            && !changes
+                .iter()
+                .any(|c| c.pushed && c.old == before.tip && c.new == now)
         {
-            changes.push((before.tip, now, false));
+            changes.push(Change {
+                old: before.tip,
+                new: now,
+                pushed: false,
+            });
         }
-        changes.retain(|(_, new, _)| self.exists(*new));
+        changes.retain(|c| self.exists(c.new));
         Ok(changes)
     }
 
@@ -101,15 +118,15 @@ impl Behind<'_> {
 
     /// Whether a change that was no push from here took commits off the remote branch that the
     /// local one still has. Commits that a target has come with the bases anyway.
-    fn taken_off(&self, changes: &[(Oid, Oid, bool)], theirs: Oid) -> Result<bool> {
-        for (old, new, pushed) in changes {
-            if *pushed || !self.exists(*old) || self.contains(*new, *old)? {
+    fn taken_off(&self, changes: &[Change], theirs: Oid) -> Result<bool> {
+        for &Change { old, new, pushed } in changes {
+            if pushed || !self.exists(old) || self.repo.contains(new, old)? {
                 continue;
             }
             let mut hidden = self.targets();
-            hidden.extend([*new, theirs]);
-            for commit in self.walk(&[*old], &hidden)? {
-                if self.contains(self.tip, commit)? {
+            hidden.extend([new, theirs]);
+            for commit in self.walk(&[old], &hidden)? {
+                if self.repo.contains(self.tip, commit)? {
                     return Ok(true);
                 }
             }
@@ -118,10 +135,10 @@ impl Behind<'_> {
     }
 
     /// Whether every local commit was on the remote once, as after a rebase on another computer.
-    fn all_were_there(&self, changes: &[(Oid, Oid, bool)], theirs: Oid) -> Result<bool> {
+    fn all_were_there(&self, changes: &[Change], theirs: Oid) -> Result<bool> {
         let tips: Vec<Oid> = changes
             .iter()
-            .flat_map(|(old, new, _)| [*old, *new])
+            .flat_map(|c| [c.old, c.new])
             .filter(|tip| self.exists(*tip))
             .collect();
         let mut hidden = self.targets();
@@ -153,9 +170,5 @@ impl Behind<'_> {
             walk.hide(*tip)?;
         }
         Ok(walk.collect::<std::result::Result<_, _>>()?)
-    }
-
-    fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
-        Ok(tip == commit || self.repo.history().graph_descendant_of(tip, commit)?)
     }
 }

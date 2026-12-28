@@ -62,18 +62,7 @@ impl Session {
         if branch.is_none() && in_progress.is_none() {
             return Err(Error::DetachedHead);
         }
-        let head = match repo.history().refname_to_id("HEAD") {
-            Ok(head) => head,
-            Err(e)
-                if matches!(
-                    e.code(),
-                    git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-                ) =>
-            {
-                return Err(Error::Unborn);
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let head = head_commit(repo)?;
         checks::identity(repo)?;
         let (before, _) = remote_branches(repo, &remotes(repo)?)?;
         Ok(Self {
@@ -92,6 +81,16 @@ impl Session {
     pub fn plan(self, repo: &Repo, branches: &Branches, request: &Request<'_>) -> Result<Plan> {
         plan::make(repo, branches, self, request)
     }
+}
+
+/// The commit that `HEAD` is at.
+fn head_commit(repo: &Repo) -> Result<Oid> {
+    repo.history()
+        .refname_to_id("HEAD")
+        .map_err(|e| match e.code() {
+            git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound => Error::Unborn,
+            _ => e.into(),
+        })
 }
 
 /// The branch that `HEAD` names, by its full ref: `None` when it is detached.

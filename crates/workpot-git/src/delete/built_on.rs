@@ -47,7 +47,7 @@ impl<'a> Deleter<'a> {
                 continue;
             }
             let has_it = match proof.commit {
-                Some(landed) => self.contains(tip, landed)?,
+                Some(landed) => self.repo.contains(tip, landed)?,
                 None => {
                     self.checker(&mut checker)?
                         .taken_has_work(proof.target.tip, tip, branch.tip)?
@@ -94,10 +94,6 @@ impl<'a> Deleter<'a> {
             Some((Builder::DetachedHead(worktree.path.clone()), tip))
         }));
         Ok(open)
-    }
-
-    fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
-        Ok(tip == commit || self.repo.history().graph_descendant_of(tip, commit)?)
     }
 
     /// The checker in `slot`, made on the first use: most branches need none.

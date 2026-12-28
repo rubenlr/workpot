@@ -2,8 +2,11 @@
 
 use serde::Serialize;
 use std::io::{self, Write};
+use workpot_git::Oid;
 use workpot_git::base::{Answer, Choice};
-use workpot_git::catchup::{Note, Outcome, Plan, Push, Pushed, Restored, Skip, Source, Step};
+use workpot_git::catchup::{
+    Failure, Note, Outcome, Plan, Push, Pushed, Restored, Skip, Source, Step,
+};
 use workpot_git::fetch::Unfetched;
 use workpot_git::unattended::{printable, printable_line, shown_name};
 use workpot_git_cli::doubts::say_rest;
@@ -77,27 +80,7 @@ impl<'a> Report<'a> {
         }
         match self.outcome {
             None => self.write_planned(out, &branch),
-            Some(Outcome::Done { head, pushed }) => {
-                writeln!(out, "{branch}")?;
-                for step in &self.plan.steps {
-                    writeln!(out, "  {}", done(step))?;
-                }
-                if self.plan.steps.is_empty() {
-                    writeln!(out, "  up to date at {}", short_hash(*head))?;
-                }
-                match pushed {
-                    Pushed::Done => writeln!(out, "  pushed"),
-                    Pushed::Failed(why) => writeln!(
-                        out,
-                        "  not pushed: {}; the local result stays",
-                        printable_line(why)
-                    ),
-                    Pushed::Not if self.plan.push != Push::NotAsked => {
-                        writeln!(out, "  {}", self.plan.push)
-                    }
-                    Pushed::Not => Ok(()),
-                }
-            }
+            Some(Outcome::Done { head, pushed }) => self.write_done(out, &branch, *head, pushed),
             Some(Outcome::Failed(failure)) => {
                 let with = failure
                     .with
@@ -114,13 +97,41 @@ impl<'a> Report<'a> {
         }
     }
 
+    fn write_done(
+        &self,
+        out: &mut impl Write,
+        branch: &str,
+        head: Oid,
+        pushed: &Pushed,
+    ) -> io::Result<()> {
+        writeln!(out, "{branch}")?;
+        for step in &self.plan.steps {
+            writeln!(out, "  {}", done(step))?;
+        }
+        if self.plan.steps.is_empty() {
+            write_up_to_date(out, head)?;
+        }
+        match pushed {
+            Pushed::Done => writeln!(out, "  pushed"),
+            Pushed::Failed(why) => writeln!(
+                out,
+                "  not pushed: {}; the local result stays",
+                printable_line(why)
+            ),
+            Pushed::Not if self.plan.push != Push::NotAsked => {
+                writeln!(out, "  {}", self.plan.push)
+            }
+            Pushed::Not => Ok(()),
+        }
+    }
+
     fn write_planned(&self, out: &mut impl Write, branch: &str) -> io::Result<()> {
         writeln!(out, "{branch}")?;
         for step in &self.plan.steps {
             writeln!(out, "  would {}", planned(step))?;
         }
         if self.plan.steps.is_empty() {
-            writeln!(out, "  up to date at {}", short_hash(self.plan.start))?;
+            write_up_to_date(out, self.plan.start)?;
         }
         match &self.plan.push {
             Push::NotAsked => Ok(()),
@@ -153,42 +164,13 @@ impl<'a> Report<'a> {
                 Some(Restored::Left { .. }) => None,
                 _ => Some(head.to_string()),
             },
-            steps: plan
-                .steps
-                .iter()
-                .map(|step| Merge {
-                    source: match step.source {
-                        Source::Upstream => "upstream",
-                        Source::Base => "base",
-                    },
-                    name: &step.name,
-                    refname: &step.refname,
-                    commit: step.commit.to_string(),
-                    fast_forward: step.fast_forward,
-                    done,
-                })
-                .collect(),
+            steps: plan.steps.iter().map(|step| merge(step, done)).collect(),
             notes: plan.notes.iter().map(noted).collect(),
             skipped: plan.skip.as_ref().map(|skip| Skipped {
                 reason: reason(skip),
                 message: skip.to_string(),
             }),
-            failure: failure.map(|failure| Failed {
-                with: failure.with.as_deref(),
-                message: &failure.why,
-                restored: matches!(failure.restored, Restored::AtStart { .. }),
-                left: match &failure.restored {
-                    Restored::Left { why } => Some(why),
-                    Restored::AtStart { .. } => None,
-                },
-                changed: match &failure.restored {
-                    Restored::AtStart { changed } => changed
-                        .iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect(),
-                    Restored::Left { .. } => Vec::new(),
-                },
-            }),
+            failure: failure.map(failed),
             push: Pushing {
                 status: push,
                 reason: push_reason,
@@ -225,11 +207,7 @@ impl<'a> Report<'a> {
 }
 
 fn planned(step: &Step) -> String {
-    let how = if step.fast_forward {
-        " (fast-forward)"
-    } else {
-        ""
-    };
+    let how = how(step);
     match step.source {
         Source::Upstream => format!("update from {}{how}", shown_name(&step.name)),
         Source::Base => format!("merge {}{how}", shown_name(&step.name)),
@@ -237,15 +215,24 @@ fn planned(step: &Step) -> String {
 }
 
 fn done(step: &Step) -> String {
-    let how = if step.fast_forward {
-        " (fast-forward)"
-    } else {
-        ""
-    };
+    let how = how(step);
     match step.source {
         Source::Upstream => format!("updated from {}{how}", shown_name(&step.name)),
         Source::Base => format!("merged {}{how}", shown_name(&step.name)),
     }
+}
+
+/// What a line of text adds for a step that makes no commit.
+fn how(step: &Step) -> &'static str {
+    if step.fast_forward {
+        " (fast-forward)"
+    } else {
+        ""
+    }
+}
+
+fn write_up_to_date(out: &mut impl Write, head: Oid) -> io::Result<()> {
+    writeln!(out, "  up to date at {}", short_hash(head))
 }
 
 fn write_restored(out: &mut impl Write, restored: &Restored, plan: &Plan) -> io::Result<()> {
@@ -334,6 +321,40 @@ struct Settling<'a> {
     base: &'a str,
     command: &'a str,
     adds: bool,
+}
+
+fn merge(step: &Step, done: bool) -> Merge<'_> {
+    Merge {
+        source: match step.source {
+            Source::Upstream => "upstream",
+            Source::Base => "base",
+        },
+        name: &step.name,
+        refname: &step.refname,
+        commit: step.commit.to_string(),
+        fast_forward: step.fast_forward,
+        done,
+    }
+}
+
+fn failed(failure: &Failure) -> Failed<'_> {
+    let (left, changed) = match &failure.restored {
+        Restored::Left { why } => (Some(why.as_str()), Vec::new()),
+        Restored::AtStart { changed } => (
+            None,
+            changed
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        ),
+    };
+    Failed {
+        with: failure.with.as_deref(),
+        message: &failure.why,
+        restored: left.is_none(),
+        left,
+        changed,
+    }
 }
 
 fn noted(note: &Note) -> Noted<'_> {
