@@ -279,7 +279,9 @@ feature/search
   pushed
 ```
 
-It [fetches](#fetch) first, as `git leftovers` does. `--dry-run` fetches too, and changes no branch, no file and no object of yours.
+It [fetches](#fetch) first, as `git leftovers` does. `--dry-run` fetches too, and changes no branch, no file and no object of yours. Its fetch prunes like any other: a parent branch that was only on the remote and is deleted there still counts in the run that prunes it, and no longer in the next one, so a run after a dry run does not know it.
+
+One run at a time changes a work tree; a second one says so and changes nothing.
 
 ### Steps
 
@@ -318,7 +320,7 @@ Every commit that is left out is listed.
 
 After the rebase the result is compared with what was to be replayed: each commit has to be there with its author, its message and the change that applying it gives without your merge drivers and attributes. When a hook such as `prepare-commit-msg`, `commit.cleanup`, a merge driver or an attribute such as `merge=union` made something else, the branch goes back to where it started. So it does for a commit message that is not UTF-8, which git encodes anew. Your hooks and your signature apply. These settings do not count: `rebase.*`, `commit.cleanup`, `core.commentChar`, `rerere.enabled`, `merge.renames`, `merge.directoryRenames`, `merge.renormalize` and `submodule.recurse`.
 
-`git rebase --abort` would reset the work tree hard, so the way back does not use it: what the rebase staged is taken out, the start commit is checked out as `git switch` would, `HEAD` is put on the branch again, and the rebase is forgotten with `git rebase --quit`. When that cannot be done without overwriting something, the rebase stays in progress and the message says so. Commits that something else made during the rebase are not thrown away either. `post-rewrite` runs for a rebase that is taken back afterwards, and `refs/notes` that `notes.rewriteRef` copied stay.
+`git rebase --abort` would reset the work tree hard, so the way back does not use it: what the rebase staged is taken out, the start commit is checked out as `git switch` would, `HEAD` is put on the branch again, and the rebase is forgotten with `git rebase --quit`. When that cannot be done without overwriting something, the rebase stays in progress and the message says so; `git rebase --abort` then ends it and resets the index and the files, so keep first what you want of them. Commits that something else made during the rebase are not thrown away either. `post-rewrite` runs for a rebase that is taken back afterwards, and `refs/notes` that `notes.rewriteRef` copied stay. As with `git rebase`, a copy is signed only with `commit.gpgSign`, and takes notes along only with `notes.rewriteRef`.
 
 `--push` alone stays a plain push. When the push would replace commits of the upstream, the branch is left alone, and the message asks for `--force-with-lease`. With it, the push replaces the upstream only when a rebase rewrote its commits, in this run or in an earlier one that the reflog shows, and only if it is still at the commit that was checked (`--force-with-lease=refs/heads/<branch>:<commit>`). An amend or a reset is not forced, and nothing is forced when commits that the branch had were removed from the upstream. `--force-with-lease` needs `--push` and `--rebase`.
 
@@ -366,7 +368,7 @@ The commit at which the branch started is printed, and `git reflog` has every st
 
 The branch is pushed to its own upstream, and nowhere else, with a plain `git push <remote> refs/heads/<branch>:refs/heads/<branch> --no-follow-tags`; `push.default`, `remote.pushDefault` and `pushRemote` do not count. It is not pushed when it has no upstream of its own, when the upstream was deleted or has commits that the branch does not have, and when the remote could not be fetched. Right before the push the remote is asked again: a branch that was changed or deleted there during the run is not pushed to, so that a plain push cannot bring back what was removed meanwhile, or create the branch anew. `--no-fetch --push` is refused. When a push fails, the local result stays.
 
-To see whether commits were taken off a remote branch, `git catchup` reads its reflog. A branch that was ever rebased holds copies of commits, so it is not pushed, with or without `--rebase`, when commits that any of its earlier tips had were removed from the upstream. That stays so until the reflog entries of those tips expire; look, then push by hand.
+To see whether commits were taken off a remote branch, `git catchup` reads its reflog. An amend, a reset and a new commit, a rebase or a filter replace commits with what can be copies of them. So a branch is not pushed, with or without `--rebase`, when commits that any of its replaced tips had were removed from the upstream, also after you took what is on the remote with `git reset`: the reflog cannot show that nothing was carried over. That stays so until the reflog entries of those tips expire; look, then push by hand.
 
 Git deletes that reflog with the branch. So when the oldest entry that is left created the remote-tracking branch, and was no push from here, and your branch had commits by then that are neither on the upstream nor in a target, it cannot be known whether they were removed. The local steps are done and the branch is not pushed; the message has the `git push` to run by hand if nothing was removed.
 

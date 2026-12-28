@@ -33,6 +33,7 @@ When a merge fails, for example because of a hook, and on Ctrl\-C, SIGTERM or
 SIGHUP, the branch goes back to the commit it started at.
 Nothing that is not committed is overwritten on the way: where that cannot be
 done, the branch is left as it is, and the start commit is printed.
+One run at a time changes a work tree.
 .SH REBASE
 With
 .B \-\-rebase
@@ -76,8 +77,9 @@ as commits that were removed from the remote could not be seen.
 A removal whose reflog entry has expired
 .RB ( gc.reflogExpireUnreachable ,
 30 days) cannot be seen.
-A branch that was ever rebased is not pushed when commits that one of its earlier
-tips had were removed from the upstream: a copy would bring one back.
+A branch is not pushed when commits that one of its replaced tips had, for
+example before an amend, a reset or a rebase, were removed from the upstream:
+a copy would bring one back.
 .TP
 .B \-\-rebase
 Rebase instead of merging.
@@ -93,6 +95,8 @@ and
 .TP
 .B \-\-dry\-run
 Fetch, show what would happen, and change no branch and no file.
+The fetch prunes: a parent branch that was only on the remote and is deleted
+there is no longer known to the next run.
 .TP
 .B \-\-no\-fetch
 Use the remote branches as they were last fetched.

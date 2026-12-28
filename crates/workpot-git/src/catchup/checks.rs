@@ -31,7 +31,7 @@ pub(super) fn in_progress(repo: &Repo) -> Option<&'static str> {
         .map(|(_, operation)| *operation)
 }
 
-/// The git directory of another worktree that has `branch` checked out, or is rebasing it.
+/// The folder of another worktree that has `branch` checked out, or is rebasing it.
 pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
     let common = repo.history().commondir();
     let mut worktrees = Vec::new();
@@ -61,10 +61,27 @@ pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
             || says("rebase-merge/head-name", &full)
             || says("rebase-apply/head-name", &full)
         {
-            return Ok(Some(folder));
+            return Ok(Some(work_tree_of(&folder)));
         }
     }
     Ok(None)
+}
+
+/// The folder that the user works in, for the git directory of a worktree. The git directory
+/// itself when it cannot be told.
+fn work_tree_of(git_dir: &Path) -> PathBuf {
+    // A linked worktree names its `.git` file, which can be relative to the git directory.
+    if let Ok(mut link) = std::fs::read(git_dir.join("gitdir")) {
+        while link.last() == Some(&b'\n') {
+            link.pop();
+        }
+        let link = git_dir.join(OsString::from_vec(link));
+        return link.parent().map_or(link.clone(), Path::to_path_buf);
+    }
+    git2::Repository::open(git_dir)
+        .ok()
+        .and_then(|repo| repo.workdir().map(|top| top.components().collect()))
+        .unwrap_or_else(|| git_dir.to_path_buf())
 }
 
 /// Git must not make up a name or an address from the name of the computer.

@@ -101,6 +101,21 @@ pub(super) fn commits(
     Ok(own)
 }
 
+/// The tips that the branch had and that the change after them did not keep, as after an amend,
+/// a reset, a rebase or a filter. Without those that are pruned.
+pub(super) fn replaced(repo: &Repo, name: &str) -> Result<Vec<Oid>> {
+    let mut tips = Vec::new();
+    for entry in log(repo, name)? {
+        if !repo.has_commit(entry.old) {
+            continue;
+        }
+        if !repo.has_commit(entry.new) || !repo.contains(entry.new, entry.old)? {
+            tips.push(entry.old);
+        }
+    }
+    Ok(tips)
+}
+
 /// Whether a rebase of the branch took `commit` off it, and nothing but commits, amends and
 /// rebases came after. A reset and an amend alone are no rebase.
 pub(super) fn rewritten_by_rebase(repo: &Repo, name: &str, commit: Oid) -> Result<bool> {

@@ -14,6 +14,7 @@ use crate::sandbox::Sandbox;
 use crate::unattended::{printable, printable_line, read_all};
 use crate::{Error, Oid, Result};
 use std::collections::HashMap;
+use std::fs::{File, TryLockError};
 use std::process::{Command, Stdio};
 
 /// How git is run.
@@ -75,6 +76,11 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
         branch,
         start: plan.start,
     };
+    // Held until the end: the way back of one run would take apart what another one is doing.
+    let _lock = match lock(repo) {
+        Ok(lock) => lock,
+        Err(why) => return Outcome::Stale(why),
+    };
     if let Err(why) = unchanged(repo, plan, branch) {
         return Outcome::Stale(why);
     }
@@ -107,6 +113,25 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
     };
     run.note_emptied(plan);
     Outcome::Done { head: at, pushed }
+}
+
+/// One run at a time changes a work tree. The system drops the lock with the process.
+fn lock(repo: &Repo) -> std::result::Result<Option<File>, String> {
+    let path = repo.git_dir().join("workpot-git-catchup.lock");
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("cannot open the lock of this work tree: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Err("another `git catchup` is at work here".to_string()),
+        // A file system without locks must not stop the command.
+        Err(TryLockError::Error(e)) => {
+            log::warn!("cannot lock this work tree: {e}");
+            Ok(None)
+        }
+    }
 }
 
 /// Whether the branch and the work tree are still as they were planned for.

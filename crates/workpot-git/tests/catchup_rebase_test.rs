@@ -332,6 +332,8 @@ fn a_branch_from_a_clone_is_skipped_and_one_rebase_by_hand_settles_it() {
     fixture.git(&["switch", "-q", "main"]);
     fixture.git(&["branch", "-q", "-D", "feat"]);
     fixture.git(&["switch", "-q", "feat"]);
+    // A tag of the same name must not make the command name anything but the branch.
+    fixture.git(&["tag", "feat", "main"]);
     main_moves(&fixture, "theirs", "x");
 
     let Skip::Uncertain { command, .. } = skipped(&fixture, How::default()) else {
@@ -344,6 +346,7 @@ fn a_branch_from_a_clone_is_skipped_and_one_rebase_by_hand_settles_it() {
         .map(|arg| arg.trim_matches('\''))
         .collect();
     fixture.git(&args);
+    assert_eq!(fixture.git(&["branch", "--show-current"]), "feat");
     main_moves(&fixture, "more", "y");
     let (plan, outcome) = catchup(&fixture, How::default());
     assert_eq!(plan.skip, None);
@@ -412,6 +415,30 @@ fn a_commit_that_was_removed_from_the_remote_is_not_brought_back_by_a_copy() {
     fixture.git(&["push", "-q", "origin", "feat"]);
     main_moves(&fixture, "theirs", "x");
     done(&catchup(&fixture, How::default()).1);
+    elsewhere(&fixture, "feat", |git| {
+        git(&["reset", "-q", "--hard", "HEAD^"]);
+        git(&["push", "-q", "--force", "origin", "feat"]);
+    });
+    let kept = on_remote(&fixture, "feat");
+
+    let (plan, outcome) = catchup(&fixture, LEASE);
+
+    assert_eq!(
+        plan.push,
+        Push::TakenOff {
+            remote: "origin".to_string()
+        }
+    );
+    assert_eq!(*done(&outcome), Pushed::Not);
+    assert_eq!(on_remote(&fixture, "feat"), kept);
+}
+
+#[test]
+fn an_amended_copy_of_a_removed_commit_is_not_pushed_when_the_base_is_there() {
+    let fixture = feature();
+    fixture.commit("second");
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    fixture.git(&["commit", "-q", "--amend", "-m", "amended"]);
     elsewhere(&fixture, "feat", |git| {
         git(&["reset", "-q", "--hard", "HEAD^"]);
         git(&["push", "-q", "--force", "origin", "feat"]);
@@ -706,10 +733,31 @@ fn a_branch_in_another_worktree_too_is_skipped() {
     main_moves(&fixture, "theirs", "x");
     fixture.git(&["worktree", "add", "-q", "--force", "../second", "feat"]);
 
-    assert!(matches!(
+    let folder = fixture.dir.path().join("second").canonicalize();
+    assert_eq!(
         skipped(&fixture, How::default()),
-        Skip::Elsewhere(_)
-    ));
+        Skip::Elsewhere(folder.expect("worktree"))
+    );
+}
+
+#[test]
+fn the_main_worktree_that_has_the_branch_too_is_named_by_its_folder() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    fixture.git(&["worktree", "add", "-q", "--force", "../second", "feat"]);
+    let repo = Repo::discover(&fixture.dir.path().join("second")).expect("repo");
+    let session = Session::start(&repo).expect("start");
+    let branches = Branches::read(&repo, &[]).expect("branches");
+    let request = Request {
+        push: false,
+        fetched: false,
+        unfetched: &[],
+    };
+
+    let plan = session.plan(&repo, &branches, &request).expect("plan");
+
+    let folder = fixture.work.canonicalize().expect("work");
+    assert_eq!(plan.skip, Some(Skip::Elsewhere(folder)));
 }
 
 #[test]
@@ -1650,4 +1698,74 @@ fn a_commit_that_the_plan_does_not_account_for_takes_the_branch_back() {
     );
     assert_eq!(rev(&fixture, "HEAD"), start);
     assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+}
+
+/// `feat` whose second commit brings `a-first` and `z-last`, planned, with a filter that fails
+/// once on `z-last` and runs `before` when it does: `a-first` is written by then.
+fn half_checked_out(before: &str) -> (Fixture, String, Outcome) {
+    let fixture = feature();
+    fixture.commit("kept");
+    write(&fixture, "a-first", "one");
+    write(&fixture, "z-last", "boom");
+    fixture.git(&["add", "--", "a-first", "z-last"]);
+    fixture.git(&["commit", "-q", "-m", "two files"]);
+    main_moves(&fixture, "theirs", "x");
+    let start = rev(&fixture, "HEAD");
+    let (repo, plan) = planned(&fixture, How::default());
+    filter_that_fails_once(&fixture);
+    let script = fixture.dir.path().join("smudge");
+    let body = fs::read_to_string(&script).expect("script");
+    let body = body.replace("exit 1", &format!("{before}; exit 1"));
+    fs::write(&script, body).expect("write");
+
+    let outcome = run_stopping(&repo, &plan, &|| false);
+
+    (fixture, start, outcome)
+}
+
+#[test]
+fn a_file_that_a_failed_checkout_left_as_the_start_has_it_does_not_stop_the_way_back() {
+    let (fixture, start, outcome) = half_checked_out("true");
+
+    assert_failed_and_back(&fixture, &outcome, &start);
+    assert_eq!(read(&fixture, "a-first"), "one");
+}
+
+#[test]
+fn a_file_in_the_way_back_that_differs_stays_and_abort_is_not_said_to_be_enough() {
+    let (fixture, _, outcome) = half_checked_out("echo mine > a-first");
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let Restored::Left { why } = failure.restored else {
+        panic!("{failure:?}");
+    };
+    assert!(why.starts_with("a-first is in the way; "), "{why}");
+    assert!(why.contains("first move what you want to keep"), "{why}");
+    assert_eq!(read(&fixture, "a-first"), "mine\n");
+}
+
+#[test]
+fn a_second_run_in_the_same_work_tree_waits_for_no_one_and_changes_nothing() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    let (repo, plan) = planned(&fixture, How::default());
+    let (other_repo, other_plan) = planned(&fixture, How::default());
+    let second = std::cell::RefCell::new(None);
+
+    // The stop is asked between the steps, with the first run at work.
+    let outcome = run_stopping(&repo, &plan, &|| {
+        let run = run_stopping(&other_repo, &other_plan, &|| false);
+        second.borrow_mut().get_or_insert(run);
+        false
+    });
+
+    done(&outcome);
+    assert_eq!(
+        second.into_inner(),
+        Some(Outcome::Stale(
+            "another `git catchup` is at work here".to_string()
+        ))
+    );
 }

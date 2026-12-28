@@ -477,24 +477,24 @@ impl Planner<'_> {
         Ok(Ok(refused.unwrap_or(Push::Lease { remote })))
     }
 
-    /// Why a push could bring back what was taken off the upstream. A rebase makes copies, so
-    /// that is looked for in every tip that the branch has had.
+    /// Why a push could bring back what was taken off the upstream. Whatever replaced commits of
+    /// the branch, such as an amend, a reset and a new commit, a rebase or a filter, can have
+    /// made copies of them, so that is looked for in the tips that were replaced too. What a tip
+    /// holds is held by all that come after it, up to the next replacement.
     pub(super) fn copies_taken_off(
         &self,
         from: FromUpstream<'_>,
         theirs: Oid,
     ) -> Result<Option<Push>> {
         let remote = from.upstream.remote.clone();
-        let mut tips = vec![self.plan.start];
-        for entry in own::log(self.repo, from.branch)? {
-            tips.extend([entry.old, entry.new]);
+        let mut tips = own::replaced(self.repo, from.branch)?;
+        if tips.is_empty() && !self.rebases_base() {
+            return Ok(None);
         }
+        tips.push(self.plan.start);
         tips.sort_unstable();
         tips.dedup();
         for tip in tips {
-            if !self.repo.has_commit(tip) {
-                continue;
-            }
             let had = FromUpstream { tip, ..from };
             if had.was_taken_off(theirs)? {
                 return Ok(Some(Push::TakenOff { remote }));
@@ -531,7 +531,13 @@ impl Planner<'_> {
 /// have looked. The reflog then shows what the branch is made of.
 fn rebase_by_hand(repo: &Repo, base: &str, fork: Oid, name: &str) -> String {
     let base = written_name(repo.history(), base);
-    let branch = written_name(repo.history(), &format!("{HEADS}{name}")).to_string();
+    // `git rebase` looks for its last argument among the branches first, whatever else has the
+    // name, and takes a full ref name for a commit, which leaves the branch where it is.
+    let branch = if name.starts_with('-') {
+        format!("{HEADS}{name}")
+    } else {
+        name.to_string()
+    };
     format!(
         "git rebase --onto {} {fork} {}",
         word(OsStr::new(base)),

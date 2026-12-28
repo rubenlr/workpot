@@ -10,6 +10,7 @@ use crate::refs::HEADS;
 use crate::repo::{Repo, stdout_of};
 use git2::Oid;
 use std::collections::HashSet;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 /// Where a failed run left the branch.
@@ -145,8 +146,9 @@ impl Way<'_> {
             ));
         }
         if let Some(why) = self.leave_detached(at, onto, replay)? {
+            // `--abort` resets hard: what is here and in no commit of the branch is lost by it.
             return Ok(left(&format!(
-                "{why}; the rebase is still in progress, and `git rebase --abort` ends it"
+                "{why}; the rebase is still in progress; `git rebase --abort` ends it and resets the index and the files, so first move what you want to keep out of its way"
             )));
         }
         self.quit_rebase()?;
@@ -347,7 +349,46 @@ impl Way<'_> {
             &to.to_string(),
         ]);
         let coming = paths(&stdout_of(&mut command)?);
+        self.remove_copies(to, &coming)?;
         first_in_the_way(self.repo, &coming)
+    }
+
+    /// A checkout that failed leaves files that it wrote and git does not track. One that holds
+    /// byte for byte what `to` has there is removed, as the checkout of `to` writes it again.
+    fn remove_copies(&self, to: Oid, coming: &[PathBuf]) -> Result<()> {
+        let Some(top) = self.repo.work_tree() else {
+            return Ok(());
+        };
+        let history = self.repo.history();
+        let tree = history.find_commit(to)?.tree()?;
+        for path in coming {
+            // Through a link to a folder, the file would be one somewhere else.
+            let inside = path
+                .ancestors()
+                .skip(1)
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .all(|folder| {
+                    top.join(folder)
+                        .symlink_metadata()
+                        .is_ok_and(|found| found.is_dir())
+                });
+            let file = top.join(path);
+            let Ok(found) = file.symlink_metadata() else {
+                continue;
+            };
+            let entry = tree.get_path(path)?;
+            let content = if found.is_file() && entry.filemode() & 0o170_000 == 0o100_000 {
+                std::fs::read(&file)?
+            } else if found.is_symlink() && entry.filemode() == 0o120_000 {
+                std::fs::read_link(&file)?.into_os_string().into_vec()
+            } else {
+                continue;
+            };
+            if inside && history.find_blob(entry.id())?.content() == content {
+                std::fs::remove_file(&file)?;
+            }
+        }
+        Ok(())
     }
 
     fn refresh(&self) -> Result<()> {

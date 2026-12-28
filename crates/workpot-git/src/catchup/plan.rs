@@ -1,7 +1,6 @@
 //! What a run would do with the branch.
 
 use super::checks;
-use super::own;
 use super::rebase::{LeftOut, Listed};
 use super::replay::Replay;
 use super::simulate::{Merged, Simulation};
@@ -89,7 +88,7 @@ pub enum Skip {
     },
     /// `--rebase` needs the reflogs to tell which commits are the branch's own.
     NoReflog,
-    /// Another worktree has the branch checked out, or is rebasing it.
+    /// Another worktree, in this folder, has the branch checked out, or is rebasing it.
     Elsewhere(PathBuf),
     /// A rebase goes onto one base only.
     SeveralBases(Vec<String>),
@@ -597,11 +596,7 @@ impl Planner<'_> {
                 upstream,
                 before: &self.before,
             };
-            // A rebase, of this run or of an earlier one, has made copies of commits.
-            let rebased = own::log(self.repo, name)?
-                .iter()
-                .any(|entry| entry.rebase_moved());
-            if rebased && let Some(refused) = self.copies_taken_off(from, tip)? {
+            if let Some(refused) = self.copies_taken_off(from, tip)? {
                 refused
             } else if from.may_have_been_removed(tip)? {
                 Push::Unknowable {

@@ -2043,3 +2043,100 @@ fn a_branch_that_was_first_pushed_from_here_is_pushed() {
 
     assert_eq!(*done(&outcome), Pushed::Done, "{:?}", plan.push);
 }
+
+/// `feat` with a second commit, `secret`, pushed. `replace` then changes it here without a push,
+/// and somebody else takes it off the remote branch.
+fn replaced_here_and_removed_there(replace: impl FnOnce(&Fixture)) -> (Fixture, String) {
+    let fixture = feature();
+    commit_text(&fixture, "secret", "secret");
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    replace(&fixture);
+    elsewhere(&fixture, "feat", |git| {
+        git(&["reset", "-q", "--hard", "HEAD^"]);
+        git(&["push", "-q", "--force", "origin", "feat"]);
+    });
+    let kept = on_remote(&fixture, "feat");
+    (fixture, kept)
+}
+
+fn assert_removed_stays_removed(replace: impl FnOnce(&Fixture)) {
+    let (fixture, kept) = replaced_here_and_removed_there(replace);
+    let how = How {
+        push: true,
+        ..How::default()
+    };
+
+    let (plan, outcome) = catchup(&fixture, how);
+
+    assert_eq!(
+        plan.push,
+        Push::TakenOff {
+            remote: "origin".to_string()
+        }
+    );
+    assert_eq!(*done(&outcome), Pushed::Not);
+    assert_eq!(on_remote(&fixture, "feat"), kept);
+}
+
+#[test]
+fn an_amended_copy_of_a_removed_commit_is_not_pushed() {
+    assert_removed_stays_removed(|fixture| {
+        write(fixture, "secret", "secret and more");
+        fixture.git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+    });
+}
+
+#[test]
+fn a_removed_commit_that_was_reset_and_made_again_is_not_pushed() {
+    assert_removed_stays_removed(|fixture| {
+        fixture.git(&["reset", "-q", "--soft", "HEAD^"]);
+        fixture.git(&["commit", "-q", "-m", "again"]);
+    });
+}
+
+#[test]
+fn a_filtered_copy_of_a_removed_commit_is_not_pushed() {
+    assert_removed_stays_removed(|fixture| {
+        fixture.git(&[
+            "filter-branch",
+            "-f",
+            "--msg-filter",
+            "sed s/^/x-/",
+            "HEAD~1..HEAD",
+        ]);
+    });
+}
+
+#[test]
+fn an_amend_of_a_commit_that_nobody_removed_is_pushed() {
+    let fixture = feature();
+    commit_text(&fixture, "more", "more");
+    fixture.git(&["commit", "-q", "--amend", "-m", "amended"]);
+    let how = How {
+        push: true,
+        ..How::default()
+    };
+
+    let (_, outcome) = catchup(&fixture, how);
+
+    assert_eq!(*done(&outcome), Pushed::Done);
+    assert_eq!(on_remote(&fixture, "feat"), head(&fixture));
+}
+
+#[test]
+fn an_amend_after_a_forced_push_of_the_user_is_pushed() {
+    let fixture = feature();
+    fixture.git(&["commit", "-q", "--amend", "-m", "amended"]);
+    fixture.git(&["push", "-q", "--force", "origin", "feat"]);
+    commit_text(&fixture, "more", "more");
+    fixture.git(&["commit", "-q", "--amend", "-m", "amended again"]);
+    let how = How {
+        push: true,
+        ..How::default()
+    };
+
+    let (_, outcome) = catchup(&fixture, how);
+
+    assert_eq!(*done(&outcome), Pushed::Done);
+    assert_eq!(on_remote(&fixture, "feat"), head(&fixture));
+}
