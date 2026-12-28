@@ -1,7 +1,6 @@
 //! The table, its warnings, and the JSON output.
 
 use crate::remove::Removal;
-use crate::say;
 use serde::Serialize;
 use std::io::{self, Write};
 use workpot_git::branches::Skipped;
@@ -9,6 +8,7 @@ use workpot_git::delete::Deleted;
 use workpot_git::fetch::Unfetched;
 use workpot_git::leftovers::{Label, Leftover, Listing};
 use workpot_git::unattended::{printable, printable_line};
+use workpot_git_cli::say;
 
 const SHORT_HASH: usize = 12;
 
@@ -96,7 +96,6 @@ pub(crate) fn print_json(
     unfetched: &[Unfetched],
     removal: &Removal,
 ) -> io::Result<()> {
-    let out = &mut io::stdout().lock();
     let skipped = listing
         .skipped
         .iter()
@@ -121,8 +120,7 @@ pub(crate) fn print_json(
             .map(|(name, reason)| problem(name, reason))
             .collect(),
     };
-    serde_json::to_writer(&mut *out, &report)?;
-    writeln!(out)
+    workpot_git_cli::print_json(&report)
 }
 
 fn gone(deleted: &Deleted) -> Gone<'_> {

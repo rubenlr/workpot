@@ -417,6 +417,8 @@ fn a_second_command_in_the_list_is_packed_checked_and_published() {
     for expected in [
         "bin/git-second",
         "bin/git-leftovers",
+        "bin/git-base",
+        "man/man1/git-base.1",
         "man/man1/git-second.1",
         "man/man1/git-leftovers.1",
     ] {

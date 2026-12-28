@@ -288,7 +288,7 @@ pub fn printable(text: &str) -> String {
         .chars()
         .map(|c| if c == '\r' { '\n' } else { c })
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .filter(|c| !is_direction_mark(*c))
+        .filter(|c| !is_invisible(*c))
         .collect();
     redact_urls(plain.trim())
 }
@@ -302,12 +302,40 @@ pub fn printable_line(text: &str) -> String {
     words.join(" ")
 }
 
-/// Invisible characters that let a text look like another one, see Unicode TR36. Right-to-left
-/// scripts work without them.
-fn is_direction_mark(c: char) -> bool {
+/// A branch or ref name for the terminal. Unlike [`printable_line`], which drops what would
+/// mislead, this writes each such character as `\u{202e}`: two names never look alike, and what is
+/// shown never names another branch. Git allows no `\` in a name.
+#[must_use]
+pub fn shown_name(name: &str) -> String {
+    let mut shown = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_control() || c.is_whitespace() || is_invisible(c) {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+/// Invisible characters that let a text look like another one, see Unicode TR36: those that
+/// change the order, and those that take no room. Right-to-left scripts and emoji work without
+/// them; the joiners `U+200C` and `U+200D`, which both need, stay.
+fn is_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -635,6 +663,15 @@ mod tests {
             "\u{1b}[2Ja\u{202e}b\u{2066}c\u{200f}\u{7}\r\n  https://me:pw@host/x\t\u{1b}]0;t\u{7}d";
         assert_eq!(printable_line(hostile), "abc https://***@host/x 0;td");
         assert_eq!(printable("one\r\ntwo\tthree").matches('\n').count(), 2);
+        assert_eq!(
+            printable_line("fe\u{200b}a\u{2060}t\u{feff}\u{e0041}"),
+            "feat"
+        );
+        assert_eq!(shown_name("feat/x"), "feat/x");
+        assert_eq!(
+            shown_name("fe\u{200b}at\u{a0}\u{202e}"),
+            "fe\\u{200b}at\\u{a0}\\u{202e}"
+        );
         // Names and titles in other scripts stay as they are.
         for text in ["Lisa vahemälu", "إضافة ذاكرة", "キャッシュ 🎉"] {
             assert_eq!(printable_line(text), text);

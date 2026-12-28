@@ -36,11 +36,25 @@ pub(crate) fn writes<'a>(
     })
 }
 
+/// A POSIX shell command that sets these keys in the config of the repository to these values,
+/// whatever they held. A key can be given several times.
+pub(crate) fn config_command(git_dir: &Path, settings: &[Setting]) -> String {
+    let git = git(git_dir);
+    let steps: Vec<String> = writes(settings)
+        .map(|(how, key, value)| set(&git, how, key, value))
+        .collect();
+    steps.join(" && ")
+}
+
+fn git(git_dir: &Path) -> String {
+    format!("git --git-dir={}", word(git_dir.as_os_str()))
+}
+
 /// A POSIX shell command that creates the branch again, with its settings. It does nothing when a
 /// branch of that name exists. The second value is the keys that are left out, because their value
 /// holds what may be a password.
 pub(crate) fn command<'a>(git_dir: &Path, lost: &Lost<'a>) -> (String, Vec<&'a str>) {
-    let git = format!("git --git-dir={}", word(git_dir.as_os_str()));
+    let git = git(git_dir);
     let (secret, shown): (Vec<_>, Vec<_>) = lost
         .settings
         .iter()

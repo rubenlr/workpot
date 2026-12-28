@@ -65,6 +65,7 @@ mod nearest; // Rule 5.3.
 mod order; // Rule 7, top bases and what they are behind.
 mod parents; // Rules 5.1 and 5.2, and the order of rules 5.1 to 5.3.
 mod reflogs; // Rewritten parent, and created from.
+mod settle; // The commands that settle a doubt.
 mod source; // Rule 3.
 mod subject; // What R is.
 mod targets; // Rule 5.4.
@@ -72,6 +73,7 @@ mod targets; // Rule 5.4.
 pub use answer::{
     Ambiguity, Answer, Base, Behind, Candidate, Doubt, Found, Graph, Note, Reason, Setting,
 };
+pub use settle::Choice;
 
 use crate::branches::{Branches, LocalBranch, RemoteBranch, Skipped};
 use crate::landed::{Checker, Proof};

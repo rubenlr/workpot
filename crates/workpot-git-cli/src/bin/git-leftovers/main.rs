@@ -7,7 +7,7 @@ mod report;
 
 use clap::Parser;
 use remove::Removal;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use workpot_git::fetch::{Asking, Unfetched, fetch_all};
 use workpot_git::leftovers::list;
 use workpot_git::repo::Repo;
 use workpot_git::unattended::{Patience, printable, printable_line};
+use workpot_git_cli::{say, say_error, start_folder};
 
 /// For a fetch that no user waits for.
 const FETCH_LIMIT: Duration = Duration::from_secs(120);
@@ -49,7 +50,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            say(&format!("error: {}", printable(&format!("{e:#}"))));
+            say_error(&e);
             ExitCode::FAILURE
         }
     }
@@ -89,21 +90,6 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         && unfetched.is_empty()
         && removal.kept.is_empty()
         && !asked_nobody)
-}
-
-/// A line on stderr. Unlike `eprintln!`, it does not panic when stderr is closed: a run that has
-/// deleted branches has to go on and tell of them.
-fn say(line: &str) {
-    if let Err(e) = writeln!(io::stderr().lock(), "{line}") {
-        log::debug!("cannot write to stderr: {e}");
-    }
-}
-
-/// As git reads `-C`: each one starts from the one before.
-fn start_folder(folders: &[PathBuf]) -> PathBuf {
-    folders
-        .iter()
-        .fold(PathBuf::from("."), |folder, next| folder.join(next))
 }
 
 fn fetch(repo: &Repo) -> anyhow::Result<Vec<Unfetched>> {

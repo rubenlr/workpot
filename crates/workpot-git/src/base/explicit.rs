@@ -92,7 +92,7 @@ impl Finder<'_> {
 
     /// A full ref name stands for itself. A short one can be a local branch, a remote-tracking
     /// branch such as `origin/main`, or the name of a branch, for which rule 6 speaks.
-    fn named(&mut self, subject: &Subject, name: &str) -> Result<Speaks> {
+    pub(super) fn named(&mut self, subject: &Subject, name: &str) -> Result<Speaks> {
         let local = |name: &str| {
             let branch = self.local_branch(name)?;
             Some(Resolved::local(&branch.name, branch.tip))
