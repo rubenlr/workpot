@@ -1354,3 +1354,44 @@ fn all_prints_a_reset_that_acts_on_the_branch_it_is_said_of() {
     let command = format!("`git -C '{}' reset --hard 'origin/one'`", folder.display());
     assert!(stdout.contains(&command), "{stdout}{stderr}");
 }
+
+/// `parent` had a commit removed from its upstream, which `child` would publish.
+#[test]
+fn a_push_that_would_publish_what_a_base_had_removed_is_said_and_exits_with_1() {
+    let repo = Fixture::new();
+    for (name, from) in [("parent", "main"), ("child", "parent")] {
+        repo.git(&["switch", "-q", "-c", name, from]);
+        repo.commit(name);
+        repo.git(&["push", "-q", "-u", "origin", name]);
+    }
+    repo.git(&["switch", "-q", "parent"]);
+    repo.commit("removed");
+    repo.git(&["push", "-q", "origin", "parent"]);
+    let root = repo.dir.path();
+    let other = root.join("other");
+    repo.git_in(root, &["clone", "-q", "remote.git", "other"]);
+    repo.git_in(&other, &["switch", "-q", "parent"]);
+    repo.git_in(&other, &["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git_in(&other, &["push", "-q", "--force", "origin", "parent"]);
+    repo.git(&["switch", "-q", "child"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--push"));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let why = "not pushed: commits that were removed from origin/parent, the upstream of parent, would be published with this branch; look, take them out of both, or push by hand";
+    assert_eq!(stdout, format!("child\n  merged parent\n  {why}\n"));
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--push", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let said = report(&stdout);
+    assert_eq!(said["push"]["status"], "not-pushed");
+    assert_eq!(said["push"]["reason"], why);
+    assert_eq!(said["push"]["base"], "parent");
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--push", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let log = repo.git_in(&repo.remote, &["log", "--format=%s", "child"]);
+    assert!(!log.contains("removed"), "{log}");
+}

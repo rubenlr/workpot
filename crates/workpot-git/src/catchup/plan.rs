@@ -184,6 +184,14 @@ pub enum Push {
     TakenOff {
         remote: String,
     },
+    /// Commits that were removed from the upstream of `base`, which the branch is built on: the
+    /// push would publish them, or copies, on the upstream of the branch.
+    TakenOffBelow {
+        remote: String,
+        base: String,
+        /// Such as `origin/parent`.
+        upstream: String,
+    },
     /// With `--all`: the push of this branch, which it is built on, did not happen.
     Held {
         below: String,
@@ -447,6 +455,11 @@ impl Planner<'_> {
                 Ok(push) => self.plan.push = push,
                 Err(refused) => return Ok(Some(refused)),
             },
+        }
+        if self.plan.push.pushes()
+            && let Some(refused) = self.taken_off_below(branches, name)?
+        {
+            self.plan.push = refused;
         }
         Ok(None)
     }
@@ -720,6 +733,22 @@ impl Planner<'_> {
         } else {
             Push::Diverged { remote }
         })
+    }
+
+    /// The commits that a push would add to an upstream at `theirs`, by what they are before the
+    /// run: those of the start and of what is merged or rebased onto, but not those that a
+    /// rebase leaves out.
+    pub(super) fn to_be_added(&self, theirs: Oid, targets: &[Oid]) -> Result<Vec<Oid>> {
+        let mut walk = self.repo.history().revwalk()?;
+        for &part in self.result.has.iter().chain([&self.plan.start]) {
+            walk.push(part)?;
+        }
+        for &there in targets.iter().chain([&theirs]) {
+            walk.hide(there)?;
+        }
+        let mut added = walk.collect::<std::result::Result<Vec<_>, _>>()?;
+        added.retain(|commit| !self.plan.left_out.iter().any(|out| out.commit == *commit));
+        Ok(added)
     }
 
     /// Whether the branch has `commit`, as far as the plan has brought it.

@@ -155,6 +155,11 @@ file that a removed commit added or changed, its deletion or change of mode, a
 line of 12 characters or more that it added to the same text file, or its
 author, author date and message, and neither the upstream nor a target has that.
 Removed work that is written again in another way is not recognised.
+Nor is a branch pushed when the push would publish commits, or copies of them,
+that were removed from the upstream of a local base, or of a base of that one,
+and whose change is neither back there nor on a target.
+The message names the base.
+Only what the reflog of that upstream shows counts.
 .TP
 .B \-\-rebase
 Rebase instead of merging.

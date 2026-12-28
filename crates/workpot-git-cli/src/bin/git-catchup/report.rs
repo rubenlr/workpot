@@ -250,6 +250,10 @@ impl<'a> Report<'a> {
             push: Pushing {
                 status: push,
                 reason: push_reason,
+                base: match &plan.push {
+                    Push::TakenOffBelow { base, .. } => Some(base.clone()),
+                    _ => None,
+                },
             },
             left_out: plan.rebase.then(|| {
                 // What did not happen has left nothing out.
@@ -475,6 +479,9 @@ struct Failed<'a> {
 struct Pushing {
     status: &'static str,
     reason: Option<String>,
+    /// The branch below, when commits removed from its upstream hold the push back.
+    #[serde(skip_serializing_if = "absent")]
+    base: Option<String>,
 }
 
 #[derive(Serialize)]

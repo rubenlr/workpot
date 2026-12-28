@@ -372,6 +372,8 @@ The branch is pushed to its own upstream, and nowhere else, with a plain `git pu
 
 To see whether commits were taken off a remote branch, `git catchup` reads its reflog. An amend, a reset and a new commit, a rebase or a filter replace commits with what can be copies of them. So a branch is not pushed, with or without `--rebase`, when commits that any of its replaced tips had were removed from the upstream.
 
+The same holds for what a branch is built on. A branch is not pushed when the push would publish commits, or copies of them, that were removed from the upstream of a local base, or of a base of that one: a merge of `parent`, or a rebase onto it, would otherwise bring back what somebody took off `origin/parent`. A removed commit counts no more when its change is on that upstream again, or on a target. The message names the base; look with `git log origin/parent..parent`, take the commits out of both branches, or push by hand. Only what the reflog of the base's upstream shows counts: where it cannot tell, the base does not hold the push back.
+
 That ends when you take what is on the remote: the reflog of the branch shows that it was put on a tip that its upstream had then or has now, by `git reset origin/<branch>` for example, with no commit of its own on top. What was replaced before that counts only when a commit that would be pushed carries something of a removed commit, because `git reset --soft` and a new commit look the same in the reflog as new work. The push is refused when such a commit has
 
 - the content of a file that a removed commit added or changed, at any path, or its deletion of a file or change of mode at the same path,
@@ -444,7 +446,7 @@ Stdout holds one object. Every key is always there, except `left_out`, `fork` an
 | `notes` | Objects with `note` (`contained`, `through` or `behind`), `name`, `other` and `commits` |
 | `skipped` | `null`, or an object with `reason` and `message`. `reason` is `in-progress`, `changed`, `hidden-changes`, `protected`, `no-base`, `ambiguous`, `checked-out-elsewhere`, `removed-upstream`, `rewritten`, `no-common-history`, `in-the-way` or `conflict`; a rebase adds `no-reflog`, `several-bases`, `merge-commits`, `target-commits`, `uncertain-commits`, `would-lose` or `needs-lease`; a run over all branches adds `built-on-skipped`, `each-others-base`, `locked-worktree`, `still-at-work`, `missing-worktree`, `submodules`, `hooks-not-in-worktree`, `no-worktree`, `moved`, `unjudged` or `stopped` |
 | `failure` | `null`, or an object with `with` (what was merged), `message`, `restored`, `left` (why it could not be taken back) and `changed` (files that differ) |
-| `push` | An object with `status` (`not-asked`, `planned`, `pushed`, `up-to-date`, `not-pushed` or `failed`) and `reason` |
+| `push` | An object with `status` (`not-asked`, `planned`, `pushed`, `up-to-date`, `not-pushed` or `failed`) and `reason`; with `base`, the branch below, when commits that were removed from its upstream hold the push back |
 | `settle` | The commands that settle ambiguous bases, as in [`git base`](#json-1) |
 | `left_out` | Only with `--rebase`: the commits that are not in the result, with `commit`, `subject` and `reason` (`finished-parent`, `rewritten-parent` or `empty`) |
 | `unfetched` | Remotes that were not fetched, with `name` and `reason` |

@@ -311,6 +311,14 @@ impl fmt::Display for Push {
                 "not pushed: commits that the branch had were removed from {}, and a push could bring them back; look, then push by hand",
                 printable_line(remote)
             ),
+            Self::TakenOffBelow {
+                base, upstream, ..
+            } => write!(
+                f,
+                "not pushed: commits that were removed from {}, the upstream of {}, would be published with this branch; look, take them out of both, or push by hand",
+                printable_line(upstream),
+                shown_name(base)
+            ),
             Self::Held { below } => write!(
                 f,
                 "not pushed: {}, which it is built on, was not pushed",
