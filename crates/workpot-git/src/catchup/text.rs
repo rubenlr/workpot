@@ -145,6 +145,9 @@ impl fmt::Display for Push {
                 "not pushed: {} could not be fetched",
                 printable_line(remote)
             ),
+            Self::NoReflog => f.write_str(
+                "not pushed: without reflogs it cannot be seen whether commits were removed from the remote; set core.logAllRefUpdates to true",
+            ),
             Self::Diverged { remote } => write!(
                 f,
                 "not pushed: {} has commits that the branch does not have",

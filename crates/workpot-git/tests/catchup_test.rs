@@ -1278,3 +1278,29 @@ fn the_rename_settings_of_the_user_count_for_the_simulated_merge() {
         assert_eq!(status(&fixture), "");
     }
 }
+
+/// An earlier fetch can have taken commits off the upstream, and nothing says so.
+#[test]
+fn nothing_is_pushed_when_git_keeps_no_reflog() {
+    let fixture = feature();
+    fixture.git(&["config", "core.logAllRefUpdates", "false"]);
+    fs::remove_dir_all(fixture.work.join(".git/logs")).expect("logs");
+    elsewhere(&fixture, "feat", |git| {
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        git(&["push", "-q", "--force", "origin", "feat"]);
+    });
+    fixture.git(&["fetch", "-q", "origin"]);
+    let removed_from = on_remote(&fixture, "feat");
+
+    let (plan, outcome) = catchup(
+        &fixture,
+        How {
+            push: true,
+            ..How::default()
+        },
+    );
+
+    assert_eq!(plan.push, Push::NoReflog);
+    assert_eq!(*done(&outcome), Pushed::Not);
+    assert_eq!(on_remote(&fixture, "feat"), removed_from);
+}

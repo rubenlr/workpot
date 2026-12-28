@@ -44,6 +44,9 @@ starts from the one before.
 .B \-\-push
 Also push the branch to its own upstream, with a plain push and without tags.
 It is never pushed elsewhere, and no upstream is created.
+Nothing is pushed with
+.BR core.logAllRefUpdates=false ,
+as commits that were removed from the remote could not be seen.
 .TP
 .B \-\-dry\-run
 Fetch, show what would happen, and change no branch and no file.

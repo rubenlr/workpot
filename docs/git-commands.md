@@ -328,7 +328,7 @@ The commit at which the branch started is printed, and `git reflog` has every st
 
 The branch is pushed to its own upstream, and nowhere else, with a plain `git push <remote> refs/heads/<branch>:refs/heads/<branch> --no-follow-tags`; `push.default`, `remote.pushDefault` and `pushRemote` do not count. It is not pushed when it has no upstream of its own, when the upstream was deleted or has commits that the branch does not have, and when the remote could not be fetched. `--no-fetch --push` is refused. When a push fails, the local result stays.
 
-To see whether commits were taken off a remote branch, `git catchup` reads its reflog. With `core.logAllRefUpdates=false` only what the fetch of this run changed is known.
+To see whether commits were taken off a remote branch, `git catchup` reads its reflog. With `core.logAllRefUpdates=false` only what the fetch of this run changed is known, so nothing is pushed.
 
 ### JSON
 

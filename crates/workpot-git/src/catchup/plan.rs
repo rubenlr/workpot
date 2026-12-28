@@ -102,6 +102,8 @@ pub enum Push {
     FetchFailed {
         remote: String,
     },
+    /// Git keeps no reflog, so commits that were taken off the upstream cannot be seen.
+    NoReflog,
     /// The upstream has commits that the result does not have.
     Diverged {
         remote: String,
@@ -357,6 +359,8 @@ impl Planner<'_> {
             Push::FetchFailed { remote }
         } else if self.result.tip == tip {
             Push::UpToDate { remote }
+        } else if !checks::keeps_reflogs(self.repo)? {
+            Push::NoReflog
         } else if self.has(tip)? {
             Push::To { remote }
         } else {

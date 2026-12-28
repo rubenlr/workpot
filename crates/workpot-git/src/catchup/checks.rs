@@ -99,6 +99,14 @@ pub(super) fn hidden(repo: &Repo) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// Whether git writes down how remote-tracking branches change: it does unless it is told not to.
+pub(super) fn keeps_reflogs(repo: &Repo) -> Result<bool> {
+    let set = repo.config(r"^core\.logallrefupdates$")?;
+    Ok(!set.last().is_some_and(|(_, value)| {
+        ["false", "no", "off", "0"].contains(&value.to_ascii_lowercase().as_str())
+    }))
+}
+
 fn config_flag(repo: &Repo, key: &str) -> Result<bool> {
     match repo.history().config()?.get_bool(key) {
         Ok(value) => Ok(value),
