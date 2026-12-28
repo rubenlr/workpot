@@ -336,7 +336,12 @@ impl History {
     fn wrong(&self, r: &str, graph: &Graph) -> Option<String> {
         let truth = self.truth(r, &mut vec![r.to_string()]);
         let names: Vec<&str> = graph.bases.iter().map(|b| short(&b.name)).collect();
-        if names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>() != truth {
+        if names
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>()
+            != truth
+        {
             return Some(format!("bases {names:?}, true {truth:?}"));
         }
         let below: Vec<BTreeSet<String>> = names.iter().map(|n| self.below(n, r)).collect();
@@ -502,34 +507,37 @@ fn run(seed: u64) -> Tally {
     // Without the reflogs, nothing says what a fast-forward brought.
     if !history.fast_forwarded {
         forget_reflogs(&history.fixture);
-        for (name, graph) in answers(&history) {
-            tally.unreflogged += 1;
-            if graph.must_skip() {
-                continue;
+        check_without_reflogs(&history, seed, &mut tally);
+    }
+    tally
+}
+
+/// The commits alone may not tell, but what they do show is not missed.
+fn check_without_reflogs(history: &History, seed: u64, tally: &mut Tally) {
+    for (name, graph) in answers(history) {
+        tally.unreflogged += 1;
+        if graph.must_skip() {
+            continue;
+        }
+        tally.unreflogged_sure += 1;
+        let truth = history.truth(&name, &mut vec![name.clone()]);
+        let names = names(&graph);
+        for missed in truth.difference(&names) {
+            tally.misses += 1;
+            if history.commits_show(&name, missed) {
+                let wrong = format!("misses {missed}");
+                tally.wrong.push(history.report(seed, &name, &wrong));
             }
-            tally.unreflogged_sure += 1;
-            let truth = history.truth(&name, &mut vec![name.clone()]);
-            let names = names(&graph);
-            for missed in truth.difference(&names) {
-                tally.misses += 1;
-                if history.commits_show(&name, missed) {
-                    tally
-                        .wrong
-                        .push(history.report(seed, &name, &format!("misses {missed}")));
-                }
-            }
-            // A target, when the source cannot be seen, and a part that was merged back.
-            for extra in names.difference(&truth) {
-                tally.extras += 1;
-                if !is_target(extra) && !history.made_from(extra, &name) {
-                    tally
-                        .wrong
-                        .push(history.report(seed, &name, &format!("adds {extra}")));
-                }
+        }
+        // A target, when the source cannot be seen, and a part that was merged back.
+        for extra in names.difference(&truth) {
+            tally.extras += 1;
+            if !is_target(extra) && !history.made_from(extra, &name) {
+                let wrong = format!("adds {extra}");
+                tally.wrong.push(history.report(seed, &name, &wrong));
             }
         }
     }
-    tally
 }
 
 #[test]
