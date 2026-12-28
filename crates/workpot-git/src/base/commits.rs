@@ -29,6 +29,17 @@ impl Finder<'_> {
         Ok(chain)
     }
 
+    /// As [`Self::first_parents`], up to the first commit of `seen`, without it.
+    pub(super) fn first_parents_until(&self, tip: Oid, seen: &HashSet<Oid>) -> Result<Vec<Oid>> {
+        let mut chain = Vec::new();
+        let mut next = Some(tip);
+        while let Some(id) = next.filter(|id| !seen.contains(id)) {
+            chain.push(id);
+            next = self.repo.history().find_commit(id)?.parent_ids().next();
+        }
+        Ok(chain)
+    }
+
     /// The first-parent chain of `tip`, to ask whether a commit is on it.
     pub(super) fn chain(&mut self, tip: Oid) -> Result<Rc<HashSet<Oid>>> {
         if let Some(known) = self.chains.get(&tip) {

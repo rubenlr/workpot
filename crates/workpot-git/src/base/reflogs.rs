@@ -32,6 +32,10 @@ pub(super) struct BranchReflog {
     /// The entry of each of them that names what was merged.
     pub(super) merges: Vec<(Oid, String)>,
     pub(super) forwards: Vec<Forward>,
+    /// Commits that were made on the branch itself.
+    pub(super) made: HashSet<Oid>,
+    /// Where a rebase or a reset put the branch.
+    pub(super) put_on: Vec<Oid>,
 }
 
 /// Where the branch started.
@@ -40,6 +44,8 @@ pub(super) struct Created {
     /// As git wrote it.
     pub(super) from: String,
     pub(super) at: Oid,
+    /// When, in seconds since 1970.
+    pub(super) time: i64,
 }
 
 /// A merge or a pull that only moved the branch forward.
@@ -136,7 +142,11 @@ impl Finder<'_> {
         let mut log = BranchReflog::default();
         self.creation(name, &entries, &mut log)?;
         for entry in &entries {
-            log.committed |= entry.made_commit();
+            if entry.made_commit() {
+                log.committed = true;
+                log.made.insert(entry.new);
+            }
+            log.put_on.extend(put_on(entry));
             merge_of(entry, &mut log);
         }
         self.rewrites(&entries, tip, &mut log)?;
@@ -224,6 +234,7 @@ impl Finder<'_> {
         log.created = from.map(|from| Created {
             from,
             at: created.new,
+            time: created.time,
         });
         Ok(())
     }
@@ -271,6 +282,19 @@ impl Finder<'_> {
 /// `refs/heads/feat` as `feat`. Anything else stays as it is.
 fn without_heads(written: &str) -> &str {
     written.strip_prefix(HEADS).unwrap_or(written)
+}
+
+/// The commit that the entry put the branch on: `rebase (finish): <ref> onto <commit>`, or
+/// where a `reset` moved it.
+fn put_on(entry: &Entry) -> Option<Oid> {
+    if entry.message.starts_with("reset: moving to ") {
+        return Some(entry.new);
+    }
+    if !entry.rebase_moved() {
+        return None;
+    }
+    let (_, onto) = entry.message.rsplit_once(" onto ")?;
+    Oid::from_str(onto).ok()
 }
 
 /// What the entry says was merged: `merge x: ...`, `pull origin x: ...`.

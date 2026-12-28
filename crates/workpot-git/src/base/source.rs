@@ -1,10 +1,13 @@
 //! Rule 3: the source is the branch that R was created from, according to the reflog. It is a
-//! base also when it contains R or has moved on. When R was moved off it since, and it still has
-//! the commit that R was created at, that is a doubt.
+//! base also when it contains R or has moved on. A branch that only has the name of the source,
+//! made after that one was deleted, is not it.
 
 use super::direct::Direct;
 use super::link::Link;
-use super::{Finder, Note, Subject};
+use super::reflogs::Created;
+use super::{Finder, Note, Subject, remote_refname};
+use crate::reflog;
+use crate::refs::HEADS;
 use crate::{Oid, Result};
 use std::collections::HashSet;
 
@@ -40,13 +43,52 @@ impl Finder<'_> {
         }
         Ok(if from == name {
             Source::Unsaid
-        } else if self.group(&from).is_some() {
+        } else if self.group(&from).is_some() && !self.namesake(&from, created)? {
             Source::Branch(Start { name: from, at })
-        } else if self.may_be_a_branch(&created.from) {
+        } else if self.group(&from).is_some() || self.may_be_a_branch(&created.from) {
             Source::Gone(Start { name: from, at })
         } else {
             Source::Unsaid
         })
+    }
+
+    /// Whether the branch `name` of now only has the name of the one that R was created from,
+    /// which was deleted: the local branch was created anew, and either nothing says that it ever
+    /// had the commit R started at, or it is younger than R and that commit is in a target.
+    fn namesake(&mut self, name: &str, start: &Created) -> Result<bool> {
+        let Some(group) = self.group(name).cloned() else {
+            return Ok(false);
+        };
+        let at = start.at;
+        if group.local.is_none() || self.repo.history().find_commit(at).is_err() {
+            return Ok(false);
+        }
+        let mut entries = reflog::entries(self.repo, &format!("{HEADS}{name}"))?;
+        // Without its first entry, the reflog cannot tell: it may have expired.
+        let Some(born) = entries
+            .last()
+            .filter(|first| first.old.is_zero() && first.created_from().is_some())
+            .map(|first| first.time)
+        else {
+            return Ok(false);
+        };
+        if self.has(name, at)? {
+            let only_local = group.remotes.is_empty() && !start.from.starts_with("refs/remotes/");
+            return Ok(only_local && born > start.time && self.unlanded(at)?.is_empty());
+        }
+        for branch in &group.remotes {
+            if self.contains(branch.tip, at)? {
+                return Ok(false);
+            }
+            entries.extend(reflog::entries(self.repo, &remote_refname(branch))?);
+        }
+        for tip in entries.iter().flat_map(|entry| [entry.old, entry.new]) {
+            let known = !tip.is_zero() && self.repo.history().find_commit(tip).is_ok();
+            if known && self.contains(tip, at)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the reflogs say that `branch` was made from the branch `of`: created from it or
@@ -100,30 +142,6 @@ impl Finder<'_> {
         for tip in tips.all() {
             if self.contains(tip, commit)? {
                 return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether R was taken off the source since it was created: it lacks the commit it was
-    /// created at, while the source, which is not finished, still has it.
-    pub(super) fn moved_off(&mut self, subject: &Subject, start: &Start) -> Result<bool> {
-        let Start { name, at } = start;
-        let at = *at;
-        if self.repo.history().find_commit(at).is_err() || self.contains(subject.tip, at)? {
-            return Ok(false);
-        }
-        let Some(group) = self.group(name) else {
-            return Ok(false);
-        };
-        let tips: Vec<Oid> = group
-            .local
-            .into_iter()
-            .chain(group.remotes.iter().map(|branch| branch.tip))
-            .collect();
-        for tip in tips {
-            if self.contains(tip, at)? {
-                return Ok(self.branches.is_protected(name) || !self.finished(name)?);
             }
         }
         Ok(false)

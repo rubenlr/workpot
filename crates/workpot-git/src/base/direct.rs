@@ -79,8 +79,10 @@ impl Finder<'_> {
         let merges = self.merges(subject, &source)?;
         match &source {
             // A source that R was moved off, and that still has the commit R started at, is a
-            // doubt: R may have been rebased away from it.
-            Source::Branch(start) if self.moved_off(subject, start)? => {
+            // doubt: R may have been rebased away from it. So is one that R was moved past.
+            Source::Branch(start)
+                if self.moved_off(subject, start)? || self.moved_onto(subject, start)? =>
+            {
                 let candidates = self.moved_off_candidates(subject, &start.name, passed)?;
                 direct.doubt(Doubt::Source, candidates);
             }

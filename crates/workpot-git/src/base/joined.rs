@@ -66,13 +66,19 @@ impl Finder<'_> {
         };
         let chain = self.first_parents(subject.tip)?;
         self.fast_forwards(&chain, &mut walk)?;
-        self.walk(&chain, None, &mut walk)?;
+        let mut sides = self.walk(&chain, None, &mut walk)?;
         // A fast-forward to a branch that had merged R leaves R's own chain on a side.
         for forward in &log.forwards {
             if chain.contains(&forward.new) && !chain.contains(&forward.old) {
                 let side = self.first_parents(forward.old)?;
-                self.walk(&side, None, &mut walk)?;
+                sides.extend(self.walk(&side, None, &mut walk)?);
             }
+        }
+        // The copies of R that were merged, and those merged into them. A list and no recursion:
+        // a branch can have thousands of them, one inside the other.
+        while let Some((side, position)) = sides.pop() {
+            let chain = self.first_parents_until(side, &walk.seen)?;
+            sides.extend(self.walk(&chain, Some(position), &mut walk)?);
         }
         Ok(walk.merges)
     }
@@ -116,8 +122,15 @@ impl Finder<'_> {
     }
 
     /// Finds the merges of R along `chain`. `position` is that of the merge which led to a
-    /// side; `None` on the chain of R itself.
-    fn walk(&mut self, chain: &[Oid], position: Option<usize>, walk: &mut Walk<'_>) -> Result<()> {
+    /// side; `None` on the chain of R itself. Returns the sides that are copies of R, each with
+    /// the position of its merge.
+    fn walk(
+        &mut self,
+        chain: &[Oid],
+        position: Option<usize>,
+        walk: &mut Walk<'_>,
+    ) -> Result<Vec<(Oid, usize)>> {
+        let mut copies = Vec::new();
         // R can have made merges on what a target has since taken over.
         let oldest_made = chain
             .iter()
@@ -137,14 +150,21 @@ impl Finder<'_> {
                 break;
             }
             if !landed {
-                self.merged_by(*id, position.unwrap_or(chain.len() - at), walk)?;
+                let position = position.unwrap_or(chain.len() - at);
+                self.merged_by(*id, position, walk, &mut copies)?;
             }
         }
-        Ok(())
+        Ok(copies)
     }
 
     /// Adds what the commit `id` of R merged in, if it is a merge of its own.
-    fn merged_by(&mut self, id: Oid, position: usize, walk: &mut Walk<'_>) -> Result<()> {
+    fn merged_by(
+        &mut self,
+        id: Oid,
+        position: usize,
+        walk: &mut Walk<'_>,
+        copies: &mut Vec<(Oid, usize)>,
+    ) -> Result<()> {
         let subject = walk.subject;
         let made = walk.log.made_merges.contains(&id);
         let commit = self.repo.history().find_commit(id)?;
@@ -163,8 +183,7 @@ impl Finder<'_> {
         for side in sides {
             let identity = self.identify(subject, side, &claims)?;
             if matches!(identity, Identity::Copy) {
-                let chain = self.first_parents(side)?;
-                self.walk(&chain, Some(position), walk)?;
+                copies.push((side, position));
                 continue;
             }
             walk.merges.push(Merge {

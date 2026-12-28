@@ -11,7 +11,10 @@
 //!    treated as below. One that no longer exists is said.
 //! 3. Source: the branch that R was created from, according to the reflog. It is a base also when
 //!    it contains R or has moved on. When R was moved off it since, and it still has the commit
-//!    that R was created at, that is a doubt.
+//!    that R was created at, that is a doubt. So it is when a rebase or a reset put R on commits
+//!    of another branch that the source does not have, or when R stands on commits of another
+//!    target that it neither made nor merged: a feature that was rebased onto a release branch.
+//!    A branch that was created anew under the name of a deleted source is not the source.
 //! 4. Joined: for each merge commit on the first-parent chain of R that is not in the source, the
 //!    branch that was merged: the one with the merged commit on its own first-parent chain. The
 //!    message of the merge and the reflog of R settle it when there are several, then a target.
@@ -56,6 +59,7 @@ mod joined; // Rule 4: the merges of R.
 mod link; // One base: its ref and its fork commit. Rewritten parent.
 mod merged; // Rule 4: which branch was merged.
 mod message; // Rule 4: what a merge commit and a reflog call the merged branch.
+mod moved; // Rule 3: a branch that was moved off its source.
 mod names; // Rule 6: which ref speaks for a branch name.
 mod nearest; // Rule 5.3.
 mod order; // Rule 7, top bases and what they are behind.
