@@ -1,18 +1,19 @@
-//! What `git base` says on stderr: what it could not judge, the notes, the doubts, and the
-//! commands that settle them.
+//! What `git base` and `git catchup` say on stderr of the bases: what could not be judged, the
+//! notes, the doubts, and the commands that settle them.
 
+use crate::{say, short_hash};
 use std::collections::HashSet;
 use workpot_git::base::{Choice, Doubt, Found, Graph, Note, Setting};
 use workpot_git::unattended::{printable_line, shown_name};
-use workpot_git_cli::{say, short_hash};
 
-pub(crate) fn names(names: &[String]) -> String {
+#[must_use]
+pub fn names(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().map(|name| shown_name(name)).collect();
     shown.join(", ")
 }
 
 /// The branches that could not be judged, the notes, and the doubts with their commands.
-pub(crate) fn say_rest(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
+pub fn say_rest(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
     for branch in &found.unjudged {
         say(&format!(
             "warning: cannot judge {}: {}",

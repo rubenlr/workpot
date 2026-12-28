@@ -1,11 +1,9 @@
 //! `git base`: the bases of a branch or commit. It parses arguments and prints; `workpot-git`
 //! decides.
 
-mod doubts;
 mod report;
 
 use clap::Parser;
-use doubts::{names, say_rest};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,13 +11,8 @@ use workpot_git::base::{Answer, Base, Choice, Finder, Found, Graph, Reason, Sett
 use workpot_git::branches::Branches;
 use workpot_git::repo::Repo;
 use workpot_git::unattended::shown_name;
-use workpot_git_cli::{print_json, say, say_error, short_hash, start_folder};
-
-/// The exit code for a base that is not sure.
-const AMBIGUOUS: u8 = 3;
-
-/// The exit code when there is no base.
-const NO_BASE: u8 = 4;
+use workpot_git_cli::doubts::{names, say_rest};
+use workpot_git_cli::{AMBIGUOUS, NO_BASE, print_json, say, say_error, short_hash, start_folder};
 
 /// Show the bases of a branch or commit: the branch that it was created from, and those merged
 /// into it later. Prints the names of the top bases, in the order in which they are merged

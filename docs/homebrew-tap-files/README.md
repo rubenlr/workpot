@@ -5,7 +5,7 @@ Homebrew tap for [Workpot](https://github.com/rubenlr/workpot): a local service 
 | Formula       | Installs                                                                                                                                |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `workpot`     | The `workpot` command and its service                                                                                                   |
-| `workpot-git` | [Git commands](https://github.com/rubenlr/workpot/blob/master/docs/git-commands.md), such as `git leftovers` and `git base`. They work without Workpot |
+| `workpot-git` | [Git commands](https://github.com/rubenlr/workpot/blob/master/docs/git-commands.md), such as `git leftovers`, `git base` and `git catchup`. They work without Workpot |
 
 The release workflow of the main repository writes the files here. Change them there, in `docs/homebrew-tap-files`.
 

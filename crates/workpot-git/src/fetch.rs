@@ -1,12 +1,17 @@
 //! Brings the remote-tracking branches up to date.
 
-use crate::Result;
 use crate::refs::{REMOTES, remotes};
-use crate::repo::Repo;
+use crate::repo::{Repo, failure, stdout_of};
 use crate::unattended::{
-    Patience, expect_nobody, printable, run_interactive, run_within, use_ssh_batch_mode,
+    Patience, expect_nobody, output_within, printable, run_interactive, run_within,
+    use_ssh_batch_mode,
 };
+use crate::{Oid, Result};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// For a question to a remote that no user waits for.
+const ASK_LIMIT: Duration = Duration::from_secs(120);
 
 /// Who can answer when git or `ssh` asks for a passphrase or a password.
 #[derive(Clone, Copy)]
@@ -42,6 +47,46 @@ pub fn fetch_all(repo: &Repo, asking: Asking<'_>) -> Result<Vec<Unfetched>> {
         }
     }
     Ok(unfetched)
+}
+
+/// What the ref `refname` of a remote points at now, by asking the remote. `None` when it has no
+/// such ref. Git can ask the user for something when one is `at_terminal`.
+pub(crate) fn remote_tip(
+    repo: &Repo,
+    remote: &str,
+    refname: &str,
+    at_terminal: bool,
+) -> Result<Option<Oid>> {
+    let args = ["ls-remote", "--quiet", "--", remote, refname];
+    let printed = if at_terminal {
+        let mut command = repo.git_for_the_user();
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        stdout_of(&mut command)?
+    } else {
+        let mut command = repo.git();
+        command.args(args);
+        expect_nobody(&mut command);
+        use_ssh_batch_mode(&mut command, Some(repo.git_dir()));
+        let patience = Patience {
+            limit: ASK_LIMIT,
+            wanted: &|| true,
+        };
+        let output = output_within(command, patience)?;
+        if !output.status.success() {
+            return Err(failure(&output));
+        }
+        output.stdout
+    };
+    // The pattern matches the end of a name, so that other refs can be listed too.
+    String::from_utf8_lossy(&printed)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(_, name)| *name == refname)
+        .map(|(tip, _)| Ok(Oid::from_str(tip)?))
+        .transpose()
 }
 
 /// Why a remote must not be fetched, if its configured refspecs say so.

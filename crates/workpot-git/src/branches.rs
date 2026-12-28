@@ -26,6 +26,8 @@ pub struct Upstream {
     pub remote: String,
     /// The name of the branch on the remote.
     pub name: String,
+    /// The full name of the remote-tracking branch.
+    pub tracking: String,
     /// The last known commit. `None` when the remote branch was deleted.
     pub tip: Option<Oid>,
 }

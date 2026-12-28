@@ -4,7 +4,8 @@
 //! date, [`branches::Branches`] says where work lands and what must be kept,
 //! [`landed::Checker`] proves that the work of a ref landed by a rebase or a squash,
 //! [`leftovers::list`] labels the local branches, [`delete::Deleter`] deletes the finished ones,
-//! and [`base::Finder`] says what a ref is built on.
+//! [`base::Finder`] says what a ref is built on, and [`catchup`] brings a branch up to date with
+//! its bases.
 //! [`unattended`] runs commands where nobody can answer a question.
 
 #![deny(clippy::disallowed_methods)]
@@ -17,6 +18,7 @@ mod sandbox;
 
 pub mod base;
 pub mod branches;
+pub mod catchup;
 pub mod delete;
 pub mod fetch;
 pub mod landed;

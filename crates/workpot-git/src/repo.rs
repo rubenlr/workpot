@@ -1,13 +1,14 @@
 //! The repository that a command works on.
 
 use crate::unattended::{forbid_questions, git, prepare_git_command, printable};
-use crate::{Error, Result};
+use crate::{Error, Oid, Result};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The oldest git with every option that this library uses: `patch-id --verbatim` is the newest.
+/// `catchup` needs `merge-tree --write-tree`, of git 2.38, and `merge -s ort`, of git 2.33.
 pub const MIN_GIT_VERSION: (u32, u32) = (2, 39);
 
 /// The exit status of `git config --get-regexp` when no key matches.
@@ -81,6 +82,20 @@ impl Repo {
     /// For reading commits and reflogs without a process each.
     pub(crate) fn history(&self) -> &git2::Repository {
         &self.history
+    }
+
+    /// Whether `commit` is `tip`, or one of those before it.
+    pub(crate) fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
+        Ok(tip == commit || self.history.graph_descendant_of(tip, commit)?)
+    }
+
+    /// A yes or no of the config. No when it is not set.
+    pub(crate) fn config_flag(&self, key: &str) -> Result<bool> {
+        match self.history.config()?.get_bool(key) {
+            Ok(value) => Ok(value),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The standard output of a git command that only reads.

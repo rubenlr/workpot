@@ -1493,6 +1493,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "env_logger",
+ "libc",
  "log",
  "rustix",
  "serde",

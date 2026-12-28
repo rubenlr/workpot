@@ -1,7 +1,6 @@
 //! `git leftovers`: lists local branches, each with a label, and deletes the finished ones. It
 //! parses arguments, asks and prints; `workpot-git` decides.
 
-mod interrupt;
 mod remove;
 mod report;
 
@@ -10,17 +9,11 @@ use remove::Removal;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 use workpot_git::branches::Branches;
 use workpot_git::delete::Deleter;
-use workpot_git::fetch::{Asking, Unfetched, fetch_all};
 use workpot_git::leftovers::list;
 use workpot_git::repo::Repo;
-use workpot_git::unattended::{Patience, printable, printable_line};
-use workpot_git_cli::{say, say_error, start_folder};
-
-/// For a fetch that no user waits for.
-const FETCH_LIMIT: Duration = Duration::from_secs(120);
+use workpot_git_cli::{fetch, say, say_error, start_folder};
 
 /// List local branches with a label: merged, squashed, stacked, gone, new, local or tracked.
 /// --delete removes the merged, squashed and stacked ones
@@ -62,7 +55,7 @@ fn run(args: &Args) -> anyhow::Result<bool> {
     let unfetched = if args.no_fetch {
         Vec::new()
     } else {
-        fetch(&repo)?
+        fetch(&repo, io::stdin().is_terminal())?
     };
     if args.no_fetch && args.delete {
         say(
@@ -90,24 +83,4 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         && unfetched.is_empty()
         && removal.kept.is_empty()
         && !asked_nobody)
-}
-
-fn fetch(repo: &Repo) -> anyhow::Result<Vec<Unfetched>> {
-    let asking = if io::stdin().is_terminal() {
-        Asking::User
-    } else {
-        Asking::Nobody(Patience {
-            limit: FETCH_LIMIT,
-            wanted: &|| true,
-        })
-    };
-    let unfetched = fetch_all(repo, asking)?;
-    for failed in &unfetched {
-        say(&format!(
-            "warning: cannot fetch {}, so what is known of it may be old: {}",
-            printable_line(&failed.remote),
-            printable(&failed.reason)
-        ));
-    }
-    Ok(unfetched)
 }

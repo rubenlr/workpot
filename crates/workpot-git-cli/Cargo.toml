@@ -14,6 +14,10 @@ name = "git-base"
 path = "src/bin/git-base/main.rs"
 
 [[bin]]
+name = "git-catchup"
+path = "src/bin/git-catchup/main.rs"
+
+[[bin]]
 name = "git-leftovers"
 path = "src/bin/git-leftovers/main.rs"
 
@@ -21,6 +25,7 @@ path = "src/bin/git-leftovers/main.rs"
 anyhow = "1"
 clap = { version = "4.6.1", features = ["derive"] }
 env_logger = "0.11.10"
+libc = "0.2"
 log = "0.4"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1"

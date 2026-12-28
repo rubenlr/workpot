@@ -1,0 +1,739 @@
+//! `git catchup` as git and a shell run it.
+
+#[path = "../../workpot-git/tests/common/mod.rs"]
+mod common;
+
+use assert_cmd::Command;
+use common::{Fixture, REPO_ENV, environment};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+fn catchup(repo: &Fixture) -> Command {
+    let mut command = Command::cargo_bin("git-catchup").expect("binary");
+    for name in REPO_ENV {
+        command.env_remove(name);
+    }
+    command.envs(environment(repo.dir.path()));
+    command.current_dir(&repo.work);
+    command
+}
+
+/// Exit code, stdout, stderr.
+fn run(command: &mut Command) -> (i32, String, String) {
+    let output = command.output().expect("run");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.code().expect("code"),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+fn report(stdout: &str) -> Value {
+    serde_json::from_str(stdout).expect("json")
+}
+
+/// The current branch `feat`, pushed, with `main` one commit ahead on the remote.
+fn behind() -> Fixture {
+    let repo = Fixture::new();
+    repo.git(&["switch", "-q", "-c", "feat", "main"]);
+    repo.commit("mine");
+    repo.git(&["push", "-q", "-u", "origin", "feat"]);
+    main_moves(&repo, "base", "b");
+    repo
+}
+
+fn main_moves(repo: &Fixture, file: &str, text: &str) {
+    let root = repo.dir.path();
+    let other = root.join("other");
+    if !other.exists() {
+        repo.git_in(root, &["clone", "-q", "remote.git", "other"]);
+    }
+    fs::write(other.join(file), text).expect("write");
+    repo.git_in(&other, &["add", "--", file]);
+    repo.git_in(&other, &["commit", "-q", "-m", file]);
+    repo.git_in(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn hook(repo: &Fixture, name: &str, body: &str) {
+    let path = repo.work.join(".git/hooks").join(name);
+    fs::create_dir_all(path.parent().expect("folder")).expect("hooks");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+fn head(repo: &Fixture) -> String {
+    repo.git(&["rev-parse", "HEAD"])
+}
+
+#[test]
+fn says_what_it_did_and_pushes_when_asked() {
+    let repo = behind();
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--push"));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "feat\n  merged origin/main\n  pushed\n");
+    assert_eq!(
+        repo.git_in(&repo.remote, &["rev-parse", "feat"]),
+        head(&repo)
+    );
+}
+
+#[test]
+fn a_dry_run_shows_the_plan_and_changes_nothing() {
+    let repo = behind();
+    let start = head(&repo);
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--dry-run", "--push"]));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "feat\n  would merge origin/main\n  would push to origin\n"
+    );
+    assert_eq!(head(&repo), start);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_skipped_branch_says_why_and_exits_with_1() {
+    let repo = behind();
+    fs::write(repo.work.join("mine"), "changed").expect("write");
+
+    let (code, stdout, _) = run(&mut catchup(&repo));
+    assert_eq!(code, 1);
+    assert_eq!(
+        stdout,
+        "skipped feat: there are changes that are not committed: mine; commit or stash them first\n"
+    );
+
+    let (code, stdout, _) = run(catchup(&repo).args(["--json", "--dry-run"]));
+    assert_eq!(code, 1);
+    assert_eq!(report(&stdout)["skipped"]["reason"], "changed");
+}
+
+#[test]
+fn json_has_every_key() {
+    let repo = behind();
+    let start = head(&repo);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--json"));
+
+    assert_eq!(code, 0, "{stderr}");
+    let commit = repo.git(&["rev-parse", "origin/main"]);
+    assert_eq!(
+        report(&stdout),
+        json!({
+            "schema": 1,
+            "status": "done",
+            "branch": "feat",
+            "start": start,
+            "head": head(&repo),
+            "steps": [{
+                "source": "base",
+                "name": "origin/main",
+                "ref": "refs/remotes/origin/main",
+                "commit": commit,
+                "fast_forward": false,
+                "done": true,
+            }],
+            "notes": [],
+            "skipped": null,
+            "failure": null,
+            "push": {"status": "not-asked", "reason": null},
+            "settle": [],
+            "unfetched": [],
+        })
+    );
+}
+
+#[test]
+fn exit_codes_say_why_nothing_was_done() {
+    let repo = behind();
+    for arguments in [["--no-fetch", "--push"], ["--push", "--force"]] {
+        let (code, stdout, _) = run(catchup(&repo).args(arguments));
+        assert_eq!((code, stdout.as_str()), (2, ""), "{arguments:?}");
+    }
+
+    repo.git(&["switch", "-q", "main"]);
+    let (code, stdout, _) = run(&mut catchup(&repo));
+    assert_eq!(
+        (code, stdout.as_str()),
+        (4, "skipped main: it is protected\n")
+    );
+
+    repo.git(&["switch", "-q", "feat"]);
+    repo.git(&["config", "branch.feat.base", "nothing"]);
+    repo.git(&["config", "--add", "branch.feat.base", "main"]);
+    let (code, _, stderr) = run(&mut catchup(&repo));
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("does not exist"), "{stderr}");
+
+    repo.git(&["switch", "-q", "--detach"]);
+    let (code, stdout, stderr) = run(&mut catchup(&repo));
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    assert!(stderr.contains("HEAD is detached"), "{stderr}");
+}
+
+#[test]
+fn a_user_without_a_name_stops_before_anything() {
+    let repo = behind();
+    let mut command = catchup(&repo);
+    for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+        command.env_remove(name);
+    }
+
+    let (code, stdout, stderr) = run(&mut command);
+
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    assert!(stderr.contains("git config user.name"), "{stderr}");
+}
+
+#[test]
+fn a_remote_that_cannot_be_fetched_is_warned_about_and_not_pushed_to() {
+    let repo = behind();
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["config", "remote.origin.url", "../nowhere.git"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--push"));
+
+    assert_eq!(code, 1);
+    assert!(stderr.contains("cannot fetch origin"), "{stderr}");
+    assert_eq!(
+        stdout,
+        "feat\n  merged origin/main\n  not pushed: origin could not be fetched\n"
+    );
+}
+
+#[test]
+fn a_failed_merge_says_where_the_branch_is() {
+    let repo = behind();
+    let start = head(&repo);
+    hook(&repo, "pre-merge-commit", "echo no dependencies; exit 1");
+
+    let (code, stdout, stderr) = run(&mut catchup(&repo));
+
+    assert_eq!(code, 1);
+    assert_eq!(
+        stdout,
+        format!(
+            "failed feat while merging origin/main: git merge failed\n  it is back at {start}, where it started\n"
+        )
+    );
+    assert!(stderr.contains("no dependencies"), "{stderr}");
+    assert_eq!(head(&repo), start);
+}
+
+/// The command in a process group of its own, so that a hook can signal all of it, as a terminal
+/// does with Ctrl-C.
+fn in_a_group(repo: &Fixture) -> std::process::Command {
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("git-catchup"));
+    common::isolate(&mut command, repo.dir.path());
+    command.current_dir(&repo.work).process_group(0);
+    with_signals(&mut command, libc::SIG_DFL);
+    command
+}
+
+/// Start `command` with these signals at their default, or ignored as `nohup` leaves them:
+/// what the tests were started with must not count.
+fn with_signals(command: &mut std::process::Command, action: libc::sighandler_t) {
+    // SAFETY: `signal` is safe after a fork, and nothing is allocated.
+    unsafe {
+        command.pre_exec(move || {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, action);
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The two ends of a terminal.
+fn pseudo_terminal() -> (fs::File, fs::File) {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("pty");
+    grantpt(&master).expect("grant");
+    unlockpt(&master).expect("unlock");
+    let name = ptsname(&master, Vec::new()).expect("name");
+    let terminal = rustix::fs::open(
+        name.as_c_str(),
+        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY,
+        rustix::fs::Mode::empty(),
+    )
+    .expect("terminal");
+    (master.into(), terminal.into())
+}
+
+fn assert_stopped_at_the_start(
+    repo: &Fixture,
+    start: &str,
+    signal: i32,
+    output: &std::process::Output,
+) {
+    assert_eq!(output.status.signal(), Some(signal), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("it is back at"), "{output:?}");
+    assert_eq!(head(repo), start);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(!Path::new(&repo.work.join(".git/MERGE_HEAD")).exists());
+}
+
+/// At a terminal, git and the hooks get the signal too. `SIGHUP` is what a terminal that is
+/// closed sends.
+#[test]
+fn ctrl_c_or_a_hangup_during_a_merge_takes_the_branch_back() {
+    // Before the merge is made, and after: `git merge` ends with an error then too.
+    for (name, signal) in [("INT", libc::SIGINT), ("HUP", libc::SIGHUP)] {
+        for during in ["pre-merge-commit", "post-merge"] {
+            let repo = behind();
+            let start = head(&repo);
+            // The signal goes to the group of git, which is that of the command. The hook
+            // outlives it, so that macOS goes on to deliver it to the others.
+            hook(
+                &repo,
+                during,
+                &format!(
+                    "trap : {name}; kill -{name} -$(ps -o pgid= -p $PPID | tr -d ' '); sleep 1"
+                ),
+            );
+            let (_master, terminal) = pseudo_terminal();
+
+            let output = in_a_group(&repo).stdin(terminal).output().expect("run");
+
+            assert_stopped_at_the_start(&repo, &start, signal, &output);
+        }
+    }
+}
+
+/// The signal reaches the command alone, and git goes on: what it made is taken back afterwards.
+#[test]
+fn a_signal_while_git_merges_takes_the_branch_back() {
+    let repo = behind();
+    let start = head(&repo);
+    hook(
+        &repo,
+        "pre-merge-commit",
+        "kill -INT $(ps -o ppid= -p $PPID); sleep 0.2",
+    );
+
+    let output = in_a_group(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+
+    assert_stopped_at_the_start(&repo, &start, libc::SIGINT, &output);
+}
+
+#[test]
+fn works_as_a_git_command_from_another_folder() {
+    let repo = behind();
+
+    let (code, stdout, stderr) =
+        run(catchup(&repo)
+            .current_dir(repo.dir.path())
+            .args(["-C", "work", "--dry-run"]));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "feat\n  would merge origin/main\n");
+}
+
+/// Waits for what goes on after the command has ended.
+fn wait_for(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{path:?} did not appear");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_second_ctrl_c_ends_at_once() {
+    let repo = behind();
+    let ended = repo.dir.path().join("hook-ended");
+    hook(
+        &repo,
+        "pre-merge-commit",
+        &format!(
+            "pid=$(ps -o ppid= -p $PPID); kill -INT $pid; sleep 0.3; kill -INT $pid; sleep 0.3; \
+             : >'{}'; exit 1",
+            ended.display()
+        ),
+    );
+
+    let output = in_a_group(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.signal(), Some(2), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    wait_for(&ended);
+}
+
+/// As with `git catchup --push | head -1`: nobody reads what is said.
+#[test]
+fn a_reader_that_goes_away_does_not_stop_the_run() {
+    for arguments in [&["--push"][..], &["--push", "--json"]] {
+        let repo = behind();
+        // Says something on the way, and leaves the time to close the pipes.
+        hook(&repo, "pre-merge-commit", "sleep 0.3; echo checked");
+        let mut command = in_a_group(&repo);
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("run");
+        drop(child.stdout.take());
+        drop(child.stderr.take());
+
+        let status = child.wait().expect("wait");
+
+        assert_eq!(status.code(), Some(0), "{arguments:?}: {status:?}");
+        assert_eq!(
+            repo.git_in(&repo.remote, &["rev-parse", "feat"]),
+            head(&repo)
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+/// Fails with exit code 1, says `message`, and prints nothing on stdout.
+fn assert_stops(command: &mut Command, message: &str) {
+    let (code, stdout, stderr) = run(command);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains(message), "{stderr}");
+}
+
+#[test]
+fn a_repository_that_cannot_be_judged_stops_and_names_the_fix() {
+    let repo = behind();
+    let root = repo.dir.path();
+    let url = format!("file://{}", repo.remote.display());
+    repo.git_in(root, &["clone", "-q", "--depth=1", &url, "shallow"]);
+    assert_stops(
+        catchup(&repo).current_dir(root.join("shallow")),
+        "git fetch --unshallow",
+    );
+
+    repo.git_in(&repo.remote, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+    repo.git_in(&repo.remote, &["branch", "-q", "-m", "main", "trunk"]);
+    repo.git(&["remote", "set-head", "origin", "--delete"]);
+    assert_stops(&mut catchup(&repo), "git config --add workpot-git.target");
+
+    repo.git(&["remote", "remove", "origin"]);
+    assert_stops(&mut catchup(&repo), "git remote add origin");
+}
+
+#[test]
+fn a_git_that_is_too_old_stops_and_names_the_version() {
+    let repo = behind();
+    let stubs = repo.dir.path().join("stubs");
+    fs::create_dir(&stubs).expect("folder");
+    let git = stubs.join("git");
+    fs::write(&git, "#!/bin/sh\necho git version 2.38.5\n").expect("write");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    assert_stops(
+        catchup(&repo).env("PATH", &stubs),
+        "git 2.38.5 is too old: version 2.39 or newer is needed",
+    );
+}
+
+#[test]
+fn a_base_behind_another_is_noted_and_is_no_failure() {
+    let repo = behind();
+    repo.git(&["push", "-q", "origin", "feat~1:refs/heads/release/2.0"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["config", "branch.feat.base", "release/2.0"]);
+    repo.git(&["config", "--add", "branch.feat.base", "main"]);
+    repo.git(&[
+        "switch",
+        "-q",
+        "-c",
+        "release/2.0",
+        "--track",
+        "origin/release/2.0",
+    ]);
+    repo.commit("fix");
+    repo.git(&["push", "-q", "origin", "release/2.0"]);
+    repo.git(&["switch", "-q", "feat"]);
+
+    let (code, stdout, stderr) = run(&mut catchup(&repo));
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains("note: "), "{stderr}");
+    assert!(stderr.contains("1 commit"), "{stderr}");
+}
+
+#[test]
+fn a_branch_without_an_own_upstream_is_caught_up_and_not_pushed() {
+    let repo = behind();
+    repo.git(&["branch", "--unset-upstream"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--push", "--json"]));
+
+    assert_eq!(code, 1, "{stderr}");
+    let report = report(&stdout);
+    assert_eq!(report["status"], "done");
+    assert_eq!(report["push"]["status"], "not-pushed");
+    assert!(report["push"]["reason"].as_str().is_some(), "{report}");
+}
+
+/// The exit code and the report of `--json` with these arguments.
+fn json_of(repo: &Fixture, arguments: &[&str]) -> (i32, Value) {
+    let (code, stdout, stderr) = run(catchup(repo).arg("--json").args(arguments));
+    assert!(!stdout.is_empty(), "{stderr}");
+    (code, report(&stdout))
+}
+
+#[test]
+fn json_says_what_happened_with_the_push() {
+    let repo = behind();
+    let (code, planned) = json_of(&repo, &["--dry-run", "--push"]);
+    assert_eq!((code, &planned["status"]), (0, &json!("planned")));
+    assert_eq!(
+        planned["push"],
+        json!({"status": "planned", "reason": null})
+    );
+    assert_eq!(planned["steps"][0]["done"], false);
+
+    hook(&repo, "pre-push", "exit 1");
+    let (code, failed) = json_of(&repo, &["--push"]);
+    assert_eq!((code, &failed["status"]), (1, &json!("done")));
+    assert_eq!(
+        failed["push"],
+        json!({"status": "failed", "reason": "git push failed"})
+    );
+
+    hook(&repo, "pre-push", "exit 0");
+    let (code, pushed) = json_of(&repo, &["--push"]);
+    assert_eq!(code, 0);
+    assert_eq!(pushed["push"], json!({"status": "pushed", "reason": null}));
+
+    let (code, current) = json_of(&repo, &["--push"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        current["push"],
+        json!({"status": "up-to-date", "reason": null})
+    );
+}
+
+#[test]
+fn json_says_why_a_step_failed_and_where_the_branch_is() {
+    let repo = behind();
+    let start = head(&repo);
+    hook(&repo, "pre-merge-commit", "exit 1");
+
+    let (code, back) = json_of(&repo, &["--push"]);
+
+    assert_eq!(code, 1);
+    assert_eq!(back["status"], "failed");
+    assert_eq!(back["head"], json!(start));
+    assert_eq!(back["steps"][0]["done"], false);
+    assert_eq!(back["push"]["status"], "not-pushed");
+    assert_eq!(
+        back["failure"],
+        json!({
+            "with": "origin/main",
+            "message": "git merge failed",
+            "restored": true,
+            "left": null,
+            "changed": [],
+        })
+    );
+
+    hook(&repo, "pre-merge-commit", "exit 0");
+    hook(&repo, "post-merge", "git commit -q --allow-empty -m bump");
+    let (code, left) = json_of(&repo, &[]);
+    assert_eq!(code, 1);
+    assert_eq!(left["head"], Value::Null);
+    assert_eq!(left["failure"]["restored"], false);
+    assert_eq!(
+        left["failure"]["left"],
+        "something else moved HEAD while it was caught up"
+    );
+}
+
+/// A commit arrives while the remote is fetched: what was looked at is not what there is.
+#[test]
+fn a_repository_that_changes_under_the_run_is_left_as_it_is() {
+    for json in [false, true] {
+        let repo = behind();
+        let once = repo.dir.path().join("once");
+        hook(
+            &repo,
+            "reference-transaction",
+            &format!(
+                "[ \"$1\" = committed ] && [ ! -e '{0}' ] || exit 0\n: >'{0}'\n\
+                 git commit -q --allow-empty -m since",
+                once.display()
+            ),
+        );
+        let mut command = catchup(&repo);
+        if json {
+            command.arg("--json");
+        }
+
+        let (code, stdout, stderr) = run(&mut command);
+
+        assert_eq!(code, 1, "{stderr}");
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "since");
+        if json {
+            let report = report(&stdout);
+            assert_eq!(report["status"], "stale", "{report}");
+            assert_eq!(report["head"], Value::Null);
+            assert_eq!(report["failure"], Value::Null);
+        } else {
+            assert_eq!(
+                stdout,
+                "failed feat: the repository changed since it was looked at\n  \
+                 nothing was changed by this run\n"
+            );
+        }
+    }
+}
+
+fn part<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    let rest = text.split_once(start).expect(start).1;
+    rest.split_once(end).expect(end).0
+}
+
+/// Every second piece between `mark`s: what is quoted by them.
+fn quoted(text: &str, mark: char) -> BTreeSet<&str> {
+    text.split(mark).skip(1).step_by(2).collect()
+}
+
+#[test]
+fn docs_and_code_name_the_same_json_keys_and_values() {
+    let docs = include_str!("../../../docs/git-commands.md");
+    let docs = docs.split_once("\n## `git catchup`").expect("section").1;
+    let docs = part(docs, "\n### JSON", "\n### Exit codes");
+    let code = include_str!("../src/bin/git-catchup/report.rs");
+    let row = |key: &str| part(docs, &format!("\n| {key} |"), "\n");
+    let written = |start: &str, end: &str| quoted(part(code, start, end), '"');
+
+    let mut status = written("let (status, head)", "let failure");
+    status.remove("");
+    assert_eq!(quoted(row("`status`"), '`'), status);
+    let mut reasons = quoted(part(row("`skipped`"), "`reason` is ", " |"), '`');
+    assert_eq!(reasons, written("fn reason", "\n}\n"));
+    reasons = quoted(part(row("`push`"), "`status` (", ")"), '`');
+    assert_eq!(reasons, written("fn push_status", "\n    }\n"));
+    assert_eq!(
+        quoted(part(row("`notes`"), "`note` (", ")"), '`'),
+        written("fn noted", "Noted {\n        note,")
+    );
+    assert_eq!(
+        quoted(part(row("`steps`"), "`source` (", ")"), '`'),
+        written("source: match", "},")
+    );
+
+    // Every key of every object.
+    let named: BTreeSet<&str> = docs
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .flat_map(|line| quoted(line, '`'))
+        .collect();
+    let structs = part(code, "struct Document", "fn merge(");
+    for field in structs.lines().filter_map(|line| line.strip_prefix("    ")) {
+        let Some((name, _)) = field.split_once(':') else {
+            continue;
+        };
+        let name = if name == "refname" { "ref" } else { name };
+        // The keys of `settle` are those of `git base`.
+        if !["branch", "base", "command", "adds"].contains(&name) {
+            assert!(named.contains(name), "{name} is not in the docs");
+        }
+    }
+}
+
+/// The kernel and the shell can both send `SIGHUP`: the second one waits too.
+#[test]
+fn a_second_hangup_waits_too() {
+    let repo = behind();
+    let start = head(&repo);
+    hook(
+        &repo,
+        "pre-merge-commit",
+        "pid=$(ps -o ppid= -p $PPID); kill -HUP $pid; sleep 0.3; kill -HUP $pid; sleep 0.3",
+    );
+
+    let output = in_a_group(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+
+    assert_stopped_at_the_start(&repo, &start, libc::SIGHUP, &output);
+}
+
+/// As under `nohup`, and as a background job of a script.
+#[test]
+fn a_signal_that_is_ignored_stays_ignored() {
+    for name in ["HUP", "INT", "TERM"] {
+        let repo = behind();
+        hook(
+            &repo,
+            "pre-merge-commit",
+            &format!("kill -{name} $(ps -o ppid= -p $PPID); sleep 0.2"),
+        );
+        let (_master, terminal) = pseudo_terminal();
+        let mut command = in_a_group(&repo);
+        with_signals(&mut command, libc::SIG_IGN);
+
+        let output = command.stdin(terminal).output().expect("run");
+
+        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%s"]),
+            "Merge remote-tracking branch 'origin/main' into feat"
+        );
+    }
+}
+
+/// Every write to it fails then. No signal comes, as when `SIGHUP` is ignored.
+#[test]
+fn a_terminal_that_is_gone_does_not_stop_the_run() {
+    let repo = behind();
+    let (ready, gone) = (repo.dir.path().join("ready"), repo.dir.path().join("gone"));
+    hook(
+        &repo,
+        "pre-merge-commit",
+        &format!(
+            ": >'{}'; while [ ! -e '{}' ]; do sleep 0.02; done; echo checked",
+            ready.display(),
+            gone.display()
+        ),
+    );
+    let (master, terminal) = pseudo_terminal();
+    let other = || terminal.try_clone().expect("terminal");
+    let mut command = in_a_group(&repo);
+    command
+        .arg("--push")
+        .stdin(other())
+        .stdout(other())
+        .stderr(other());
+    let mut child = command.spawn().expect("run");
+    // The command and the test hold no end of the terminal once it is closed.
+    drop(command);
+    drop(terminal);
+    wait_for(&ready);
+    drop(master);
+    fs::write(&gone, "").expect("write");
+
+    child.wait().expect("wait");
+
+    assert_eq!(
+        repo.git_in(&repo.remote, &["rev-parse", "feat"]),
+        head(&repo)
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(!repo.work.join(".git/MERGE_HEAD").exists());
+}

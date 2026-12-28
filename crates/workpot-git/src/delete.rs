@@ -197,7 +197,7 @@ impl<'a> Deleter<'a> {
         let refname = format!("{HEADS}{name}");
         // Where the file system ignores case, `git switch FEAT` puts `refs/heads/FEAT` in `HEAD`
         // for the branch `feat`, and git deletes `feat` then.
-        let ignore_case = self.ignores_case()?;
+        let ignore_case = self.repo.config_flag("core.ignorecase")?;
         let names_it = |found: &[u8]| {
             found == refname.as_bytes()
                 || (ignore_case
@@ -221,14 +221,6 @@ impl<'a> Deleter<'a> {
         let head = bare.find_reference("HEAD")?;
         let named = head.symbolic_target_bytes().is_some_and(names_it);
         Ok(named.then_some(Kept::BareHead))
-    }
-
-    fn ignores_case(&self) -> Result<bool> {
-        match self.repo.history().config()?.get_bool("core.ignorecase") {
-            Ok(ignores) => Ok(ignores),
-            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
-        }
     }
 
     /// The settings of the branch in the config of the repository, which `git branch -D` removes.
