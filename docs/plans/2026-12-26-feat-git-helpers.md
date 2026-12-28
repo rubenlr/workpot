@@ -404,7 +404,7 @@ Each release has a second archive per platform with the git commands, and the ex
 
 ### S6: Find the bases of a ref in the library
 
-status: active
+status: validating
 risk: high
 
 #### Deliverable
