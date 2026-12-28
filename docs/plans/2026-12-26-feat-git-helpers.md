@@ -466,7 +466,7 @@ The library finds the bases of a branch or commit R, as defined under Convention
 
 ### S7: Show the bases with the command git base
 
-status: active
+status: validating
 
 #### Deliverable
 
