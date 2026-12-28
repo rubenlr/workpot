@@ -501,7 +501,7 @@ The command is part of the archive and the formula `workpot-git`, with a man pag
 
 ### S8: Update the current branch with git catchup
 
-status: active
+status: validating
 risk: high
 
 #### Deliverable
