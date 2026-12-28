@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use workpot_git::branches::Branches;
 use workpot_git::catchup::{
-    Outcome, Plan, Request, Runner, Session, Skip, execute, remove_left_worktrees,
+    Outcome, Plan, Request, Runner, Session, Skip, execute, removal_of_left_worktree,
+    remove_left_worktrees,
 };
 use workpot_git::fetch::Unfetched;
 use workpot_git::repo::Repo;
@@ -138,8 +139,9 @@ fn remove_left(repo: &Repo) {
         Ok(kept) => {
             for folder in kept {
                 say(&format!(
-                    "warning: a temporary worktree holds something and is left: {}; look there, then remove it with `git worktree remove --force`",
-                    printable_line(&folder.to_string_lossy())
+                    "warning: a temporary worktree holds something and is left: {}; look there, then remove it with `{}`, or with `rm -r` when `git worktree list` does not name it",
+                    printable_line(&folder.to_string_lossy()),
+                    removal_of_left_worktree(&folder)
                 ));
             }
         }

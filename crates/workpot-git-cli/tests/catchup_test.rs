@@ -1395,3 +1395,47 @@ fn a_push_that_would_publish_what_a_base_had_removed_is_said_and_exits_with_1() 
     let log = repo.git_in(&repo.remote, &["log", "--format=%s", "child"]);
     assert!(!log.contains("removed"), "{log}");
 }
+
+/// A merge that was killed with its run leaves a change. The user adds one, and the next run keeps
+/// all of it, with the command that removes it.
+#[test]
+fn a_killed_worktree_with_changes_is_kept_and_the_command_that_is_printed_removes_it() {
+    let repo = stacked();
+    hook(
+        &repo,
+        "pre-merge-commit",
+        "git_pid=$(ps -o ppid= -p $PPID); kill -KILL $git_pid $PPID; kill -KILL $$",
+    );
+    let killed = in_a_group(&repo)
+        .arg("--all")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+    assert_eq!(killed.status.signal(), Some(libc::SIGKILL));
+    wait_until_git_has_ended(&repo);
+    fs::remove_file(repo.work.join(".git/hooks/pre-merge-commit")).expect("hook");
+    let listed = repo.git(&["worktree", "list", "--porcelain"]);
+    let left = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .find(|folder| folder.contains("workpot-git-catchup"))
+        .expect("left");
+    fs::write(Path::new(left).join("mine"), "of the user").expect("write");
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("skipped one: another worktree"), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(Path::new(left).join("mine")).expect("kept"),
+        "of the user"
+    );
+    let command = format!("git worktree remove --force --force '{left}'");
+    assert!(
+        stderr.contains(&format!("remove it with `{command}`")),
+        "{stderr}"
+    );
+    repo.git(&["worktree", "remove", "--force", "--force", left]);
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+    assert_eq!(code, 0, "{stdout}{stderr}");
+}

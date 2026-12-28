@@ -4,10 +4,17 @@
 //! Temporary worktrees are in `workpot-git-catchup-worktrees` of the common git directory, which
 //! only its owner can read. Each run has a folder of its own there, with a lock that it holds
 //! until it ends and that the system drops when it dies. Only what is in that folder is ever
-//! removed, and a link there, or in place of the whole, is not followed. `<worktree>.busy` beside a worktree says that git may have left it half done. Git
-//! writes what it prints to that file, so it, and all that it starts, holds it locked as long as
-//! it runs, also after its `catchup` was killed. `<worktree>.keep` says that the worktree holds
-//! something that must not be lost.
+//! removed, and a link there, or in place of the whole, is not followed.
+//!
+//! `<worktree>.busy` beside a worktree says that git may have left it half done. Git writes what
+//! it prints to that file, so it, and all that it starts, holds it locked as long as it runs,
+//! also after its `catchup` was killed. `<worktree>.keep` says that the worktree holds something
+//! that must not be lost.
+//!
+//! A worktree that a run has left stays when it has changes or untracked files, or is not on a
+//! branch: somebody can have worked there since. Files that git ignores do not count, and are
+//! removed with it. A folder that git never registered as a worktree is removed only when it holds
+//! nothing but the `.git` file that git writes first.
 
 use crate::repo::{Repo, stdout_of};
 use crate::unattended::{forbid_questions, git_in, prepare_git_command, printable_line};
@@ -150,11 +157,20 @@ fn can_go(worktree: &Path) -> bool {
     if marker(worktree, KEEP).exists() {
         return false;
     }
-    // Git was stopped in the middle: what is there is its doing.
-    if marker(worktree, BUSY).exists() || !worktree.exists() {
-        return true;
-    }
-    clean(worktree)
+    // Also where git was stopped in the middle: the user can have worked there since.
+    !worktree.exists() || clean(worktree)
+}
+
+/// Whether a folder that git never registered holds nothing but what git writes before it has:
+/// nothing, or the `.git` file. `false` where that cannot be told.
+fn remnant(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries.into_iter().all(|entry| {
+            entry.is_ok_and(|entry| {
+                entry.file_name() == ".git" && entry.file_type().is_ok_and(|kind| kind.is_file())
+            })
+        })
+    })
 }
 
 /// On a branch, so that no commit is only here, and with nothing that is not committed.
@@ -246,7 +262,7 @@ fn try_remove_run(run: &Path) -> std::io::Result<()> {
         // Of the entry itself: a link to a folder is not one.
         if entry.file_type()?.is_dir() {
             // A folder that git never finished to make is still marked as busy.
-            if !name.starts_with(WORKTREE) || !marker(&path, BUSY).exists() {
+            if !name.starts_with(WORKTREE) || !marker(&path, BUSY).exists() || !remnant(&path) {
                 return Ok(());
             }
             half_made.push(path);
@@ -335,11 +351,29 @@ pub(crate) fn remove_left(repo: &Repo) -> Result<Vec<PathBuf>> {
                 kept.push(worktree.path.clone());
             }
         }
+        // What git never registered, and is more than what it writes first.
+        for folder in unregistered(&run, &registered) {
+            stays = true;
+            kept.push(folder);
+        }
         if !stays {
             remove_run(&run);
         }
     }
     Ok(kept)
+}
+
+/// The folders of a run that are no worktree and have to stay.
+fn unregistered(run: &Path, registered: &[Worktree]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(run) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| is_folder(path) && !remnant(path))
+        .filter(|path| registered.iter().all(|one| one.path != *path))
+        .collect()
 }
 
 /// The temporary worktrees of one run.

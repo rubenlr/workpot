@@ -113,6 +113,15 @@ pub fn remove_left_worktrees(repo: &Repo) -> Result<Vec<PathBuf>> {
     worktree::remove_left(repo)
 }
 
+/// The command that removes a temporary worktree that was left, with all that is in it.
+#[must_use]
+pub fn removal_of_left_worktree(folder: &Path) -> String {
+    format!(
+        "git worktree remove --force --force {}",
+        crate::restore::word(folder.as_os_str())
+    )
+}
+
 /// Every branch of the run, as it was before the first change.
 pub struct Recorded {
     before: Vec<RemoteBranch>,

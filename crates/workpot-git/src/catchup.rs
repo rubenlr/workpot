@@ -24,7 +24,10 @@ mod text; // What is said of a branch that is skipped.
 mod undo; // The way back to the start.
 mod update; // The step from the own upstream.
 
-pub use all::{AllSession, Branch, Excluded, LeftAlone, Place, Recorded, remove_left_worktrees};
+pub use all::{
+    AllSession, Branch, Excluded, LeftAlone, Place, Recorded, removal_of_left_worktree,
+    remove_left_worktrees,
+};
 pub use plan::{Note, Plan, Push, Skip, Source, Step};
 pub use rebase::{LeftOut, Listed, Why};
 pub use replay::Replay;

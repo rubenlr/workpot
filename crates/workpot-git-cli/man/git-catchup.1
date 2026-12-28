@@ -102,12 +102,10 @@ a dry run cannot see that.
 A temporary worktree is kept, and named, when its branch cannot be taken back.
 When a run is killed while the git that it started goes on, the next run skips that
 branch and says so, until git has ended.
-The next run removes what a crash has left.
-When the run was killed while git or a hook worked in a worktree, that one is
-removed with all that is in it, also what you changed there since: do not work
-there, or copy it out first.
-Otherwise it stays while it has changes or untracked files, or when a run has
-kept it.
+The next run removes what a crash has left when it is clean and on a branch.
+One with changes or untracked files, or on no branch, is kept and named, with the
+command that removes it, also when git was stopped while it worked there.
+Files that git ignores do not count, and are removed with the worktree.
 When the folder of the temporary worktrees is a link, none is made or removed.
 .PP
 With

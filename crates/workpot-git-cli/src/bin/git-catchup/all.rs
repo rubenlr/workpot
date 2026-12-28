@@ -6,7 +6,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use workpot_git::catchup::{AllSession, Branch, Excluded, LeftAlone, Outcome, Place, Push, Pushed};
+use workpot_git::catchup::{
+    AllSession, Branch, Excluded, LeftAlone, Outcome, Place, Push, Pushed, removal_of_left_worktree,
+};
 use workpot_git::fetch::Unfetched;
 use workpot_git::repo::Repo;
 use workpot_git::unattended::{printable_line, shown_name};
@@ -81,9 +83,10 @@ impl<'a> Said<'a> {
         }
         if let Some(folder) = &branch.kept {
             say(&format!(
-                "warning: the temporary worktree of {} is kept, as it holds something: {}; look there, then remove it with `git worktree remove --force`",
+                "warning: the temporary worktree of {} is kept, as it holds something: {}; look there, then remove it with `{}`",
                 shown_name(&branch.name),
-                printable_line(&folder.to_string_lossy())
+                printable_line(&folder.to_string_lossy()),
+                removal_of_left_worktree(folder)
             ));
         }
         if self.json {

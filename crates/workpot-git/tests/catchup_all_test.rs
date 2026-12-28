@@ -797,12 +797,12 @@ fn left_behind(fixture: &Fixture, busy: bool) -> PathBuf {
 
 #[test]
 fn a_temporary_worktree_that_a_crash_left_is_removed() {
-    for (busy, dirty) in [(false, false), (true, true)] {
+    for busy in [false, true] {
         let fixture = stack();
         let left = left_behind(&fixture, busy);
-        if dirty {
-            fs::write(left.join("half-done"), "x").expect("write");
-        }
+        // Ignored files are removed with the worktree.
+        fs::write(fixture.work.join(".git/info/exclude"), "*.ign\n").expect("exclude");
+        fs::write(left.join("x.ign"), "x").expect("write");
 
         let planned = run(&fixture, DRY);
         assert!(left.exists(), "a dry run removes nothing");
@@ -813,6 +813,59 @@ fn a_temporary_worktree_that_a_crash_left_is_removed() {
         ran.done("one");
         assert!(!left.exists());
         assert_no_temporary(&fixture);
+    }
+}
+
+#[test]
+fn a_busy_worktree_that_was_left_stays_when_it_has_changes_or_is_on_no_branch() {
+    for change in ["edited", "new file", "staged", "detached"] {
+        let fixture = stack();
+        let left = left_behind(&fixture, true);
+        match change {
+            "edited" => fs::write(left.join("1"), "of the user").expect("write"),
+            "detached" => {
+                fixture.git_in(&left, &["switch", "-q", "--detach"]);
+            }
+            _ => fs::write(left.join("work"), "of the user").expect("write"),
+        }
+        if change == "staged" {
+            fixture.git_in(&left, &["add", "work"]);
+        }
+        let before = fixture.git_in(&left, &["status", "--porcelain"]);
+
+        for how in [DRY, MERGE] {
+            let ran = run(&fixture, how);
+
+            // A detached one does not have `one`, which is caught up in a new one.
+            if change != "detached" {
+                assert_eq!(ran.skip("one"), &Skip::Elsewhere(left.clone()), "{change}");
+                assert!(matches!(ran.skip("two"), Skip::BuiltOn(_)));
+            }
+            assert!(left.exists(), "{change}");
+            assert_eq!(fixture.git_in(&left, &["status", "--porcelain"]), before);
+        }
+        let repo = Repo::discover(&fixture.work).expect("repo");
+        assert_eq!(remove_left_worktrees(&repo).expect("left"), [left]);
+    }
+}
+
+#[test]
+fn a_folder_that_git_never_registered_goes_only_with_nothing_of_anybody_in_it() {
+    for (holds, goes) in [("nothing", true), (".git", true), ("work", false)] {
+        let fixture = stack();
+        let run_folder = temporary_folder(&fixture).join("run-dead");
+        let folder = run_folder.join("catchup-1-1");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(run_folder.join("catchup-1-1.busy"), "").expect("write");
+        if holds != "nothing" {
+            fs::write(folder.join(holds), "text").expect("write");
+        }
+        let repo = Repo::discover(&fixture.work).expect("repo");
+
+        let kept = remove_left_worktrees(&repo).expect("left");
+
+        assert_eq!(folder.exists(), !goes, "{holds}");
+        assert_eq!(kept.len(), usize::from(!goes), "{holds}: {kept:?}");
     }
 }
 
@@ -1013,9 +1066,15 @@ fn a_worktree_that_git_still_works_in_after_its_run_died_is_left_alone() {
 
         let ran = run(&fixture, MERGE);
 
-        ran.done("one");
-        assert!(!left.exists());
-        assert_no_temporary(&fixture);
+        // A rebase that stopped is on no branch: it stays, for the user to look at.
+        if rebasing {
+            assert_eq!(ran.skip("one"), &Skip::Elsewhere(left.clone()));
+            assert!(left.exists());
+        } else {
+            ran.done("one");
+            assert!(!left.exists());
+            assert_no_temporary(&fixture);
+        }
     }
 }
 
