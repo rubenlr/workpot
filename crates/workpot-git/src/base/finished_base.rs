@@ -61,6 +61,9 @@ impl Finder<'_> {
             base.position = link.position;
             base.joined = link.joined;
             base.finished.insert(0, link.branch.clone());
+            base.tips.extend(link.tips.iter().copied());
+            base.parents
+                .extend(link.tips.iter().chain(&link.parents).copied());
         }
         let candidates = theirs.ambiguous.iter_mut().flat_map(|a| &mut a.candidates);
         for candidate in candidates {
@@ -86,6 +89,8 @@ impl Finder<'_> {
             out.links.push(link);
             return Ok(());
         };
+        known.tips.extend(link.tips);
+        known.parents.extend(link.parents);
         if self.contains(link.fork, known.fork)? {
             known.fork = link.fork;
         }

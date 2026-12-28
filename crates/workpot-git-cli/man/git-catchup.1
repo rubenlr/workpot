@@ -1,11 +1,12 @@
 .TH GIT-CATCHUP 1 "" "workpot-git" "Git Manual"
 .SH NAME
-git\-catchup \- update the current branch and merge its bases into it
+git\-catchup \- update the current branch and merge or rebase it onto its bases
 .SH SYNOPSIS
 .B git catchup
 .RB [ \-C
 .IR path ]
 .RB [ \-\-push | \-\-no\-fetch ]
+.RB [ \-\-rebase " [" \-\-force\-with\-lease ]]
 .RB [ \-\-dry\-run ]
 .RB [ \-\-json ]
 .SH DESCRIPTION
@@ -32,6 +33,27 @@ When a merge fails, for example because of a hook, and on Ctrl\-C, SIGTERM or
 SIGHUP, the branch goes back to the commit it started at.
 Nothing that is not committed is overwritten on the way: where that cannot be
 done, the branch is left as it is, and the start commit is printed.
+.SH REBASE
+With
+.B \-\-rebase
+each merge is a rebase.
+The commits that only the branch has are replayed onto its upstream, and then the
+branch is moved onto its only base with
+.BR "git rebase \-\-onto" ,
+from the last commit that belongs to the base.
+The commits of a parent that has landed are left out.
+Every commit that is left out is listed.
+.PP
+The branch is skipped when it or its upstream has merge commits that have not
+landed, when it has several bases, when its reflog does not show that the commits
+to replay are its own, and when a commit would be left out that may not be.
+A commit may be left out when the base has it, when the new base has exactly the
+same change, or when it belongs to a parent that has landed or that was amended or
+rebased.
+.PP
+On a conflict, and when the result is not what replaying the commits gives, for
+example because a hook changed a message, the branch goes back to the commit it
+started at.
 .SH OPTIONS
 .TP
 .BI \-C " path"
@@ -54,6 +76,18 @@ as commits that were removed from the remote could not be seen.
 A removal whose reflog entry has expired
 .RB ( gc.reflogExpireUnreachable ,
 30 days) cannot be seen.
+.TP
+.B \-\-rebase
+Rebase instead of merging.
+.TP
+.B \-\-force\-with\-lease
+Let the push replace commits of the upstream that a rebase has rewritten, in this
+run or an earlier one.
+The push names the commit that was checked.
+Needs
+.B \-\-push
+and
+.BR \-\-rebase .
 .TP
 .B \-\-dry\-run
 Fetch, show what would happen, and change no branch and no file.
@@ -101,4 +135,5 @@ There is no base, as for a protected branch.
 .BR git\-base (1),
 .BR git\-leftovers (1),
 .BR git\-merge (1),
+.BR git\-rebase (1),
 .BR git\-push (1)

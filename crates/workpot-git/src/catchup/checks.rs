@@ -31,6 +31,42 @@ pub(super) fn in_progress(repo: &Repo) -> Option<&'static str> {
         .map(|(_, operation)| *operation)
 }
 
+/// The git directory of another worktree that has `branch` checked out, or is rebasing it.
+pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
+    let common = repo.history().commondir();
+    let mut worktrees = Vec::new();
+    // The `HEAD` of a bare repository is no checkout.
+    if !repo.config_flag("core.bare")? {
+        worktrees.push(common.to_path_buf());
+    }
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => {
+            for entry in entries {
+                worktrees.push(entry?.path());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let own = std::fs::canonicalize(repo.git_dir())?;
+    let full = format!("refs/heads/{branch}");
+    for folder in worktrees {
+        if std::fs::canonicalize(&folder)? == own {
+            continue;
+        }
+        let says = |file: &str, wanted: &str| {
+            std::fs::read_to_string(folder.join(file)).is_ok_and(|text| text.trim_end() == wanted)
+        };
+        if says("HEAD", &format!("ref: {full}"))
+            || says("rebase-merge/head-name", &full)
+            || says("rebase-apply/head-name", &full)
+        {
+            return Ok(Some(folder));
+        }
+    }
+    Ok(None)
+}
+
 /// Git must not make up a name or an address from the name of the computer.
 pub(super) fn identity(repo: &Repo) -> Result<()> {
     for ident in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {

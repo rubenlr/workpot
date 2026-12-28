@@ -21,6 +21,10 @@ pub(super) struct Link {
     /// It sorts with the joined bases, after the source. An explicit one does too.
     pub(super) joined: bool,
     pub(super) finished: Vec<String>,
+    /// The tips of the branch, and of the finished ones that it replaced.
+    pub(super) tips: Vec<Oid>,
+    /// The tips of finished branches that it replaced.
+    pub(super) parents: Vec<Oid>,
 }
 
 impl Resolved {
@@ -35,6 +39,8 @@ impl Resolved {
             reason,
             position,
             finished: Vec::new(),
+            tips: vec![self.tip],
+            parents: Vec::new(),
         }
     }
 }
@@ -61,7 +67,8 @@ impl Finder<'_> {
                 let tips = self.base_tips(subject, &found, &wanted.reason)?;
                 match self.fork(subject.tip, &tips)? {
                     Some(fork) => {
-                        let link = found.link(fork, wanted.reason.clone(), wanted.position);
+                        let mut link = found.link(fork, wanted.reason.clone(), wanted.position);
+                        link.tips = tips;
                         into.links.push(link);
                     }
                     None => into.notes.push(Note::NoCommonHistory {

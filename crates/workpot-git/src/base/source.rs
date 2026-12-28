@@ -179,5 +179,7 @@ impl Finder<'_> {
 /// The work of R begins after `at`, the last commit of the finished source `name`.
 fn begin_after(link: &mut Link, name: &str, at: Oid) {
     link.fork = at;
+    link.tips.push(at);
+    link.parents.push(at);
     link.finished.insert(0, name.to_string());
 }

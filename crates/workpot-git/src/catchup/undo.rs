@@ -2,6 +2,8 @@
 //! overwritten on the way: where that cannot be done, the branch is left as it is, and it is said.
 
 use super::checks::{KEEP_SUBMODULES, changed, first_in_the_way, git_at_top, paths};
+use super::own;
+use super::replay::{produced, same};
 use crate::Result;
 use crate::reflog::UNDONE;
 use crate::refs::HEADS;
@@ -20,13 +22,15 @@ pub enum Restored {
     Left { why: String },
 }
 
-/// A merge that git was run for.
+/// A merge or a rebase that git was run for.
 #[derive(Clone, Copy)]
-pub(super) struct Tried {
-    /// What was merged.
+pub(super) struct Tried<'a> {
+    /// What was merged, or what was rebased onto.
     pub(super) commit: Oid,
     /// The tree that the merge would make.
     pub(super) tree: Oid,
+    /// The commits that the rebase was given.
+    pub(super) replay: Option<&'a [Oid]>,
 }
 
 /// Whether `head` is what merging `commit` at `at` leaves, with nothing on top.
@@ -47,14 +51,24 @@ pub(super) struct Way<'r> {
 impl Way<'_> {
     /// Back to the start. `at` is the commit that the last step left the branch at, and `tried`
     /// the step that failed, when git was run for it.
-    pub(super) fn back(&self, at: Oid, tried: Option<Tried>) -> Restored {
+    pub(super) fn back(&self, at: Oid, tried: Option<Tried<'_>>) -> Restored {
         match self.try_back(at, tried) {
             Ok(restored) => restored,
             Err(e) => Restored::Left { why: e.to_string() },
         }
     }
 
-    fn try_back(&self, mut at: Oid, tried: Option<Tried>) -> Result<Restored> {
+    fn try_back(&self, mut at: Oid, tried: Option<Tried<'_>>) -> Result<Restored> {
+        if let Some(tried) = tried
+            && let Some(replay) = tried.replay
+            && self.repo.git_dir().join(REBASE).exists()
+        {
+            if !self.ended(at, tried.commit)? {
+                return self.leave_rebase(at, tried.commit, replay);
+            }
+            // Git was stopped after it moved the branch: only what it noted is left.
+            stdout_of(git_at_top(self.repo).args(["rebase", "--quit"]))?;
+        }
         // What something else did is not taken back: it can be commits of the user or of a hook.
         let elsewhere = || left("something else moved HEAD while it was caught up");
         if super::current_branch(self.repo)?.as_deref() != Some(self.branch) {
@@ -64,11 +78,21 @@ impl Way<'_> {
         if head != at {
             // Git can end with an error after the merge is made: Ctrl-C in `post-merge`.
             match tried {
-                Some(tried) if is_result(self.repo, head, at, tried.commit)? => at = head,
+                Some(Tried {
+                    commit,
+                    replay: Some(_),
+                    ..
+                }) if produced(self.repo, self.branch, at, head, commit)? => at = head,
+                Some(Tried {
+                    commit,
+                    replay: None,
+                    ..
+                }) if is_result(self.repo, head, at, commit)? => at = head,
                 _ => return Ok(elsewhere()),
             }
         }
-        let simulated = tried.map(|tried| tried.tree);
+        // A rebase that ended has nothing half done in the index.
+        let simulated = tried.filter(|t| t.replay.is_none()).map(|tried| tried.tree);
         if let Some(why) = self.leave_merge(at, simulated)? {
             return Ok(left(&why));
         }
@@ -80,6 +104,137 @@ impl Way<'_> {
         Ok(Restored::AtStart {
             changed: changed(self.repo)?,
         })
+    }
+
+    /// Whether the rebase from `at` onto `onto` moved the branch and put `HEAD` on it.
+    fn ended(&self, at: Oid, onto: Oid) -> Result<bool> {
+        if super::current_branch(self.repo)?.as_deref() != Some(self.branch) {
+            return Ok(false);
+        }
+        let head = self.repo.history().refname_to_id("HEAD")?;
+        produced(self.repo, self.branch, at, head, onto)
+    }
+
+    /// A rebase that stopped. `git rebase --abort` would reset the work tree hard, over what
+    /// something else changed meanwhile, so the way is the same as for a merge: take out what the
+    /// rebase staged, check `at` out as a checkout does, put `HEAD` on the branch again, which
+    /// the rebase has not moved, and forget the rebase.
+    fn leave_rebase(&self, at: Oid, onto: Oid, replay: &[Oid]) -> Result<Restored> {
+        let refname = format!("{HEADS}{}", self.branch);
+        let says = |file: &str, wanted: &str| {
+            std::fs::read_to_string(self.repo.git_dir().join(REBASE).join(file))
+                .is_ok_and(|text| text.trim_end() == wanted)
+        };
+        let ours = says("orig-head", &at.to_string())
+            && says("head-name", &refname)
+            && says("onto", &onto.to_string())
+            && self.repo.history().refname_to_id(&refname)? == at;
+        if !ours {
+            return Ok(left(
+                "the rebase in progress is not the one of this run, or something else moved the branch",
+            ));
+        }
+        if let Some(why) = self.leave_detached(at, onto, replay)? {
+            return Ok(left(&format!(
+                "{why}; the rebase is still in progress, and `git rebase --abort` ends it"
+            )));
+        }
+        stdout_of(git_at_top(self.repo).args(["rebase", "--quit"]))?;
+        if at != self.start
+            && let Some(why) = self.move_back(at)?
+        {
+            return Ok(left(&why));
+        }
+        Ok(Restored::AtStart {
+            changed: changed(self.repo)?,
+        })
+    }
+
+    /// Put `HEAD`, the index and the work tree on the branch at `at` again, or say why not.
+    fn leave_detached(&self, at: Oid, onto: Oid, replay: &[Oid]) -> Result<Option<String>> {
+        let at_tree = self.repo.history().find_commit(at)?.tree_id();
+        // Git was stopped before it left the branch.
+        if let Some(branch) = super::current_branch(self.repo)? {
+            let whole = branch == self.branch && self.index_tree()? == at_tree;
+            return Ok((!whole).then(|| SOMETHING_ELSE.to_string()));
+        }
+        let head = self.repo.history().refname_to_id("HEAD")?;
+        if head != at && !self.replayed_so_far(head, onto, replay)? {
+            return Ok(Some(
+                "something else committed during the rebase".to_string(),
+            ));
+        }
+        if self.staged_by_others(at, head, onto, replay)? {
+            return Ok(Some(SOMETHING_ELSE.to_string()));
+        }
+        // Takes the conflicts and what is staged out, and keeps what is not staged, or refuses.
+        let mut reset = git_at_top(self.repo);
+        reset
+            .args(KEEP_SUBMODULES)
+            .args(["reset", "--quiet", "--merge"]);
+        stdout_of(&mut reset)?;
+        if let Some(why) = self.blocked(at)? {
+            return Ok(Some(why));
+        }
+        self.refresh()?;
+        self.check_out(head, at)?;
+        stdout_of(self.repo.git().args([
+            "symbolic-ref",
+            "-m",
+            UNDONE,
+            "HEAD",
+            &format!("{HEADS}{}", self.branch),
+        ]))?;
+        Ok(None)
+    }
+
+    /// Whether `head` is `onto` with copies of commits of `replay` on it, and nothing else.
+    fn replayed_so_far(&self, head: Oid, onto: Oid, replay: &[Oid]) -> Result<bool> {
+        if !self.repo.contains(head, onto)? {
+            return Ok(false);
+        }
+        for copy in own::walk(self.repo, head, &[onto])? {
+            let mut found = false;
+            for &old in replay {
+                found |= same(self.repo, old, copy)?;
+            }
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the index holds a change to a file that neither a replayed commit nor the new base
+    /// touched.
+    fn staged_by_others(&self, at: Oid, head: Oid, onto: Oid, replay: &[Oid]) -> Result<bool> {
+        let mut staged = git_at_top(self.repo);
+        staged.args([
+            "diff-index",
+            "--cached",
+            "-z",
+            "--no-renames",
+            "--name-only",
+            "--diff-filter=u",
+            &head.to_string(),
+        ]);
+        let staged = paths(&stdout_of(&mut staged)?);
+        if staged.is_empty() {
+            return Ok(false);
+        }
+        let history = self.repo.history();
+        let mut changes = vec![(history.merge_base(at, onto)?, onto)];
+        for &commit in replay {
+            changes.push((history.find_commit(commit)?.parent_id(0)?, commit));
+        }
+        let mut touched = HashSet::new();
+        for (old, new) in changes {
+            let mut command = git_at_top(self.repo);
+            command.args(["diff-tree", "-r", "-z", "--no-renames", "--name-only"]);
+            command.args([&old.to_string(), &new.to_string()]);
+            touched.extend(paths(&stdout_of(&mut command)?));
+        }
+        Ok(staged.iter().any(|path| !touched.contains(path)))
     }
 
     /// Take the index and the work tree back to `at`, after a merge that did not end.
@@ -210,6 +365,9 @@ impl Way<'_> {
         Ok(Oid::from_str(String::from_utf8_lossy(&printed).trim())?)
     }
 }
+
+/// What the git directory holds while the rebase of this module is not finished.
+const REBASE: &str = "rebase-merge";
 
 const SOMETHING_ELSE: &str = "the index holds changes of something else";
 

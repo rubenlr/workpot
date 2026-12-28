@@ -144,7 +144,9 @@ impl Finder<'_> {
                 let speaks = self.speaks(subject.tip, &name, subject.remote.as_deref())?;
                 match (speaks, self.fork(subject.tip, &tips)?) {
                     (Speaks::One(found), Some(fork)) => {
-                        direct.links.push(found.link(fork, reason, 0));
+                        let mut link = found.link(fork, reason, 0);
+                        link.tips = tips;
+                        direct.links.push(link);
                     }
                     (Speaks::Diverged(candidates), _) => {
                         direct.doubt(Doubt::Ref(name), candidates);

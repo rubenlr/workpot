@@ -31,6 +31,7 @@ struct Change {
     pushed: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct FromUpstream<'r> {
     pub(super) repo: &'r Repo,
     pub(super) branches: &'r Branches,
@@ -79,6 +80,12 @@ impl FromUpstream<'_> {
             })),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Whether a change of the upstream that was no push from here took commits off it that
+    /// [`Self::tip`] has.
+    pub(super) fn was_taken_off(&self, theirs_tip: Oid) -> Result<bool> {
+        self.taken_off(&self.changes()?, theirs_tip)
     }
 
     /// Whether commits of the branch can have been taken off the upstream where no reflog shows

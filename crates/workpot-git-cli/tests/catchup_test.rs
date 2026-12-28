@@ -737,3 +737,128 @@ fn a_terminal_that_is_gone_does_not_stop_the_run() {
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
     assert!(!repo.work.join(".git/MERGE_HEAD").exists());
 }
+
+#[test]
+fn rebase_says_what_it_did_and_needs_the_lease_to_push() {
+    let repo = behind();
+    let start = head(&repo);
+
+    let (code, stdout, _) = run(catchup(&repo).args(["--rebase", "--push"]));
+    assert_eq!(code, 1);
+    assert_eq!(
+        stdout,
+        "skipped feat: the rebase rewrites commits that origin/feat has; add --force-with-lease to push them, or leave out --push\n"
+    );
+    assert_eq!(head(&repo), start);
+
+    let (code, stdout, stderr) =
+        run(catchup(&repo).args(["--rebase", "--push", "--force-with-lease", "--dry-run"]));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "feat\n  would rebase onto origin/main (1 commit)\n  would push to origin with --force-with-lease\n"
+    );
+    assert_eq!(head(&repo), start);
+
+    let (code, stdout, stderr) =
+        run(catchup(&repo).args(["--rebase", "--push", "--force-with-lease"]));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "feat\n  rebased onto origin/main (1 commit)\n  pushed\n"
+    );
+    assert_eq!(
+        repo.git_in(&repo.remote, &["rev-parse", "feat"]),
+        head(&repo)
+    );
+}
+
+#[test]
+fn json_of_a_rebase_has_its_own_keys() {
+    let repo = behind();
+    let fork = repo.git(&["rev-parse", "main"]);
+    let mine = head(&repo);
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--rebase", "--json"]));
+
+    assert_eq!(code, 0, "{stderr}");
+    let report = report(&stdout);
+    assert_eq!(report["status"], "done");
+    assert_eq!(report["left_out"], json!([]));
+    assert_eq!(report["steps"][0]["fork"], fork);
+    assert_eq!(report["steps"][0]["replay"], json!([mine]));
+}
+
+#[test]
+fn a_lease_without_a_push_or_a_rebase_is_wrong_usage() {
+    let repo = behind();
+    for args in [
+        vec!["--force-with-lease"],
+        vec!["--rebase", "--force-with-lease"],
+        vec!["--push", "--force-with-lease"],
+    ] {
+        let (code, _, stderr) = run(catchup(&repo).args(&args));
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_conflict_after_a_parent_landed_suggests_a_rebase() {
+    let repo = Fixture::new();
+    repo.git(&["switch", "-q", "-c", "parent", "main"]);
+    fs::write(repo.work.join("shared"), "one\n").expect("write");
+    repo.git(&["add", "shared"]);
+    repo.git(&["commit", "-q", "-m", "p1"]);
+    repo.git(&["push", "-q", "-u", "origin", "parent"]);
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    fs::write(repo.work.join("shared"), "two\n").expect("write");
+    repo.git(&["commit", "-q", "-am", "c1"]);
+    main_moves(&repo, "shared", "one\n");
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--dry-run"));
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.ends_with(", or try `git catchup --rebase`\n"),
+        "{stdout}"
+    );
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--rebase"));
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(repo.git(&["log", "--format=%s", "origin/main..HEAD"]), "c1");
+    assert!(stdout.contains("left out"), "{stdout}");
+}
+
+/// At a terminal `git rebase` gets the signal too, and stops in the middle.
+#[test]
+fn ctrl_c_or_a_hangup_during_a_rebase_takes_the_branch_back() {
+    for (name, signal) in [("INT", libc::SIGINT), ("HUP", libc::SIGHUP)] {
+        for during in ["prepare-commit-msg", "post-rewrite"] {
+            let repo = behind();
+            repo.commit("second");
+            let start = head(&repo);
+            hook(
+                &repo,
+                during,
+                &format!(
+                    "trap : {name}; kill -{name} -$(ps -o pgid= -p $PPID | tr -d ' '); sleep 1"
+                ),
+            );
+            let (_master, terminal) = pseudo_terminal();
+
+            let output = in_a_group(&repo)
+                .arg("--rebase")
+                .stdin(terminal)
+                .output()
+                .expect("run");
+
+            assert_stopped_at_the_start(&repo, &start, signal, &output);
+            assert!(!repo.work.join(".git/rebase-merge").exists(), "{during}");
+            assert_eq!(
+                repo.git(&["symbolic-ref", "HEAD"]),
+                "refs/heads/feat",
+                "{during}"
+            );
+        }
+    }
+}

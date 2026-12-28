@@ -1,6 +1,7 @@
 //! What is said of a branch that is left alone, and of a push that does not happen.
 
 use super::plan::{Note, Push, Skip};
+use super::rebase::{Listed, Why};
 use crate::restore::word;
 use crate::unattended::{printable_line, shown_name};
 use std::ffi::OsStr;
@@ -21,6 +22,29 @@ fn listed<T: AsRef<str>>(all: &[T]) -> String {
         named.join(", ")
     } else {
         format!("{} and {more} more", named.join(", "))
+    }
+}
+
+/// Each commit on a line of its own: all of them are named.
+fn commits(all: &[Listed]) -> String {
+    all.iter()
+        .map(|one| {
+            format!(
+                "\n  {} {}",
+                &one.commit.to_string()[..10],
+                printable_line(&one.subject)
+            )
+        })
+        .collect()
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Finished => "of a parent that has landed",
+            Self::Rewritten => "of a parent that was rewritten",
+            Self::Empty => "the new base has the same change",
+        })
     }
 }
 
@@ -98,6 +122,43 @@ impl fmt::Display for Skip {
                     )
                 }
             }
+            Self::NoReflog => f.write_str(
+                "without reflogs it cannot be told which commits are its own; set core.logAllRefUpdates to true",
+            ),
+            Self::Elsewhere(folder) => write!(
+                f,
+                "another worktree has it checked out, or is rebasing it: {}",
+                printable_line(&folder.to_string_lossy())
+            ),
+            Self::SeveralBases(names) => write!(
+                f,
+                "it has several bases, {}, and a rebase goes onto one only; merge them with `git catchup`",
+                names
+                    .iter()
+                    .map(|name| shown_name(name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Merges(merges) => write!(
+                f,
+                "it has merge commits that have not landed, which a rebase would flatten; merge with `git catchup` instead:{}",
+                commits(merges)
+            ),
+            Self::Uncertain { commits: unsure, command } => write!(
+                f,
+                "its reflog does not show that these commits are its own:{}\n  if all of them are, rebase it yourself once: {command}",
+                commits(unsure)
+            ),
+            Self::WouldLose { commits: lost, command } => write!(
+                f,
+                "the rebase would leave these commits out:{}\n  look at what belongs to it, then rebase it yourself, for example: {command}",
+                commits(lost)
+            ),
+            Self::NeedsLease { upstream } => write!(
+                f,
+                "the rebase rewrites commits that {} has; add --force-with-lease to push them, or leave out --push",
+                shown_name(upstream)
+            ),
         }
     }
 }
@@ -158,6 +219,21 @@ impl fmt::Display for Push {
             Self::Diverged { remote } => write!(
                 f,
                 "not pushed: {} has commits that the branch does not have",
+                printable_line(remote)
+            ),
+            Self::Lease { remote } => write!(
+                f,
+                "push to {} with --force-with-lease",
+                printable_line(remote)
+            ),
+            Self::NotRewritten { remote } => write!(
+                f,
+                "not pushed: {} has commits that the branch does not have, and its reflog shows no rebase that rewrote them; an amend or a reset is not forced",
+                printable_line(remote)
+            ),
+            Self::TakenOff { remote } => write!(
+                f,
+                "not pushed: commits that the branch had were removed from {}, and a push could bring them back; look, then push by hand",
                 printable_line(remote)
             ),
         }

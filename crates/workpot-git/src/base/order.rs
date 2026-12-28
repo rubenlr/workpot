@@ -105,7 +105,7 @@ impl Finder<'_> {
     }
 
     /// In the order of rule 7.
-    fn bases(&self, layers: &Layers<'_>) -> Result<Vec<Base>> {
+    fn bases(&mut self, layers: &Layers<'_>) -> Result<Vec<Base>> {
         self.merge_order(layers)
             .into_iter()
             .map(|at| self.base(layers, at))
@@ -141,8 +141,13 @@ impl Finder<'_> {
     }
 
     /// The base at `at`, with what is below it, whether it is a top base, and what it is behind.
-    fn base(&self, layers: &Layers<'_>, at: usize) -> Result<Base> {
+    fn base(&mut self, layers: &Layers<'_>, at: usize) -> Result<Base> {
         let link = &layers.links[at];
+        let mut parents = link.parents.clone();
+        // A target is not rewritten.
+        if !self.is_target(&link.branch) {
+            parents.extend(self.counted_tips(&link.branch)?.earlier);
+        }
         let mut behind = Vec::new();
         for other in layers.strictly_below(at) {
             let history = self.repo.history();
@@ -163,6 +168,8 @@ impl Finder<'_> {
             fork: link.fork,
             reason: link.reason.clone(),
             finished: link.finished.clone(),
+            tips: link.tips.clone(),
+            parents,
             top: layers.is_top(at),
             below: layers
                 .strictly_below(at)

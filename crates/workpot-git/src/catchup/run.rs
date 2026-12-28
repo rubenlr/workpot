@@ -2,13 +2,17 @@
 
 use super::checks::{self, KEEP_SUBMODULES, at_top};
 use super::plan::{Plan, Push, Source, Step};
+use super::rebase::{LeftOut, Why};
+use super::replay::{self, Replay, Wrong};
 use super::simulate::Simulation;
 use super::undo::{Restored, Tried, Way, is_result};
 use crate::fetch::remote_tip;
 use crate::refs::HEADS;
 use crate::repo::Repo;
+use crate::sandbox::Sandbox;
 use crate::unattended::{printable, printable_line, read_all};
 use crate::{Error, Oid, Result};
+use std::collections::HashMap;
 use std::process::{Command, Stdio};
 
 /// How git is run.
@@ -73,13 +77,19 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
     if let Err(why) = unchanged(repo, plan, branch) {
         return Outcome::Stale(why);
     }
+    plan.emptied.borrow_mut().clear();
     let mut run = Run {
         repo,
         branch,
         simulation: &plan.simulation,
         runner,
+        copied: HashMap::new(),
+        dropped: Vec::new(),
     };
-    let at = match run.merge_all(&plan.steps, plan.start) {
+    let done = run
+        .merge_all(&plan.steps, plan.start)
+        .and_then(|at| run.kept_everything(plan, at).map(|()| at));
+    let at = match done {
         Ok(at) => at,
         Err(halt) => {
             return Outcome::Failed(Failure {
@@ -90,9 +100,11 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
         }
     };
     let pushed = match &plan.push {
-        Push::To { remote } => run.push(remote, plan.upstream_tip, at),
+        Push::To { remote } => run.push(remote, plan.upstream_tip, at, false),
+        Push::Lease { remote } => run.push(remote, plan.upstream_tip, at, true),
         _ => Pushed::Not,
     };
+    run.note_emptied(plan);
     Outcome::Done { head: at, pushed }
 }
 
@@ -117,17 +129,22 @@ enum Merge {
     Failed(String),
     /// Something else moved the branch: it cannot be told what to take back.
     Moved(String),
+    /// Git did the step, and its result is not taken: the branch is at `at` now.
+    Rejected {
+        at: Oid,
+        why: String,
+    },
 }
 
 /// Why not every step was done, and what there is to take back.
-struct Halt {
+struct Halt<'s> {
     /// The name of what was being merged.
     with: Option<String>,
     why: String,
     /// The commit that the last step that was done left the branch at.
     at: Oid,
     /// The step that failed, when git may have done some of it.
-    tried: Option<Tried>,
+    tried: Option<Tried<'s>>,
 }
 
 /// A plan that is being done.
@@ -136,45 +153,62 @@ struct Run<'p, 'r, 'a> {
     branch: &'p str,
     simulation: &'p Simulation,
     runner: &'r mut Runner<'a>,
+    /// What a rebase has made of each commit that it replayed.
+    copied: HashMap<Oid, Oid>,
+    /// The commits that a rebase dropped as empty, by what they were before this run.
+    dropped: Vec<Oid>,
 }
 
 impl Run<'_, '_, '_> {
     /// Do the merges in their order, from `start`, and give the commit that the branch is at
     /// then. A wish to stop counts before each one, and after the last.
-    fn merge_all(&mut self, steps: &[Step], start: Oid) -> std::result::Result<Oid, Halt> {
+    fn merge_all<'s>(
+        &mut self,
+        steps: &'s [Step],
+        start: Oid,
+    ) -> std::result::Result<Oid, Box<Halt<'s>>> {
         let mut at = start;
         for step in steps {
             let ran = Tried {
                 commit: step.commit,
                 tree: step.tree,
+                replay: step.rebase.as_ref().map(|replay| &replay.commits[..]),
             };
             let (why, tried) = if (self.runner.stop)() {
                 (STOPPED.to_string(), None)
             } else {
-                match self.merge(step, at) {
+                let done = match &step.rebase {
+                    Some(replay) => self.rebase(step, replay, at),
+                    None => self.merge(step, at),
+                };
+                match done {
                     Ok(Merge::Done(now)) => {
                         at = now;
                         continue;
                     }
                     Ok(Merge::Failed(why)) => (why, Some(ran)),
                     Ok(Merge::Moved(why)) => (why, None),
+                    Ok(Merge::Rejected { at: now, why }) => {
+                        at = now;
+                        (why, None)
+                    }
                     Err(e) => (e.to_string(), Some(ran)),
                 }
             };
-            return Err(Halt {
+            return Err(Box::new(Halt {
                 with: Some(step.name.clone()),
                 why,
                 at,
                 tried,
-            });
+            }));
         }
         if (self.runner.stop)() {
-            return Err(Halt {
+            return Err(Box::new(Halt {
                 with: None,
                 why: STOPPED.to_string(),
                 at,
                 tried: None,
-            });
+            }));
         }
         Ok(at)
     }
@@ -199,6 +233,142 @@ impl Run<'_, '_, '_> {
         } else {
             Ok(Merge::Moved("something else moved the branch".to_string()))
         }
+    }
+
+    /// What the commit that the plan knows is called now, and whether it is still there.
+    fn now_called(&self, commit: Oid) -> Option<Oid> {
+        if self.dropped.contains(&commit) {
+            return None;
+        }
+        Some(*self.copied.get(&commit).unwrap_or(&commit))
+    }
+
+    /// `git rebase --onto`, and then the proof that the result has every commit that it was given,
+    /// or that the new base has its change.
+    fn rebase(&mut self, step: &Step, replay: &Replay, at: Oid) -> Result<Merge> {
+        // An update before has made copies of what the branch had.
+        let commits: Vec<(Oid, Oid)> = replay
+            .commits
+            .iter()
+            .filter_map(|&old| Some((old, self.now_called(old)?)))
+            .collect();
+        let history = self.repo.history();
+        let mut incoming = self.simulation.added(self.repo, at, step.commit)?;
+        for &(_, commit) in &commits {
+            let parent = history.find_commit(commit)?.parent_id(0)?;
+            incoming.extend(self.simulation.added(self.repo, parent, commit)?);
+        }
+        if let Some(why) = checks::first_in_the_way(self.repo, &incoming)? {
+            return Ok(Merge::Failed(why));
+        }
+        let fork = self.now_called(replay.fork).unwrap_or(replay.fork);
+        let command = replay::command(self.git(), step.commit, fork);
+        if !self.shown(command)? {
+            let conflicts = replay::conflicted(self.repo)?;
+            return Ok(Merge::Failed(if conflicts.is_empty() {
+                "git rebase failed".to_string()
+            } else {
+                let paths: Vec<_> = conflicts.iter().map(|p| p.to_string_lossy()).collect();
+                format!("git rebase has conflicts in {}", paths.join(", "))
+            }));
+        }
+        if super::current_branch(self.repo)?.as_deref() != Some(self.branch) {
+            return Ok(Merge::Moved(
+                "a hook switched to another branch".to_string(),
+            ));
+        }
+        let now = self.repo.history().refname_to_id("HEAD")?;
+        if !replay::produced(self.repo, self.branch, at, now, step.commit)? {
+            return Ok(if now == at {
+                Merge::Failed("git rebase did nothing".to_string())
+            } else {
+                Merge::Moved("something else moved the branch".to_string())
+            });
+        }
+        let sandbox = Sandbox::new(&self.repo.history().commondir().join("objects"))?;
+        let given: Vec<Oid> = commits.iter().map(|&(_, commit)| commit).collect();
+        let replayed = match replay::verify(self.repo, &sandbox, step.commit, now, &given) {
+            Ok(Ok(replayed)) => replayed,
+            Ok(Err(wrong)) => {
+                let why = self.wrong(&wrong)?;
+                return Ok(Merge::Rejected { at: now, why });
+            }
+            Err(e) => {
+                let why = format!("the result cannot be checked: {e}");
+                return Ok(Merge::Rejected { at: now, why });
+            }
+        };
+        let made = crate::catchup::own::walk(self.repo, now, &[step.commit])?;
+        for (old, commit) in commits {
+            if replayed.emptied.contains(&commit) {
+                self.dropped.push(old);
+            }
+        }
+        for (commit, copy) in replayed.kept.iter().zip(made) {
+            let old = replay
+                .commits
+                .iter()
+                .find(|&&old| self.now_called(old) == Some(*commit));
+            if let Some(&old) = old {
+                self.copied.insert(old, copy);
+            }
+        }
+        Ok(Merge::Done(now))
+    }
+
+    fn wrong(&self, wrong: &Wrong) -> Result<String> {
+        Ok(match wrong {
+            Wrong::Commit(commit) => {
+                let found = self.repo.history().find_commit(*commit)?;
+                let subject =
+                    String::from_utf8_lossy(found.summary_bytes().unwrap_or_default()).into_owned();
+                format!(
+                    "the rebase did not keep {commit} ({subject}) as it was: a hook, a setting, a merge driver or an attribute changed it, or it cannot be checked"
+                )
+            }
+            Wrong::More => "the rebase made commits of its own".to_string(),
+        })
+    }
+
+    /// Each commit that the branch or its update had is in the result, or is left out for a
+    /// reason that is known.
+    fn kept_everything<'s>(&self, plan: &Plan, at: Oid) -> std::result::Result<(), Box<Halt<'s>>> {
+        let lost = || -> Result<Option<Oid>> {
+            for &commit in &plan.kept {
+                let explained = self.dropped.contains(&commit)
+                    || self.copied.contains_key(&commit)
+                    || plan.left_out.iter().any(|out| out.commit == commit)
+                    || self.repo.contains(at, commit)?;
+                if !explained {
+                    return Ok(Some(commit));
+                }
+            }
+            Ok(None)
+        };
+        let why = match lost() {
+            Ok(None) => return Ok(()),
+            Ok(Some(commit)) => format!("{commit} would not be in the result"),
+            Err(e) => format!("the result cannot be checked: {e}"),
+        };
+        Err(Box::new(Halt {
+            with: None,
+            why,
+            at,
+            tried: None,
+        }))
+    }
+
+    fn note_emptied(&self, plan: &Plan) {
+        let emptied = self.dropped.iter().filter_map(|&commit| {
+            let found = self.repo.history().find_commit(commit).ok()?;
+            let subject = found.summary_bytes().unwrap_or_default();
+            Some(LeftOut {
+                commit,
+                subject: String::from_utf8_lossy(subject).into_owned(),
+                why: Why::Empty,
+            })
+        });
+        *plan.emptied.borrow_mut() = emptied.collect();
     }
 
     /// `git merge` with every option that a setting of the user could change.
@@ -313,7 +483,8 @@ impl Run<'_, '_, '_> {
 
     /// A plain push of the branch to the branch of the same name: a bare `git push` can go to
     /// `main`, and can take tags along.
-    fn push(&mut self, remote: &str, expected: Option<Oid>, at: Oid) -> Pushed {
+    /// With `lease`, the push replaces the commit that was checked, and no other.
+    fn push(&mut self, remote: &str, expected: Option<Oid>, at: Oid, lease: bool) -> Pushed {
         let refname = format!("{HEADS}{}", self.branch);
         if self.repo.history().refname_to_id(&refname).ok() != Some(at) {
             return Pushed::Failed("the branch moved, so it was not pushed".to_string());
@@ -322,14 +493,14 @@ impl Run<'_, '_, '_> {
             return Pushed::Failed(why);
         }
         let mut command = self.git();
-        command.args([
-            "push",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-            "--",
-            remote,
-            &format!("{refname}:{refname}"),
-        ]);
+        command.args(["push", "--no-follow-tags", "--recurse-submodules=no"]);
+        if lease {
+            let Some(expected) = expected else {
+                return Pushed::Failed("there is nothing to replace".to_string());
+            };
+            command.arg(format!("--force-with-lease={refname}:{expected}"));
+        }
+        command.args(["--", remote, &format!("{refname}:{refname}")]);
         match self.shown(command) {
             Ok(true) => Pushed::Done,
             Ok(false) => Pushed::Failed("git push failed".to_string()),

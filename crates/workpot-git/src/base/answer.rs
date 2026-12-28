@@ -50,6 +50,12 @@ pub struct Base {
     pub reason: Reason,
     /// Finished branches that were passed over to get here, the nearest first.
     pub finished: Vec<String>,
+    /// The tips of this base and of the finished branches, the ones that an amend or a rebase
+    /// replaced too: the fork commit is found among what they share with R.
+    pub tips: Vec<Oid>,
+    /// The tips of finished branches, and those of this base that an amend or a rebase
+    /// replaced: what they hold, the parent no longer needs R to keep.
+    pub parents: Vec<Oid>,
     /// Below no other base of R. Only these are merged.
     pub top: bool,
     /// The [`Base::name`] of every base of R that is below this one.

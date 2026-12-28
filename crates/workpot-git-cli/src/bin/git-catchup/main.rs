@@ -16,7 +16,7 @@ use workpot_git_cli::interrupt::Interrupts;
 use workpot_git_cli::{AMBIGUOUS, NO_BASE, fetch, say, say_error, start_folder};
 
 /// Bring the current branch up to date: update it from its upstream, then merge its bases into
-/// it. A merge that fails is undone, and nothing is pushed without --push
+/// it, or rebase it onto its base. What fails is undone, and nothing is pushed without --push
 #[derive(Parser)]
 #[command(name = "git catchup", bin_name = "git catchup", version)]
 struct Args {
@@ -26,6 +26,12 @@ struct Args {
     /// Also push the branch to its own upstream
     #[arg(long)]
     push: bool,
+    /// Rebase instead of merging. Only for a branch with one base and no merge commits
+    #[arg(long)]
+    rebase: bool,
+    /// Let the push replace commits of the upstream that a rebase has rewritten
+    #[arg(long, requires_all = ["push", "rebase"])]
+    force_with_lease: bool,
     /// Show what would happen, and change no branch and no file
     #[arg(long)]
     dry_run: bool,
@@ -60,7 +66,11 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
         fetched: !args.no_fetch,
         unfetched: &unfetched,
     };
-    let plan = session.plan(&repo, &branches, &request)?;
+    let plan = if args.rebase {
+        session.plan_rebase(&repo, &branches, &request, args.force_with_lease)?
+    } else {
+        session.plan(&repo, &branches, &request)?
+    };
     if args.dry_run {
         Report::new(&plan, &unfetched, None).print(args.json)?;
         return Ok(exit_code(&plan, None, &unfetched));

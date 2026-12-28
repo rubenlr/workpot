@@ -86,7 +86,11 @@ impl Finder<'_> {
             let reason = Reason::Explicit(by);
             let tips = self.base_tips(subject, &found, &reason)?;
             match self.fork(subject.tip, &tips)? {
-                Some(fork) => direct.links.push(found.link(fork, reason, position)),
+                Some(fork) => {
+                    let mut link = found.link(fork, reason, position);
+                    link.tips = tips;
+                    direct.links.push(link);
+                }
                 None => direct.notes.push(Note::NoCommonHistory {
                     name: Some(name.clone()),
                 }),

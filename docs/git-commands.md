@@ -259,12 +259,14 @@ A note is `explicit-gone`, `explicit-itself`, `source-gone`, `merged-gone`, `no-
 
 ## `git catchup`
 
-Brings the current branch up to date: first with its own upstream, then with its [bases](#git-base). It acts at once, without a question. A merge that would conflict is not started, one that fails is undone, and nothing is pushed without `--push`.
+Brings the current branch up to date: first with its own upstream, then with its [bases](#git-base), by merging, or with `--rebase` by rebasing. It acts at once, without a question. A merge that would conflict is not started, a merge or rebase that fails is undone, and nothing is pushed without `--push`.
 
 ```bash
 git catchup              # fetch, update, merge the bases
 git catchup --push       # and push the branch
 git catchup --dry-run    # show what would happen
+git catchup --rebase     # rebase instead of merging
+git catchup --rebase --push --force-with-lease
 git catchup --no-fetch   # use the remote branches as they were last fetched
 git catchup --json       # for scripts
 git catchup -C ~/code/api
@@ -288,6 +290,37 @@ It [fetches](#fetch) first, as `git leftovers` does. `--dry-run` fetches too, an
 3. **Push**, with `--push`.
 
 Every merge is simulated before anything changes, with your merge drivers, attributes and rename settings. Each merge is made with your `git merge`, so your hooks and your signature apply; `--ff`, `--no-squash`, `--commit` and `--strategy=ort` override settings such as `merge.ff` and `branch.<name>.mergeOptions`. Your `rerere` records nothing.
+
+### Rebase
+
+`git catchup --rebase` takes the same two steps with a rebase in place of each merge. When both the branch and its upstream have moved on, the commits that only the branch has are replayed onto the upstream. Then the branch is moved onto its base with `git rebase --onto <base> <fork commit>`, where the [fork commit](#bases) is the last commit that belongs to the base. So the commits of a parent that has landed are not made a second time:
+
+```text
+$ git catchup --rebase --push --force-with-lease
+child
+  rebased onto origin/main (1 commit)
+  left out c408c068edf5 Add the parser: of a parent that has landed
+  left out bcd0d3404c49 Test the parser: of a parent that has landed
+  pushed
+```
+
+Conflicts are not predicted: git tries the rebase, and on a conflict the branch goes back to where it started. `--dry-run` shows what would be replayed and left out; which commits become empty is only known when git runs.
+
+The branch is skipped when:
+
+- it, or its upstream, has a merge commit that has not landed: a rebase would flatten it.
+- it has several top bases, explicit ones too: a rebase goes onto one.
+- **it cannot be shown that the commits to replay are its own.** The reflog of the branch has to show each one: committed, cherry-picked or applied on the branch, replayed by a rebase of it, or brought from its own upstream while it was here. Commits made on a protected local branch count, as they were moved from there. A branch that came from a clone, or was created on top of another branch, has commits that no reflog shows, and so has one whose entries have expired (`gc.reflogExpire`, 90 days by default). The message lists them and prints the `git rebase --onto` to run by hand; once you have, the reflog shows what the branch is made of.
+- a commit would be left out that may not be. A commit is only left out when the base has it, when the new base has exactly the same change (whitespace counts), or when it belongs to a parent that has landed or that an amend or a rebase has rewritten.
+- another worktree has it checked out or is rebasing it, or `core.logAllRefUpdates` is off.
+
+Every commit that is left out is listed.
+
+After the rebase the result is compared with what was to be replayed: each commit has to be there with its author, its message and the change that applying it gives without your merge drivers and attributes. When a hook such as `prepare-commit-msg`, `commit.cleanup`, a merge driver or an attribute such as `merge=union` made something else, the branch goes back to where it started. Your hooks and your signature apply. These settings do not count: `rebase.*`, `commit.cleanup`, `core.commentChar`, `rerere.enabled`, `merge.renames`, `merge.directoryRenames`, `merge.renormalize` and `submodule.recurse`.
+
+`git rebase --abort` would reset the work tree hard, so the way back does not use it: what the rebase staged is taken out, the start commit is checked out as `git switch` would, `HEAD` is put on the branch again, and the rebase is forgotten with `git rebase --quit`. When that cannot be done without overwriting something, the rebase stays in progress and the message says so. Commits that something else made during the rebase are not thrown away either. `post-rewrite` runs for a rebase that is taken back afterwards, and `refs/notes` that `notes.rewriteRef` copied stay.
+
+`--push` alone stays a plain push. When the push would replace commits of the upstream, the branch is left alone, and the message asks for `--force-with-lease`. With it, the push replaces the upstream only when a rebase rewrote its commits, in this run or in an earlier one that the reflog shows, and only if it is still at the commit that was checked (`--force-with-lease=refs/heads/<branch>:<commit>`). An amend or a reset is not forced, and nothing is forced when commits that the branch had were removed from the upstream. `--force-with-lease` needs `--push` and `--rebase`.
 
 ### When a branch is skipped
 
@@ -343,7 +376,7 @@ What the reflogs do not tell stays unseen:
 
 ### JSON
 
-Stdout holds one object. Every key is always there; a value that does not apply is `null`.
+Stdout holds one object. Every key is always there, except `left_out`, `fork` and `replay`, which only a rebase has; a value that does not apply is `null`.
 
 | Key | Holds |
 | --- | --- |
@@ -351,12 +384,13 @@ Stdout holds one object. Every key is always there; a value that does not apply 
 | `status` | `done`, `planned` (a dry run), `skipped`, `failed` or `stale` (the repository changed after it was looked at, and this run changed nothing) |
 | `branch` | The current branch; `null` during a rebase |
 | `start`, `head` | The commit that the branch started at, and where it is. `head` is `null` when that is not known |
-| `steps` | Objects with `source` (`upstream` or `base`), `name`, `ref`, `commit`, `fast_forward` and `done` |
+| `steps` | Objects with `source` (`upstream` or `base`), `name`, `ref`, `commit`, `fast_forward` and `done`. A rebase onto `commit` also has `fork` and `replay`, the commits after it |
 | `notes` | Objects with `note` (`contained`, `through` or `behind`), `name`, `other` and `commits` |
-| `skipped` | `null`, or an object with `reason` and `message`. `reason` is `in-progress`, `changed`, `hidden-changes`, `protected`, `no-base`, `ambiguous`, `removed-upstream`, `rewritten`, `no-common-history`, `in-the-way` or `conflict` |
+| `skipped` | `null`, or an object with `reason` and `message`. `reason` is `in-progress`, `changed`, `hidden-changes`, `protected`, `no-base`, `ambiguous`, `removed-upstream`, `rewritten`, `no-common-history`, `in-the-way` or `conflict`; a rebase adds `no-reflog`, `checked-out-elsewhere`, `several-bases`, `merge-commits`, `uncertain-commits`, `would-lose` or `needs-lease` |
 | `failure` | `null`, or an object with `with` (what was merged), `message`, `restored`, `left` (why it could not be taken back) and `changed` (files that differ) |
 | `push` | An object with `status` (`not-asked`, `planned`, `pushed`, `up-to-date`, `not-pushed` or `failed`) and `reason` |
 | `settle` | The commands that settle ambiguous bases, as in [`git base`](#json-1) |
+| `left_out` | Only with `--rebase`: the commits that are not in the result, with `commit`, `subject` and `reason` (`finished-parent`, `rewritten-parent` or `empty`) |
 | `unfetched` | Remotes that were not fetched, with `name` and `reason` |
 
 ### Exit codes
