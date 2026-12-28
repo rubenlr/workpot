@@ -62,7 +62,7 @@ impl Simulation {
     }
 
     /// A commit with this tree, to merge the next one into. It is in no repository.
-    pub(super) fn commit(&self, repo: &Repo, tree: Oid, parents: [Oid; 2]) -> Result<Oid> {
+    pub(super) fn commit(&self, repo: &Repo, tree: Oid, parents: &[Oid]) -> Result<Oid> {
         let mut command = self.git(repo);
         command.args(["commit-tree", &tree.to_string(), "-m", "simulated"]);
         for parent in parents {
@@ -70,6 +70,16 @@ impl Simulation {
         }
         let printed = stdout_of(&mut command)?;
         Ok(Oid::from_str(String::from_utf8_lossy(&printed).trim())?)
+    }
+
+    /// Let `history` read what is written here, for the commits that are only simulated.
+    pub(super) fn show_to(&self, history: &git2::Repository) -> Result<()> {
+        let folder = self.objects.path().to_str();
+        let folder = folder.ok_or_else(|| {
+            crate::Error::Git("the temporary folder is not named in UTF-8".to_string())
+        })?;
+        history.odb()?.add_disk_alternate(folder)?;
+        Ok(())
     }
 
     /// What [`Self::added`] gives for a rebase: from `from` to the new base `onto`, and then for

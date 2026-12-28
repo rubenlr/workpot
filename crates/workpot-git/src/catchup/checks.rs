@@ -60,6 +60,7 @@ pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
         if says("HEAD", &format!("ref: {full}"))
             || says("rebase-merge/head-name", &full)
             || says("rebase-apply/head-name", &full)
+            || says("BISECT_START", branch)
         {
             return Ok(Some(work_tree_of(&folder)));
         }

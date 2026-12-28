@@ -15,6 +15,7 @@ mod error;
 mod refs;
 mod restore;
 mod sandbox;
+mod worktree;
 
 pub mod base;
 pub mod branches;

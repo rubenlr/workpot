@@ -13,7 +13,7 @@ use workpot_git_cli::doubts::say_rest;
 use workpot_git_cli::{Problem, print_json, say, short_hash};
 
 /// Of the JSON output.
-const SCHEMA: u32 = 1;
+pub(crate) const SCHEMA: u32 = 1;
 
 pub(crate) struct Report<'a> {
     plan: &'a Plan,
@@ -50,7 +50,7 @@ impl<'a> Report<'a> {
     }
 
     /// The doubts and what else there is to say of the bases, on stderr.
-    fn say_bases(&self) {
+    pub(crate) fn say_bases(&self) {
         let Some(found) = &self.plan.found else {
             return;
         };
@@ -72,7 +72,7 @@ impl<'a> Report<'a> {
             .map_or_else(|| "the branch".to_string(), shown_name)
     }
 
-    fn write_text(&self) -> io::Result<()> {
+    pub(crate) fn write_text(&self) -> io::Result<()> {
         let out = &mut io::stdout().lock();
         let branch = self.branch();
         if let Some(skip) = &self.plan.skip {
@@ -180,6 +180,29 @@ impl<'a> Report<'a> {
         all
     }
 
+    /// Whether [`Self::say_bases`] has something to say.
+    pub(crate) fn says_of_bases(&self) -> bool {
+        let noted = |note: &Note| !matches!(note, Note::Contained { .. });
+        let doubted = self.plan.found.as_ref().is_some_and(|found| {
+            !found.unjudged.is_empty()
+                || matches!(&found.answer, Answer::Bases(graph)
+                    if !graph.notes.is_empty()
+                        || !graph.ambiguous.is_empty()
+                        || !graph.unordered.is_empty())
+        });
+        doubted || self.plan.notes.iter().any(noted)
+    }
+
+    /// The document of one branch of `--all`, which was worked on in `worktree`.
+    pub(crate) fn entry(&self, worktree: Option<String>) -> Document<'_> {
+        Document {
+            schema: None,
+            unfetched: None,
+            worktree: Some(worktree),
+            ..self.document()
+        }
+    }
+
     fn document(&self) -> Document<'_> {
         let plan = self.plan;
         let done = matches!(self.outcome, Some(Outcome::Done { .. }));
@@ -196,7 +219,7 @@ impl<'a> Report<'a> {
         };
         let (push, push_reason) = self.push_status();
         Document {
-            schema: SCHEMA,
+            schema: Some(SCHEMA),
             status,
             branch: plan.branch.as_deref(),
             start: plan.start.to_string(),
@@ -227,14 +250,8 @@ impl<'a> Report<'a> {
                 all.into_iter().map(left_out_entry).collect()
             }),
             settle: plan.choices.iter().flatten().map(settling).collect(),
-            unfetched: self
-                .unfetched
-                .iter()
-                .map(|failed| Problem {
-                    name: &failed.remote,
-                    reason: printable(&failed.reason),
-                })
-                .collect(),
+            unfetched: Some(problems(self.unfetched)),
+            worktree: None,
         }
     }
 
@@ -260,6 +277,16 @@ impl<'a> Report<'a> {
             _ => ("not-pushed", why_not()),
         }
     }
+}
+
+pub(crate) fn problems(unfetched: &[Unfetched]) -> Vec<Problem<'_>> {
+    unfetched
+        .iter()
+        .map(|failed| Problem {
+            name: &failed.remote,
+            reason: printable(&failed.reason),
+        })
+        .collect()
 }
 
 fn planned(step: &Step) -> String {
@@ -351,8 +378,10 @@ fn absent<T>(value: &Option<T>) -> bool {
 }
 
 #[derive(Serialize)]
-struct Document<'a> {
-    schema: u32,
+pub(crate) struct Document<'a> {
+    /// Left out, with `unfetched`, of a branch of `--all`, as the document around it has both.
+    #[serde(skip_serializing_if = "absent")]
+    schema: Option<u32>,
     status: &'static str,
     branch: Option<&'a str>,
     start: String,
@@ -366,7 +395,11 @@ struct Document<'a> {
     /// The commits of the branch that are not in the result, only with `--rebase`.
     #[serde(skip_serializing_if = "absent")]
     left_out: Option<Vec<LeftOutEntry>>,
-    unfetched: Vec<Problem<'a>>,
+    #[serde(skip_serializing_if = "absent")]
+    unfetched: Option<Vec<Problem<'a>>>,
+    /// Where the branch was worked on, only of a branch of `--all`.
+    #[serde(skip_serializing_if = "absent")]
+    worktree: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -528,5 +561,15 @@ fn reason(skip: &Skip) -> &'static str {
         Skip::Uncertain { .. } => "uncertain-commits",
         Skip::WouldLose { .. } => "would-lose",
         Skip::NeedsLease { .. } => "needs-lease",
+        Skip::BuiltOn(_) => "built-on-skipped",
+        Skip::EachOthersBase(_) => "each-others-base",
+        Skip::Locked(_) => "locked-worktree",
+        Skip::Missing(_) => "missing-worktree",
+        Skip::Submodules => "submodules",
+        Skip::Hooks(_) => "hooks-not-in-worktree",
+        Skip::NoWorktree(_) => "no-worktree",
+        Skip::Moved(_) => "moved",
+        Skip::Unjudged(_) => "unjudged",
+        Skip::Stopped => "stopped",
     }
 }

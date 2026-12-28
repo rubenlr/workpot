@@ -180,7 +180,7 @@ impl Answer {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Found {
     /// The name of R, when it is a local branch: the one that `branch.<name>.base` is for.
     pub branch: Option<String>,

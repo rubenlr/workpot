@@ -115,6 +115,21 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
     Outcome::Done { head: at, pushed }
 }
 
+/// Run git and show what it and the hooks printed. It goes to a file first: a reader that goes
+/// away must not end git in the middle of a merge.
+pub(super) fn shown(mut command: Command, show: &mut dyn FnMut(&str)) -> Result<bool> {
+    let mut output = tempfile::tempfile()?;
+    command
+        .stdout(Stdio::from(output.try_clone()?))
+        .stderr(Stdio::from(output.try_clone()?));
+    let status = command.status()?;
+    let printed = printable(&String::from_utf8_lossy(&read_all(&mut output)?));
+    if !printed.is_empty() {
+        show(&printed);
+    }
+    Ok(status.success())
+}
+
 /// One run at a time changes a work tree. The system drops the lock with the process.
 fn lock(repo: &Repo) -> std::result::Result<Option<File>, String> {
     let path = repo.git_dir().join("workpot-git-catchup.lock");
@@ -480,19 +495,8 @@ impl Run<'_, '_, '_> {
         at_top(self.repo, command)
     }
 
-    /// Run git and show what it and the hooks printed. It goes to a file first: a reader that
-    /// goes away must not end git in the middle of a merge.
-    fn shown(&mut self, mut command: Command) -> Result<bool> {
-        let mut output = tempfile::tempfile()?;
-        command
-            .stdout(Stdio::from(output.try_clone()?))
-            .stderr(Stdio::from(output.try_clone()?));
-        let status = command.status()?;
-        let printed = printable(&String::from_utf8_lossy(&read_all(&mut output)?));
-        if !printed.is_empty() {
-            (self.runner.show)(&printed);
-        }
-        Ok(status.success())
+    fn shown(&mut self, command: Command) -> Result<bool> {
+        shown(command, &mut *self.runner.show)
     }
 
     /// Git that fails in the middle of a checkout, such as for a filter that does, leaves files

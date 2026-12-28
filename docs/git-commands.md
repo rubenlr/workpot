@@ -259,7 +259,7 @@ A note is `explicit-gone`, `explicit-itself`, `source-gone`, `merged-gone`, `no-
 
 ## `git catchup`
 
-Brings the current branch up to date: first with its own upstream, then with its [bases](#git-base), by merging, or with `--rebase` by rebasing. It acts at once, without a question. A merge that would conflict is not started, a merge or rebase that fails is undone, and nothing is pushed without `--push`.
+Brings the current branch, or with [`--all`](#all-branches) every open one, up to date: first with its own upstream, then with its [bases](#git-base), by merging, or with `--rebase` by rebasing. It acts at once, without a question. A merge that would conflict is not started, a merge or rebase that fails is undone, and nothing is pushed without `--push`.
 
 ```bash
 git catchup              # fetch, update, merge the bases
@@ -268,6 +268,7 @@ git catchup --dry-run    # show what would happen
 git catchup --rebase     # rebase instead of merging
 git catchup --rebase --push --force-with-lease
 git catchup --no-fetch   # use the remote branches as they were last fetched
+git catchup --all        # every open branch, each after its bases
 git catchup --json       # for scripts
 git catchup -C ~/code/api
 ```
@@ -344,7 +345,7 @@ Nothing of it changes, and the message says why:
 
 Untracked files that no merge touches are no hindrance.
 
-The command stops with a message on a detached `HEAD`, on a branch without commits, in a bare repository, without `user.name` or `user.email`, and where the repository cannot be judged (see [exit codes](#exit-codes)).
+Without `--all`, the command stops with a message on a detached `HEAD`, on a branch without commits, in a bare repository, without `user.name` or `user.email`, and where the repository cannot be judged (see [exit codes](#exit-codes)).
 
 ### Back to the start
 
@@ -386,6 +387,47 @@ What the reflogs do not tell stays unseen:
 - entries expire, after `gc.reflogExpireUnreachable` (30 days) for a commit that was removed. A removal whose entry is gone cannot be seen.
 - with `core.logAllRefUpdates=false` only what the fetch of this run changed is known, so nothing is pushed.
 
+### All branches
+
+`git catchup --all` catches up every open local branch, with `--rebase`, `--push`, `--force-with-lease`, `--dry-run` and `--no-fetch` as for the current one. Everything said above holds for each branch.
+
+```text
+$ git catchup --all
+skipped search: merging origin/main has conflicts in src/query.rs; merge it yourself to resolve them
+skipped search-ui: it is built on search, which was not caught up
+parser
+  merged origin/main
+parser-tests
+  merged parser
+up to date: docs
+left out: main (protected), old (finished), review-42 (only commits of others)
+```
+
+**Order.** Each branch comes after all its bases, the joined ones too, also when they are only reached through a branch that is not worked on. The start, the bases and the fork commits of every branch are recorded before the first change, as moving a parent changes what git can tell about its children. When a parent is moved, its child is merged with, or rebased onto, the new tip, with the fork commit that was recorded; the old commits of a parent that was rebased count as rewritten. A dry run takes the same decisions, with simulated commits in place of the new tips. With `--rebase`, whether a rebase has conflicts and which commits become empty is only known when git runs.
+
+**Left out**, and named in one line: protected branches, finished ones, those without commits that have not landed, and those whose unlanded commits are all by other authors, such as a branch that was checked out for a review. Authors are compared with `user.email` and `author.email` (and what git would write now), without regard to case, through your mailmap. A merge commit of yours does not make a branch yours while others wrote the rest.
+
+**Skipped**, with what is built on it, and the exit code is 1: a branch with an ambiguous base, branches that are each other's base, and any branch that is skipped or fails for one of the reasons above.
+
+**Where a branch is worked on:**
+
+| Branch | What happens |
+| --- | --- |
+| The current one, clean | In place |
+| The current one, with changes | Skipped |
+| Has a clean worktree | There; the worktree stays |
+| Has a worktree with changes, or with a merge, rebase or bisect in progress | Skipped |
+| Has a worktree that is locked, or missing on disk | Skipped |
+| Has no worktree | In a temporary worktree, which is removed at the end. Only when there is something to do in it |
+
+A branch that needs a temporary worktree is also skipped when the repository has submodules, and when `core.hooksPath` is a relative folder with hooks that a fresh checkout of the branch does not have, as git would run none there without saying so.
+
+**Temporary worktrees** are full checkouts in `.git/workpot-git-catchup-worktrees/`, which only you can read. They have the tracked files only, with your sparse checkout and your filters, such as Git LFS. Your hooks run there, `post-checkout` too when the worktree is made: none is skipped. A hook that needs files that are not tracked, such as `.env` or installed packages, fails, and then the branch is taken back: switch to it and run `git catchup` there. A hook that does nothing when such files are missing cannot be seen. When a branch cannot be taken back in a temporary worktree, the worktree is kept and its path is printed. Ctrl-C, `SIGTERM` and `SIGHUP` take back the branch at work, remove its worktree and skip the rest. The next run of `git catchup` removes what a crash has left, unless it holds something that was changed after its run had finished with it; a worktree of a run that is still going is never touched.
+
+**Push.** With `--push`, each branch is pushed to its own upstream right after it is caught up, its bases first, so a run that is stopped leaves whole branches on the remote; the next run finishes. When the push of a branch does not happen, what is built on it is caught up and not pushed, so that commits that were held back there are not published. A branch that has commits that were never pushed is pushed too, also when nothing was merged. `--rebase --push` without `--force-with-lease` skips each branch that is pushed and would be rewritten, with what is built on it.
+
+One `git catchup --all` runs at a time in a repository.
+
 ### JSON
 
 Stdout holds one object. Every key is always there, except `left_out`, `fork` and `replay`, which only a rebase has; a value that does not apply is `null`.
@@ -398,14 +440,24 @@ Stdout holds one object. Every key is always there, except `left_out`, `fork` an
 | `start`, `head` | The commit that the branch started at, and where it is. `head` is `null` when that is not known |
 | `steps` | Objects with `source` (`upstream` or `base`), `name`, `ref`, `commit`, `fast_forward` and `done`. A rebase onto `commit` also has `fork` and `replay`, the commits after it |
 | `notes` | Objects with `note` (`contained`, `through` or `behind`), `name`, `other` and `commits` |
-| `skipped` | `null`, or an object with `reason` and `message`. `reason` is `in-progress`, `changed`, `hidden-changes`, `protected`, `no-base`, `ambiguous`, `checked-out-elsewhere`, `removed-upstream`, `rewritten`, `no-common-history`, `in-the-way` or `conflict`; a rebase adds `no-reflog`, `several-bases`, `merge-commits`, `target-commits`, `uncertain-commits`, `would-lose` or `needs-lease` |
+| `skipped` | `null`, or an object with `reason` and `message`. `reason` is `in-progress`, `changed`, `hidden-changes`, `protected`, `no-base`, `ambiguous`, `checked-out-elsewhere`, `removed-upstream`, `rewritten`, `no-common-history`, `in-the-way` or `conflict`; a rebase adds `no-reflog`, `several-bases`, `merge-commits`, `target-commits`, `uncertain-commits`, `would-lose` or `needs-lease`; a run over all branches adds `built-on-skipped`, `each-others-base`, `locked-worktree`, `missing-worktree`, `submodules`, `hooks-not-in-worktree`, `no-worktree`, `moved`, `unjudged` or `stopped` |
 | `failure` | `null`, or an object with `with` (what was merged), `message`, `restored`, `left` (why it could not be taken back) and `changed` (files that differ) |
 | `push` | An object with `status` (`not-asked`, `planned`, `pushed`, `up-to-date`, `not-pushed` or `failed`) and `reason` |
 | `settle` | The commands that settle ambiguous bases, as in [`git base`](#json-1) |
 | `left_out` | Only with `--rebase`: the commits that are not in the result, with `commit`, `subject` and `reason` (`finished-parent`, `rewritten-parent` or `empty`) |
 | `unfetched` | Remotes that were not fetched, with `name` and `reason` |
 
+With `--all` the object holds `schema`, `unfetched`, and:
+
+| Key | Holds |
+| --- | --- |
+| `branches` | One object per branch that was looked at, in the order of the run, with the keys above except `schema` and `unfetched`, and with `worktree` |
+| `worktree` | `current`, `temporary`, the folder of the worktree of the branch, or `null` for a branch that was skipped before that was looked at |
+| `left_alone` | Objects with `name` and `reason` (`protected`, `finished`, `no-unlanded-commits` or `other-authors`) |
+
 ### Exit codes
+
+With `--all` the code is 0, 1 or 2: 1 when any branch was skipped, a step or a push failed or was not possible, or a remote was not fetched. Branches that are left out do not count. The codes 3 and 4 are not used, as one code cannot say it of many branches.
 
 | Code | Meaning |
 | ---- | ------- |

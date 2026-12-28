@@ -1,5 +1,6 @@
 //! Brings the current branch up to date: first with its own upstream, then with its top bases,
-//! and then, when asked, pushes it. Each of the two merges, or rebases when asked.
+//! and then, when asked, pushes it. Each of the two merges, or rebases when asked. An
+//! [`AllSession`] does so for every open branch.
 //!
 //! What would happen and doing it are two things. [`Session::plan`] records the start, decides
 //! about every step and simulates the merges, and changes nothing in the branch, the index or the
@@ -9,6 +10,7 @@
 //! merge that fails, and Ctrl-C, take the branch back to the commit it started at, without
 //! overwriting anything that is not committed.
 
+mod all; // Every open branch, each after its bases.
 mod checks; // The state of the work tree, and what is in the way of a merge.
 mod own; // Which commits are the branch's own, as the reflogs say.
 mod plan; // What would happen.
@@ -21,6 +23,7 @@ mod text; // What is said of a branch that is left alone.
 mod undo; // The way back to the start.
 mod update; // The step from the own upstream.
 
+pub use all::{AllSession, Branch, Excluded, LeftAlone, Place, Recorded, remove_left_worktrees};
 pub use plan::{Note, Plan, Push, Skip, Source, Step};
 pub use rebase::{LeftOut, Listed, Why};
 pub use replay::Replay;
@@ -32,6 +35,7 @@ use crate::fetch::Unfetched;
 use crate::refs::{HEADS, remote_branches, remotes};
 use crate::repo::Repo;
 use crate::{Error, Oid, Result};
+use plan::Given;
 
 /// What is known before anything is fetched.
 pub struct Session {
@@ -85,7 +89,7 @@ impl Session {
     ///
     /// When the repository cannot be read, or a merge cannot be simulated.
     pub fn plan(self, repo: &Repo, branches: &Branches, request: &Request<'_>) -> Result<Plan> {
-        plan::make(repo, branches, self, request, None)
+        plan::make(repo, branches, self, request, Given::here(None)?)
     }
 
     /// As [`Self::plan`], with a rebase in place of each merge. With `force_with_lease` the push
@@ -101,7 +105,8 @@ impl Session {
         request: &Request<'_>,
         force_with_lease: bool,
     ) -> Result<Plan> {
-        plan::make(repo, branches, self, request, Some(force_with_lease))
+        let given = Given::here(Some(force_with_lease))?;
+        plan::make(repo, branches, self, request, given)
     }
 }
 

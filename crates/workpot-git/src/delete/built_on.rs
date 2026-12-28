@@ -15,11 +15,11 @@
 //!
 //! Without both, the finished branch is kept.
 
-use super::worktrees::Worktree;
 use super::{Builder, Deleter, Kept};
 use crate::landed::{Checker, Proof};
 use crate::leftovers::Leftover;
 use crate::refs::HEADS;
+use crate::worktree::Worktree;
 use crate::{Oid, Result};
 use std::collections::HashSet;
 
