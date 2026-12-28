@@ -135,6 +135,75 @@ impl<'r> Published<'r> {
     }
 }
 
+/// What the removed commits added, changed and deleted.
+#[derive(Default)]
+struct Removed {
+    identities: HashSet<Identity>,
+    content: HashSet<Oid>,
+    deleted: HashSet<PathBuf>,
+    modes: HashSet<(PathBuf, i32)>,
+    text: HashMap<PathBuf, HashSet<Vec<u8>>>,
+}
+
+impl Removed {
+    fn read(repo: &Repo, commits: &[Oid]) -> Result<Self> {
+        let history = repo.history();
+        let mut removed = Self::default();
+        for &commit in commits {
+            let commit = history.find_commit(commit)?;
+            removed.identities.insert(identity(&commit));
+            for change in changes(repo, &commit)? {
+                removed.add(repo, change);
+            }
+        }
+        // Nothing is in an empty file.
+        removed
+            .content
+            .retain(|&id| history.find_blob(id).map_or(true, |blob| blob.size() > 0));
+        Ok(removed)
+    }
+
+    fn add(&mut self, repo: &Repo, change: Change) {
+        let Some(new) = change.new else {
+            self.deleted.insert(change.path);
+            return;
+        };
+        if change.old.is_none_or(|old| old.id != new.id) {
+            self.content.insert(new.id);
+        }
+        if change.old.is_some_and(|old| old.mode != new.mode) {
+            self.modes.insert((change.path.clone(), new.mode));
+        }
+        let lines = added(repo, &change);
+        self.text.entry(change.path).or_default().extend(lines);
+    }
+
+    /// Whether `change` makes one of them again, and `published` has not what it makes.
+    fn made_again(&self, repo: &Repo, change: &Change, published: &Published<'_>) -> bool {
+        let now = entry(Some(&published.upstream), &change.path);
+        let Some(new) = change.new else {
+            return self.deleted.contains(&change.path) && now.is_some();
+        };
+        let content = self.content.contains(&new.id) && !published.content.contains(&new.id);
+        content || self.has_mode(change, new, now) || self.has_line(repo, change, now)
+    }
+
+    fn has_mode(&self, change: &Change, new: Entry, now: Option<Entry>) -> bool {
+        change.old.is_some_and(|old| old.mode != new.mode)
+            && self.modes.contains(&(change.path.clone(), new.mode))
+            && now.is_none_or(|now| now.mode != new.mode)
+    }
+
+    fn has_line(&self, repo: &Repo, change: &Change, now: Option<Entry>) -> bool {
+        self.text.get(&change.path).is_some_and(|taken| {
+            let there = lines(repo, now);
+            added(repo, change)
+                .iter()
+                .any(|line| taken.contains(line) && !there.contains(line))
+        })
+    }
+}
+
 /// Whether one of the commits `pushed` carries what one of `removed` added, changed or deleted,
 /// and neither `upstream` nor a target has that now.
 pub(super) fn brought_back(
@@ -147,63 +216,20 @@ pub(super) fn brought_back(
     if pushed.is_empty() || removed.is_empty() {
         return Ok(false);
     }
-    let history = repo.history();
     let published = Published::read(repo, upstream, targets)?;
-    let mut identities = HashSet::new();
-    let mut content = HashSet::new();
-    let mut deleted = HashSet::new();
-    let mut modes = HashSet::new();
-    let mut text: HashMap<PathBuf, HashSet<Vec<u8>>> = HashMap::new();
-    for &commit in removed {
-        let commit = history.find_commit(commit)?;
-        identities.insert(identity(&commit));
-        for change in changes(repo, &commit)? {
-            let Some(new) = change.new else {
-                deleted.insert(change.path);
-                continue;
-            };
-            if change.old.is_none_or(|old| old.id != new.id) {
-                content.insert(new.id);
-            }
-            if change.old.is_some_and(|old| old.mode != new.mode) {
-                modes.insert((change.path.clone(), new.mode));
-            }
-            let lines = added(repo, &change);
-            text.entry(change.path).or_default().extend(lines);
-        }
-    }
-    // Nothing is in an empty file.
-    content.retain(|&id| history.find_blob(id).map_or(true, |blob| blob.size() > 0));
+    let removed = Removed::read(repo, removed)?;
     for &commit in pushed {
-        let commit = history.find_commit(commit)?;
+        let commit = repo.history().find_commit(commit)?;
         let same = identity(&commit);
-        if identities.contains(&same) && !published.identities.contains(&same) {
+        if removed.identities.contains(&same) && !published.identities.contains(&same) {
             return Ok(true);
         }
-        for change in changes(repo, &commit)? {
-            let now = entry(Some(&published.upstream), &change.path);
-            let Some(new) = change.new else {
-                if deleted.contains(&change.path) && now.is_some() {
-                    return Ok(true);
-                }
-                continue;
-            };
-            if content.contains(&new.id) && !published.content.contains(&new.id) {
-                return Ok(true);
-            }
-            if change.old.is_some_and(|old| old.mode != new.mode)
-                && modes.contains(&(change.path.clone(), new.mode))
-                && now.is_none_or(|now| now.mode != new.mode)
-            {
-                return Ok(true);
-            }
-            if let Some(taken) = text.get(&change.path) {
-                let there = lines(repo, now);
-                let back = added(repo, &change);
-                if back.iter().any(|l| taken.contains(l) && !there.contains(l)) {
-                    return Ok(true);
-                }
-            }
+        let changes = changes(repo, &commit)?;
+        if changes
+            .iter()
+            .any(|change| removed.made_again(repo, change, &published))
+        {
+            return Ok(true);
         }
     }
     Ok(false)

@@ -839,35 +839,8 @@ impl History {
             Outcome::Stale(why) => panic!("{why}"),
         }
         let done = matches!(outcome, Outcome::Done { .. }) && plan.skip.is_none();
-        let kept = self.subjects(&self.fixture.work, &["HEAD"]);
         if done {
-            for (commit, subject) in &before.line {
-                if let Some(&why) = left.get(commit) {
-                    self.judge_left_out(commit, subject, why, plan);
-                    continue;
-                }
-                // A commit of a merge or of an update can be left out by its copy.
-                self.check(
-                    kept.contains(subject) || left_subjects.contains(subject),
-                    &format!("{subject} is lost"),
-                );
-                let copy = self.fixture.git(&[
-                    "log",
-                    "--format=%H",
-                    "--fixed-strings",
-                    &format!("--grep={subject}"),
-                    "HEAD",
-                ]);
-                let same = copy.lines().any(|copy| {
-                    self.fixture.git(&["log", "-1", "--format=%s", copy]) == *subject
-                        && (self.change(copy) == self.change(commit)
-                            || subject.starts_with("again ") && self.same_files(commit, copy))
-                });
-                self.check(
-                    same || left_subjects.contains(subject),
-                    &format!("the change of {subject} is not the same"),
-                );
-            }
+            self.judge_kept(before, plan, &left, &left_subjects);
         }
         let rebased = done && plan.steps.iter().any(|step| step.rebase.is_some());
         if rebased && now != before.head {
@@ -929,6 +902,44 @@ impl History {
             }
         }
         self.tally(mode, before, &now, plan, outcome, &left);
+    }
+
+    /// Each commit of the branch is in the result with its change, or listed as left out.
+    fn judge_kept(
+        &self,
+        before: &Before,
+        plan: &Plan,
+        left: &BTreeMap<String, Why>,
+        left_subjects: &BTreeSet<String>,
+    ) {
+        let kept = self.subjects(&self.fixture.work, &["HEAD"]);
+        for (commit, subject) in &before.line {
+            if let Some(&why) = left.get(commit) {
+                self.judge_left_out(commit, subject, why, plan);
+                continue;
+            }
+            // A commit of a merge or of an update can be left out by its copy.
+            self.check(
+                kept.contains(subject) || left_subjects.contains(subject),
+                &format!("{subject} is lost"),
+            );
+            let copy = self.fixture.git(&[
+                "log",
+                "--format=%H",
+                "--fixed-strings",
+                &format!("--grep={subject}"),
+                "HEAD",
+            ]);
+            let same = copy.lines().any(|copy| {
+                self.fixture.git(&["log", "-1", "--format=%s", copy]) == *subject
+                    && (self.change(copy) == self.change(commit)
+                        || subject.starts_with("again ") && self.same_files(commit, copy))
+            });
+            self.check(
+                same || left_subjects.contains(subject),
+                &format!("the change of {subject} is not the same"),
+            );
+        }
     }
 
     fn judge_left_out(&self, commit: &str, subject: &str, why: Why, plan: &Plan) {
