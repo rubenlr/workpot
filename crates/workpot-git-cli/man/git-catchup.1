@@ -44,6 +44,7 @@ starts from the one before.
 .B \-\-push
 Also push the branch to its own upstream, with a plain push and without tags.
 It is never pushed elsewhere, and no upstream is created.
+A branch that was changed or deleted on the remote during the run is not pushed to.
 Nothing is pushed with
 .BR core.logAllRefUpdates=false ,
 as commits that were removed from the remote could not be seen.

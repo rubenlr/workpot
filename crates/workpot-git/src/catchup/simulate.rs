@@ -5,6 +5,7 @@ use super::checks::{git_at_top, paths};
 use crate::repo::{Repo, failure, stdout_of};
 use crate::sandbox::quoted;
 use crate::{Oid, Result};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -24,7 +25,11 @@ pub(super) struct Simulation {
 impl Simulation {
     pub(super) fn new() -> Result<Self> {
         Ok(Self {
-            objects: tempfile::tempdir()?,
+            // Merged file contents are written here: nobody else may read them, and the
+            // temporary folder can be shared.
+            objects: tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()?,
         })
     }
 
@@ -67,12 +72,14 @@ impl Simulation {
         Ok(Oid::from_str(String::from_utf8_lossy(&printed).trim())?)
     }
 
-    /// The files that `new`, a commit or a tree, has and `old` does not.
+    /// The files that `new`, a commit or a tree, has and `old` does not, and those that are of
+    /// another type there, such as a file where a submodule was: git removes its folder with
+    /// everything in it.
     pub(super) fn added(&self, repo: &Repo, old: Oid, new: Oid) -> Result<Vec<PathBuf>> {
         let mut command = self.git(repo);
         command
             .args(["diff-tree", "-r", "-z", "--no-renames", "--name-only"])
-            .arg("--diff-filter=A")
+            .arg("--diff-filter=AT")
             .args([old.to_string(), new.to_string()]);
         Ok(paths(&stdout_of(&mut command)?))
     }
@@ -89,4 +96,21 @@ fn conflicted(printed: &str) -> Vec<String> {
         .collect();
     found.dedup();
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_else_can_read_what_a_simulated_merge_writes() {
+        let simulation = Simulation::new().expect("folder");
+
+        let mode = std::fs::metadata(simulation.objects.path())
+            .expect("folder")
+            .permissions()
+            .mode();
+
+        assert_eq!(mode & 0o777, 0o700);
+    }
 }

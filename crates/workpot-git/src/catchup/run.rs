@@ -4,6 +4,7 @@ use super::checks::{self, KEEP_SUBMODULES, at_top};
 use super::plan::{Plan, Push, Source, Step};
 use super::simulate::Simulation;
 use super::undo::{Restored, Tried, Way, is_result};
+use crate::fetch::remote_tip;
 use crate::refs::HEADS;
 use crate::repo::Repo;
 use crate::unattended::{printable, printable_line, read_all};
@@ -84,12 +85,12 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
             return Outcome::Failed(Failure {
                 with: halt.with,
                 why: halt.why,
-                restored: way.back(halt.at, halt.tried),
+                restored: run.with_leftovers(way.back(halt.at, halt.tried), plan),
             });
         }
     };
     let pushed = match &plan.push {
-        Push::To { remote } => run.push(remote, at),
+        Push::To { remote } => run.push(remote, plan.upstream_tip, at),
         _ => Pushed::Not,
     };
     Outcome::Done { head: at, pushed }
@@ -276,12 +277,49 @@ impl Run<'_, '_, '_> {
         Ok(status.success())
     }
 
+    /// Git that fails in the middle of a checkout, such as for a filter that does, leaves files
+    /// that it had written and does not track: they are named with those that changed.
+    fn with_leftovers(&self, restored: Restored, plan: &Plan) -> Restored {
+        let Restored::AtStart { mut changed } = restored else {
+            return restored;
+        };
+        let written = plan.steps.iter().try_for_each(|step| {
+            let incoming = self.simulation.added(self.repo, plan.start, step.tree)?;
+            for path in checks::in_the_way(self.repo, &incoming)? {
+                if !changed.contains(&path) {
+                    changed.push(path);
+                }
+            }
+            Ok::<_, Error>(())
+        });
+        if let Err(e) = written {
+            log::warn!("cannot look for files that git has left: {e}");
+        }
+        Restored::AtStart { changed }
+    }
+
+    /// Why the branch must not be pushed to an upstream that was at `expected`. A plain push
+    /// would create a branch that somebody has deleted since the fetch, and bring back commits
+    /// that somebody has taken off it.
+    fn upstream_changed(&self, remote: &str, expected: Option<Oid>, at: Oid) -> Option<String> {
+        let refname = format!("{HEADS}{}", self.branch);
+        match remote_tip(self.repo, remote, &refname, self.runner.at_terminal) {
+            Ok(Some(now)) if Some(now) == expected || now == at => None,
+            Ok(Some(_)) => Some("the upstream changed during the run".to_string()),
+            Ok(None) => Some("the upstream was deleted during the run".to_string()),
+            Err(e) => Some(format!("cannot ask the remote: {e}")),
+        }
+    }
+
     /// A plain push of the branch to the branch of the same name: a bare `git push` can go to
     /// `main`, and can take tags along.
-    fn push(&mut self, remote: &str, at: Oid) -> Pushed {
+    fn push(&mut self, remote: &str, expected: Option<Oid>, at: Oid) -> Pushed {
         let refname = format!("{HEADS}{}", self.branch);
         if self.repo.history().refname_to_id(&refname).ok() != Some(at) {
             return Pushed::Failed("the branch moved, so it was not pushed".to_string());
+        }
+        if let Some(why) = self.upstream_changed(remote, expected, at) {
+            return Pushed::Failed(why);
         }
         let mut command = self.git();
         command.args([

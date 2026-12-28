@@ -298,6 +298,7 @@ Nothing of it changes, and the message says why:
 | Changed or staged files | Commit or stash them |
 | Changes hidden with `--assume-unchanged` or `--skip-worktree`; in a sparse checkout, only for files on disk | `git update-index --no-assume-unchanged` or `--no-skip-worktree` |
 | An ignored or untracked file at a path that a merge brings in | Move it |
+| A file takes the place of a submodule whose folder is not empty, as git would remove it with everything in it | Commit and push what is in it, then `git submodule deinit` |
 | A merge, rebase, cherry-pick, revert or bisect in progress | Finish or abort it |
 | The branch is protected, or has no base | |
 | A base is ambiguous or missing | Set it, with the commands that are printed |
@@ -321,7 +322,7 @@ When a step fails, for example because a hook does, and when you press Ctrl-C, t
 Some things are not taken back:
 
 - what a hook did outside the repository, and files that it changed: those are listed.
-- files that git had written when it was killed in the middle of a checkout.
+- files that git had written when it failed or was killed in the middle of a checkout, for example for a filter that fails: those that are not tracked are listed with the changed ones.
 - an ignored file that appears while a merge runs, at a path that the merge brings in, is overwritten by `git merge`. A file that is there before is seen.
 - the rest of the way back, when you press Ctrl-C a second time: that ends the command at once.
 
@@ -329,9 +330,9 @@ The commit at which the branch started is printed, and `git reflog` has every st
 
 ### Push
 
-The branch is pushed to its own upstream, and nowhere else, with a plain `git push <remote> refs/heads/<branch>:refs/heads/<branch> --no-follow-tags`; `push.default`, `remote.pushDefault` and `pushRemote` do not count. It is not pushed when it has no upstream of its own, when the upstream was deleted or has commits that the branch does not have, and when the remote could not be fetched. `--no-fetch --push` is refused. When a push fails, the local result stays.
+The branch is pushed to its own upstream, and nowhere else, with a plain `git push <remote> refs/heads/<branch>:refs/heads/<branch> --no-follow-tags`; `push.default`, `remote.pushDefault` and `pushRemote` do not count. It is not pushed when it has no upstream of its own, when the upstream was deleted or has commits that the branch does not have, and when the remote could not be fetched. Right before the push the remote is asked again: a branch that was changed or deleted there during the run is not pushed to, so that a plain push cannot bring back what was removed meanwhile, or create the branch anew. `--no-fetch --push` is refused. When a push fails, the local result stays.
 
-To see whether commits were taken off a remote branch, `git catchup` reads its reflog. With `core.logAllRefUpdates=false` only what the fetch of this run changed is known, so nothing is pushed.
+To see whether commits were taken off a remote branch, `git catchup` reads its reflog. With `core.logAllRefUpdates=false` only what the fetch of this run changed is known, so nothing is pushed. Git deletes that reflog with the branch: when a branch was deleted and created again with fewer commits, and another fetch than this run's has seen both, the removal cannot be seen.
 
 ### JSON
 

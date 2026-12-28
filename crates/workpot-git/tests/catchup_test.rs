@@ -1786,3 +1786,145 @@ fn a_changed_submodule_is_no_hindrance_on_the_way_back() {
     assert_eq!(head(&fixture), start);
     assert_eq!(read(&fixture, "lib/code"), "in work");
 }
+
+/// Git removes the folder of a submodule that a file replaces, with all that is not committed.
+#[test]
+fn a_file_that_replaces_a_submodule_does_not_remove_its_folder() {
+    let fixture = feature();
+    let root = fixture.dir.path().to_path_buf();
+    fixture.git_in(&root, &["init", "-q", "-b", "main", "lib"]);
+    let lib = root.join("lib");
+    fs::write(lib.join("code"), "one").expect("write");
+    fixture.git_in(&lib, &["add", "code"]);
+    fixture.git_in(&lib, &["commit", "-q", "-m", "one"]);
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    fixture.git(&[&add[..], &["../lib", "lib"]].concat());
+    fixture.git(&["commit", "-q", "-m", "lib"]);
+    fixture.git(&["push", "-q", "origin", "HEAD:main", "feat"]);
+    elsewhere(&fixture, "main", |git| {
+        git(&["rm", "-q", "--cached", "lib"]);
+        let file = fixture.dir.path().join("other/lib");
+        fs::remove_dir(&file).expect("the empty folder of the submodule");
+        fs::write(file, "a file").expect("write");
+        git(&["add", "lib"]);
+        git(&["commit", "-q", "-m", "lib is a file"]);
+        git(&["push", "-q", "origin", "main"]);
+    });
+    write(&fixture, "lib/code", "in work");
+    let start = head(&fixture);
+
+    let skip = skipped(&fixture);
+
+    assert!(matches!(skip, Skip::InTheWay(_)), "{skip:?}");
+    assert_eq!(head(&fixture), start);
+    assert_eq!(read(&fixture, "lib/code"), "in work");
+}
+
+/// A hook that changes `feat` on the remote while the run merges, after the fetch.
+fn remote_changes_during_the_run(fixture: &Fixture, args: &str) {
+    let remote = fixture.remote.display();
+    hook(
+        fixture,
+        "pre-merge-commit",
+        &format!("unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C '{remote}' {args}"),
+    );
+}
+
+fn push_after_the_remote_changed(args: impl FnOnce(&str) -> String) -> (Fixture, Pushed) {
+    let fixture = feature();
+    let first = head(&fixture);
+    fixture.commit("second");
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    main_moves(&fixture, "base", "b");
+    remote_changes_during_the_run(&fixture, &args(&first));
+
+    let (plan, outcome) = catchup(
+        &fixture,
+        How {
+            push: true,
+            ..How::default()
+        },
+    );
+
+    assert_eq!(
+        plan.push,
+        Push::To {
+            remote: "origin".to_string()
+        }
+    );
+    let pushed = done(&outcome).clone();
+    (fixture, pushed)
+}
+
+/// A plain push would bring the commit back: it is ahead of what is left there.
+#[test]
+fn a_commit_that_is_removed_from_the_remote_during_the_run_stays_removed() {
+    let mut first = String::new();
+
+    let (fixture, pushed) = push_after_the_remote_changed(|commit| {
+        first = commit.to_string();
+        format!("update-ref refs/heads/feat {commit}")
+    });
+
+    assert!(matches!(pushed, Pushed::Failed(_)), "{pushed:?}");
+    assert_eq!(on_remote(&fixture, "feat"), first);
+}
+
+#[test]
+fn an_upstream_that_is_deleted_during_the_run_is_not_created_again() {
+    let (fixture, pushed) =
+        push_after_the_remote_changed(|_| "update-ref -d refs/heads/feat".to_string());
+
+    assert!(matches!(pushed, Pushed::Failed(_)), "{pushed:?}");
+    assert_eq!(
+        fixture.git_in(&fixture.remote, &["for-each-ref", "refs/heads/feat"]),
+        ""
+    );
+}
+
+#[test]
+fn files_that_git_leaves_when_it_fails_in_a_checkout_are_named() {
+    let fixture = feature();
+    elsewhere(&fixture, "feat", |git| {
+        let other = fixture.dir.path().join("other");
+        fs::write(other.join(".gitattributes"), "*.bin filter=fails\n").expect("write");
+        fs::write(other.join("added"), "a").expect("write");
+        fs::write(other.join("z.bin"), "data").expect("write");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "filtered"]);
+        git(&["push", "-q", "origin", "feat"]);
+    });
+    fixture.git(&["config", "filter.fails.smudge", "false"]);
+    fixture.git(&["config", "filter.fails.required", "true"]);
+    let start = head(&fixture);
+
+    let (_, outcome) = catchup(&fixture, How::default());
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let Restored::AtStart { changed } = failure.restored else {
+        panic!("{:?}", failure.restored);
+    };
+    assert_eq!(head(&fixture), start);
+    for left in [".gitattributes", "added"] {
+        assert!(fixture.work.join(left).exists(), "{left}");
+        assert!(changed.contains(&PathBuf::from(left)), "{changed:?}");
+    }
+}
+
+#[test]
+fn a_push_that_was_asked_for_is_not_lost_when_the_branch_is_skipped() {
+    let fixture = feature();
+    write(&fixture, "mine", "changed");
+
+    let (_, plan) = planned(
+        &fixture,
+        How {
+            push: true,
+            ..How::default()
+        },
+    );
+
+    assert_eq!(plan.push, Push::Skipped);
+}

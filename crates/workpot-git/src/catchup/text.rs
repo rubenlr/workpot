@@ -139,6 +139,7 @@ impl fmt::Display for Push {
                 "not pushed: it has no upstream of its own; `git push -u <remote> <branch>` sets one",
             ),
             Self::UpstreamGone => f.write_str("not pushed: its upstream was deleted"),
+            Self::Skipped => f.write_str("not pushed: the branch is skipped"),
             Self::NotFetched => f.write_str("not pushed: nothing was fetched"),
             Self::FetchFailed { remote } => write!(
                 f,

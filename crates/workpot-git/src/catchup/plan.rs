@@ -100,6 +100,8 @@ pub enum Push {
     FetchFailed {
         remote: String,
     },
+    /// The branch is skipped.
+    Skipped,
     /// Git keeps no reflog, so commits that were taken off the upstream cannot be seen.
     NoReflog,
     /// The upstream has commits that the result does not have.
@@ -129,6 +131,8 @@ pub struct Plan {
     pub steps: Vec<Step>,
     pub notes: Vec<Note>,
     pub push: Push,
+    /// What the upstream pointed at after the fetch, when there is something to push.
+    pub(super) upstream_tip: Option<Oid>,
     /// The bases, when they were looked for, and the commands that settle their doubts.
     pub found: Option<Found>,
     pub choices: Vec<Vec<Choice>>,
@@ -179,6 +183,7 @@ pub(super) fn make(
             steps: Vec::new(),
             notes: Vec::new(),
             push: Push::NotAsked,
+            upstream_tip: None,
             found: None,
             choices: Vec::new(),
             simulation: Simulation::new()?,
@@ -192,6 +197,9 @@ pub(super) fn make(
     if skip.is_some() {
         planner.plan.steps.clear();
         planner.plan.notes.clear();
+        if request.push {
+            planner.plan.push = Push::Skipped;
+        }
     } else if request.push
         && let Some(name) = &session.branch
     {
@@ -382,7 +390,7 @@ impl Planner<'_> {
         Ok(None)
     }
 
-    fn push(&self, branches: &Branches, name: &str, request: &Request<'_>) -> Result<Push> {
+    fn push(&mut self, branches: &Branches, name: &str, request: &Request<'_>) -> Result<Push> {
         let Some(upstream) = local(branches, name).and_then(|b| branches.own_upstream(b)) else {
             return Ok(Push::NoUpstream);
         };
@@ -390,6 +398,7 @@ impl Planner<'_> {
             return Ok(Push::UpstreamGone);
         };
         let remote = upstream.remote.clone();
+        self.plan.upstream_tip = Some(tip);
         Ok(if !request.fetched {
             Push::NotFetched
         } else if request.unfetched.iter().any(|u| u.remote == remote) {
