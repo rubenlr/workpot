@@ -74,6 +74,9 @@ with the recorded fork commit.
 Left out are protected and finished branches, those without commits that have not
 landed, and those whose unlanded commits are all by other authors, compared with
 .BR user.email .
+The commits of its bases do not count: a branch that somebody else started on one
+of yours is left out.
+A commit of theirs that you cherry\-picked or rebased yourself counts as yours.
 .PP
 A branch is skipped, with all that is built on it, when its bases are ambiguous,
 when branches are each other's base, when it conflicts, fails or is skipped for
@@ -97,15 +100,22 @@ It is skipped as well when git has other settings in the temporary worktree, as 
 .B git config \-\-worktree;
 a dry run cannot see that.
 A temporary worktree is kept, and named, when its branch cannot be taken back.
-The next run removes one that a crash has left, unless it holds something that
-was changed after its run was done with it.
 When a run is killed while the git that it started goes on, the next run skips that
 branch and says so, until git has ended.
+The next run removes what a crash has left.
+When the run was killed while git or a hook worked in a worktree, that one is
+removed with all that is in it, also what you changed there since: do not work
+there, or copy it out first.
+Otherwise it stays while it has changes or untracked files, or when a run has
+kept it.
+When the folder of the temporary worktrees is a link, none is made or removed.
 .PP
 With
 .B \-\-push
 each branch is pushed right after it is caught up, its bases first.
 When a branch is not pushed, what is built on it is not pushed either.
+A branch without an upstream of its own holds nothing back: what is built on it
+is pushed, with the commits that it has of that branch.
 One run with
 .B \-\-all
 at a time works in a repository.

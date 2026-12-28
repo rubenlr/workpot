@@ -287,6 +287,14 @@ impl All<'_, '_> {
     /// The repository of the worktree that has the branch.
     fn open_worktree(&self, folder: &Path, dry_run: bool) -> Result<Repo> {
         let there = Repo::open_at(folder)?;
+        // Another repository can be where the worktree was, such as a clone of this one.
+        let common = |repo: &Repo| std::fs::canonicalize(repo.history().commondir());
+        if common(&there)? != common(self.repo)? {
+            return Err(Error::Git(format!(
+                "{} is not a worktree of this repository any more",
+                crate::unattended::printable_line(&folder.to_string_lossy())
+            )));
+        }
         if dry_run {
             self.simulation.show_to(there.history())?;
         }

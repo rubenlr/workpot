@@ -1190,6 +1190,8 @@ fn a_signal_takes_back_the_branch_in_a_temporary_worktree_and_removes_it() {
             stdout.contains("skipped two: the run was stopped"),
             "{stdout}"
         );
+        // No hook is to blame for what the user stopped.
+        assert!(!stdout.contains("temporary worktree"), "{stdout}");
         assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
         let listed = repo.git(&["worktree", "list"]);
         assert!(!listed.contains("workpot-git-catchup"), "{listed}");
@@ -1317,4 +1319,38 @@ fn a_signal_while_git_makes_the_temporary_worktree_removes_it() {
     assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
     let listed = repo.git(&["worktree", "list"]);
     assert!(!listed.contains("workpot-git-catchup"), "{listed}");
+}
+
+/// `git reset --hard` in the current worktree would reset another branch.
+#[test]
+fn all_prints_a_reset_that_acts_on_the_branch_it_is_said_of() {
+    let repo = stacked();
+    repo.git(&["switch", "-q", "one"]);
+    repo.commit("removed");
+    repo.git(&["push", "-q"]);
+    repo.git(&["switch", "-q", "main"]);
+    let other = repo.dir.path().join("other");
+    repo.git_in(&other, &["fetch", "-q"]);
+    repo.git_in(&other, &["switch", "-q", "one"]);
+    repo.git_in(&other, &["reset", "-q", "--hard", "HEAD^"]);
+    repo.git_in(&other, &["push", "-q", "--force", "origin", "one"]);
+
+    let (_, stdout, stderr) = run(catchup(&repo).args(["--all", "--dry-run"]));
+    assert!(
+        stdout.contains("`git switch 'one' && git reset --hard 'origin/one'`"),
+        "{stdout}{stderr}"
+    );
+
+    let folder = repo.dir.path().join("wt");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        folder.to_str().expect("UTF-8"),
+        "one",
+    ]);
+    let folder = fs::canonicalize(&folder).expect("path");
+    let (_, stdout, stderr) = run(catchup(&repo).arg("--all"));
+    let command = format!("`git -C '{}' reset --hard 'origin/one'`", folder.display());
+    assert!(stdout.contains(&command), "{stdout}{stderr}");
 }

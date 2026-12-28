@@ -6,7 +6,7 @@ use crate::restore::word;
 use crate::unattended::{printable_line, shown_name};
 use std::ffi::OsStr;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How many paths are named before the rest is only counted.
 const NAMED: usize = 3;
@@ -56,6 +56,38 @@ fn files(paths: &[PathBuf]) -> String {
     listed(&paths)
 }
 
+impl Skip {
+    /// The message for a branch that is not the current one, which has its worktree in
+    /// `folder`, or none: a command that it prints must not act on the current branch.
+    #[must_use]
+    pub fn message_elsewhere(&self, branch: &str, folder: Option<&Path>) -> String {
+        let Self::Removed { upstream, reset } = self else {
+            return self.to_string();
+        };
+        let git = match folder {
+            Some(folder) => format!("git -C {}", word(folder.as_os_str())),
+            None => format!("git switch {} && git", word(OsStr::new(branch))),
+        };
+        std::fmt::from_fn(|f| removed(f, upstream, *reset, &git)).to_string()
+    }
+}
+
+fn removed(f: &mut fmt::Formatter<'_>, upstream: &str, reset: bool, git: &str) -> fmt::Result {
+    write!(
+        f,
+        "commits that it still has were removed from {}",
+        shown_name(upstream)
+    )?;
+    if reset {
+        let upstream = word(OsStr::new(upstream));
+        write!(
+            f,
+            "; all its commits were there before, so `{git} reset --hard {upstream}` takes what is there now"
+        )?;
+    }
+    Ok(())
+}
+
 impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -73,21 +105,7 @@ impl fmt::Display for Skip {
             Self::Protected => f.write_str("it is protected"),
             Self::NoBase => f.write_str("it has no base"),
             Self::Ambiguous => f.write_str("its bases are not clear"),
-            Self::Removed { upstream, reset } => {
-                write!(
-                    f,
-                    "commits that it still has were removed from {}",
-                    shown_name(upstream)
-                )?;
-                if *reset {
-                    let upstream = word(OsStr::new(upstream));
-                    write!(
-                        f,
-                        "; all its commits were there before, so `git reset --hard {upstream}` takes what is there now"
-                    )?;
-                }
-                Ok(())
-            }
+            Self::Removed { upstream, reset } => removed(f, upstream, *reset, "git"),
             Self::Rewritten { upstream } => write!(
                 f,
                 "it was rewritten after it was pushed, and {} has new commits; bring the two together yourself",

@@ -72,7 +72,8 @@ impl<'a> Said<'a> {
 
     /// The run goes on whatever can be written of it.
     fn branch(&mut self, branch: &Branch) {
-        let report = Report::new(&branch.plan, self.unfetched, branch.outcome.as_ref());
+        let report = Report::new(&branch.plan, self.unfetched, branch.outcome.as_ref())
+            .worked_on(branch.place.as_ref());
         self.failed |= failed(branch);
         if report.says_of_bases() {
             say(&format!("{}:", shown_name(&branch.name)));
@@ -150,16 +151,15 @@ fn quiet(branch: &Branch) -> bool {
 
 /// What a temporary worktree can have to do with a failure.
 fn hint(branch: &Branch) -> io::Result<()> {
-    let failed = matches!(
-        &branch.outcome,
-        Some(
-            Outcome::Failed(_)
-                | Outcome::Done {
-                    pushed: Pushed::Failed(_),
-                    ..
-                }
-        )
-    );
+    let failed = match &branch.outcome {
+        // The user stopped it: no hook is to blame.
+        Some(Outcome::Failed(failure)) => failure.why != "stopped",
+        Some(Outcome::Done {
+            pushed: Pushed::Failed(_),
+            ..
+        }) => true,
+        _ => false,
+    };
     if failed && branch.place == Some(Place::Temporary) {
         writeln!(
             io::stdout(),

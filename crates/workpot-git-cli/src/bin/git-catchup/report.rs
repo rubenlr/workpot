@@ -2,10 +2,11 @@
 
 use serde::Serialize;
 use std::io::{self, Write};
+use std::path::Path;
 use workpot_git::Oid;
 use workpot_git::base::{Answer, Choice};
 use workpot_git::catchup::{
-    Failure, LeftOut, Note, Outcome, Plan, Push, Pushed, Restored, Skip, Source, Step, Why,
+    Failure, LeftOut, Note, Outcome, Place, Plan, Push, Pushed, Restored, Skip, Source, Step, Why,
 };
 use workpot_git::fetch::Unfetched;
 use workpot_git::unattended::{printable, printable_line, shown_name};
@@ -20,6 +21,8 @@ pub(crate) struct Report<'a> {
     unfetched: &'a [Unfetched],
     /// `None` for a dry run.
     outcome: Option<&'a Outcome>,
+    /// Of a branch that is not the current one: its worktree, when it has one.
+    elsewhere: Option<Option<&'a Path>>,
 }
 
 impl<'a> Report<'a> {
@@ -32,7 +35,18 @@ impl<'a> Report<'a> {
             plan,
             unfetched,
             outcome,
+            elsewhere: None,
         }
+    }
+
+    /// Of a branch that is worked on in `place`, so that a command in a message acts on it.
+    pub(crate) fn worked_on(mut self, place: Option<&'a Place>) -> Self {
+        self.elsewhere = match place {
+            Some(Place::Worktree(folder)) => Some(Some(folder)),
+            Some(Place::Temporary) => Some(None),
+            Some(Place::Current) | None => None,
+        };
+        self
     }
 
     pub(crate) fn print(&self, json: bool) -> io::Result<()> {
@@ -164,7 +178,10 @@ impl<'a> Report<'a> {
         if self.plan.suggest_rebase {
             format!("{skip}, or try `git catchup --rebase`")
         } else {
-            skip.to_string()
+            match (self.elsewhere, &self.plan.branch) {
+                (Some(folder), Some(branch)) => skip.message_elsewhere(branch, folder),
+                _ => skip.to_string(),
+            }
         }
     }
 

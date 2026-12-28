@@ -100,11 +100,23 @@ struct History {
 
 const OTHER: &str = "Other <other@example.com>";
 
+fn commit_of<'r>(repo: &'r git2::Repository, rev: &str) -> git2::Commit<'r> {
+    let found = repo.revparse_single(rev).expect("revision");
+    found.peel_to_commit().expect("commit")
+}
+
 impl History {
     fn new(seed: u64) -> Self {
         let fixture = fixture();
         let root = fixture.dir.path().to_path_buf();
         fixture.git_in(&root, &["clone", "-q", "remote.git", "other"]);
+        // Upkeep that git starts after commits, fetches and pushes, a process each time.
+        for folder in ["work", "other", "remote.git"] {
+            let folder = root.join(folder);
+            fixture.git_in(&folder, &["config", "maintenance.auto", "false"]);
+            fixture.git_in(&folder, &["config", "gc.auto", "0"]);
+            fixture.git_in(&folder, &["config", "receive.autogc", "false"]);
+        }
         fs::write(fixture.work.join(".git/info/exclude"), "*.ign\n").expect("exclude");
         fs::write(fixture.work.join("u.ign"), "ignored").expect("write");
         fs::write(fixture.work.join("u0"), "untracked").expect("write");
@@ -224,23 +236,37 @@ impl History {
         self.theirs(&["push", "-q", "origin", name]);
     }
 
-    fn subjects(&self, folder: &std::path::Path, range: &[&str]) -> Vec<String> {
-        let args = ["log", "--no-merges", "--format=%s"];
-        self.fixture
-            .git_in(folder, &[&args[..], range].concat())
-            .lines()
-            .map(str::to_string)
+    /// The subjects of the commits, without merges, that `from` has and `hidden` does not.
+    /// Read in this process: the checks ask often.
+    fn subjects(&self, folder: &std::path::Path, from: &str, hidden: Option<&str>) -> Vec<String> {
+        let repo = git2::Repository::open(folder).expect("open");
+        let id = |rev: &str| commit_of(&repo, rev).id();
+        let mut walk = repo.revwalk().expect("walk");
+        walk.set_sorting(git2::Sort::TOPOLOGICAL).expect("sort");
+        walk.push(id(from)).expect("from");
+        if let Some(hidden) = hidden {
+            walk.hide(id(hidden)).expect("hidden");
+        }
+        walk.map(|commit| repo.find_commit(commit.expect("commit")).expect("found"))
+            .filter(|commit| commit.parent_count() < 2)
+            .map(|commit| {
+                commit
+                    .summary()
+                    .expect("UTF-8")
+                    .unwrap_or_default()
+                    .to_string()
+            })
             .collect()
     }
 
     /// Somebody else takes the last commit off a branch.
     fn take_off(&mut self, name: &str) {
         self.their_switch(name);
-        let own = self.subjects(&self.other, &["HEAD", "--not", "origin/main"]);
+        let own = self.subjects(&self.other, "HEAD", Some("origin/main"));
         if own.len() < 2 {
             return;
         }
-        let gone = self.subjects(&self.other, &["HEAD^..HEAD"]);
+        let gone = self.subjects(&self.other, "HEAD", Some("HEAD^"));
         self.removed.extend(gone);
         self.theirs(&["reset", "-q", "--hard", "HEAD^"]);
         self.theirs(&["push", "-q", "--force", "origin", name]);
@@ -311,7 +337,7 @@ impl History {
             3 if self.on_remote(&name) => self.take_off(&name),
             4 if self.on_remote(&name) && !self.nodes[at].theirs => self.squash(at),
             5 if self.on_remote(&name) && self.random.below(2) == 0 => {
-                let own = self.subjects(&self.fixture.remote, &[name.as_str(), "--not", "main"]);
+                let own = self.subjects(&self.fixture.remote, &name, Some("main"));
                 self.removed.extend(own);
                 self.theirs(&["push", "-q", "origin", &format!(":{name}")]);
             }
@@ -449,17 +475,18 @@ impl History {
 
     /// The files of one commit each that `rev` has.
     fn own_files(&self, rev: &str) -> BTreeSet<String> {
-        self.fixture
-            .git(&["ls-tree", "--name-only", rev])
-            .lines()
+        let repo = git2::Repository::open(&self.fixture.work).expect("open");
+        let tree = commit_of(&repo, rev).tree().expect("tree");
+        tree.iter()
+            .filter_map(|entry| entry.name().ok().map(str::to_string))
             .filter(|name| name.starts_with('f'))
-            .map(str::to_string)
             .collect()
     }
 
     fn contains(&self, rev: &str, ancestor: &str) -> bool {
-        let count = ["rev-list", "--count", ancestor, "--not", rev];
-        self.fixture.git(&count) == "0"
+        let repo = git2::Repository::open(&self.fixture.work).expect("open");
+        let (tip, below) = (commit_of(&repo, rev).id(), commit_of(&repo, ancestor).id());
+        tip == below || repo.graph_descendant_of(tip, below).expect("graph")
     }
 
     fn check(&self, holds: bool, wrong: &str) {
@@ -512,9 +539,9 @@ impl History {
             "a remote branch came or went",
         );
         for (name, tip) in &before.remote {
-            let had: BTreeSet<String> = self.subjects(remote, &[tip]).into_iter().collect();
+            let had: BTreeSet<String> = self.subjects(remote, tip, None).into_iter().collect();
             let has: BTreeSet<String> = self
-                .subjects(remote, &[&after.remote[name]])
+                .subjects(remote, &after.remote[name], None)
                 .into_iter()
                 .collect();
             let gone: Vec<_> = had
@@ -523,7 +550,8 @@ impl History {
                 .collect();
             self.check(gone.is_empty(), &format!("{name} lost {gone:?} of others"));
             // What `main` has comes with it, wherever else it was taken off.
-            let landed: BTreeSet<String> = self.subjects(remote, &["main"]).into_iter().collect();
+            let landed: BTreeSet<String> =
+                self.subjects(remote, "main", None).into_iter().collect();
             let back: Vec<_> = has
                 .difference(&had)
                 .filter(|s| self.removed.contains(*s) && !landed.contains(*s))
@@ -593,8 +621,7 @@ impl History {
                 &format!("{name} is without a base of it"),
             );
         }
-        let range = format!("origin/main..{name}");
-        let subjects = self.subjects(&self.fixture.work, &[&range]);
+        let subjects = self.subjects(&self.fixture.work, name, Some("origin/main"));
         // A merge of a parent that was rewritten has the old commits and the new ones.
         if how.rebase.is_some() && !said.steps.is_empty() {
             self.check_replayed(name, &subjects);

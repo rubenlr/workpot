@@ -81,14 +81,16 @@ impl Me {
             }))
     }
 
-    /// Whether any of `commits` is the user's. A merge of theirs does not count while others
+    /// Whether any of `commits` is the user's: written by them, or with `committed` also
+    /// committed by them, as after a cherry-pick. A merge of theirs does not count while others
     /// wrote the rest: catching up a branch once makes one.
-    fn has_work_in(&self, repo: &Repo, commits: &[Oid]) -> Result<bool> {
+    fn has_work_in(&self, repo: &Repo, commits: &[Oid], committed: bool) -> Result<bool> {
         let history = repo.history();
         let (mut mine_merged, mut others) = (false, false);
         for &commit in commits {
             let commit = history.find_commit(commit)?;
-            let mine = self.wrote(&commit.author())?;
+            let mine = self.wrote(&commit.author())?
+                || (committed && commit.parent_count() == 1 && self.wrote(&commit.committer())?);
             match (commit.parent_count() > 1, mine) {
                 (false, true) => return Ok(true),
                 (false, false) => others = true,
@@ -148,6 +150,8 @@ pub(super) fn candidates(
         found.insert(name.to_string(), candidate);
     }
     Graph::new(repo, branches, before)?.fill(&mut found);
+    left_alone.extend(sorter.take_of_others(&mut found)?);
+    left_alone.sort_by(|a, b| a.name.cmp(&b.name));
     Ok((ordered(found), left_alone))
 }
 
@@ -171,8 +175,56 @@ impl Sorter<'_> {
         if work.is_empty() {
             return Ok(Some(Excluded::NoWork));
         }
-        let mine = self.me.has_work_in(self.repo, &work)?;
+        let mine = self.me.has_work_in(self.repo, &work, false)?;
         Ok((!mine).then_some(Excluded::Others))
+    }
+
+    /// Take out the branches whose commits beyond their bases are all of others, such as one
+    /// that somebody else started on a branch of the user: the user's commits in it are those of
+    /// the base.
+    fn take_of_others(
+        &self,
+        candidates: &mut BTreeMap<String, Candidate>,
+    ) -> Result<Vec<LeftAlone>> {
+        let mut others = Vec::new();
+        for (name, candidate) in candidates.iter() {
+            let Some((found, _)) = &candidate.found else {
+                continue;
+            };
+            let Answer::Bases(graph) = &found.answer else {
+                continue;
+            };
+            // What a base was before a rewrite is its own too.
+            let below: Vec<Oid> = graph
+                .bases
+                .iter()
+                .flat_map(|base| base.former_tips.iter().copied().chain([base.tip]))
+                .filter(|&tip| self.repo.has_commit(tip))
+                .collect();
+            let mut own = Vec::new();
+            'commits: for commit in self.branches.unlanded(self.repo, candidate.start)? {
+                for &tip in &below {
+                    if self.repo.contains(tip, commit)? {
+                        continue 'commits;
+                    }
+                }
+                own.push(commit);
+            }
+            // Without commits of its own it is judged by all that it has, as before.
+            if !own.is_empty() && !self.me.has_work_in(self.repo, &own, true)? {
+                others.push(name.clone());
+            }
+        }
+        Ok(others
+            .into_iter()
+            .map(|name| {
+                candidates.remove(&name);
+                LeftAlone {
+                    name,
+                    why: Excluded::Others,
+                }
+            })
+            .collect())
     }
 }
 

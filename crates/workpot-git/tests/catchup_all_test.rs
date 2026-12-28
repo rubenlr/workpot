@@ -1442,3 +1442,155 @@ fn the_checks_of_one_branch_hold_in_each_worktree() {
         "mine"
     );
 }
+
+/// What is behind the link is somebody's folder, not what runs have left.
+#[test]
+fn a_link_in_place_of_the_temporary_worktrees_is_not_followed() {
+    let fixture = stack();
+    let precious = fixture.dir.path().join("precious");
+    for folder in ["photos", "run-2024"] {
+        fs::create_dir_all(precious.join(folder)).expect("folder");
+        fs::write(precious.join(folder).join("keep"), "of the user").expect("write");
+    }
+    std::os::unix::fs::symlink(&precious, temporary_folder(&fixture)).expect("link");
+    let repo = Repo::discover(&fixture.work).expect("repo");
+
+    let refused = remove_left_worktrees(&repo)
+        .expect_err("refused")
+        .to_string();
+
+    assert!(refused.contains("remove it"), "{refused}");
+    let entries = |folder: &std::path::Path| fs::read_dir(folder).expect("read").count();
+    assert_eq!(entries(&precious), 2, "nothing was added");
+    for folder in ["photos", "run-2024"] {
+        assert_eq!(entries(&precious.join(folder)), 1, "{folder}");
+    }
+}
+
+#[test]
+fn only_the_folders_of_runs_are_touched() {
+    let fixture = stack();
+    let root = temporary_folder(&fixture);
+    let elsewhere = fixture.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("folder");
+    fs::create_dir_all(root.join("notes")).expect("folder");
+    fs::create_dir_all(root.join("run-dead")).expect("folder");
+    fs::write(root.join("run-dead/own"), "of the user").expect("write");
+    std::os::unix::fs::symlink(&elsewhere, root.join("run-link")).expect("link");
+
+    run(&fixture, MERGE).done("one");
+
+    assert!(root.join("notes").is_dir());
+    assert_eq!(fs::read_dir(root.join("notes")).expect("read").count(), 0);
+    assert_eq!(fs::read_dir(&elsewhere).expect("read").count(), 0);
+    assert!(root.join("run-link").symlink_metadata().is_ok());
+    assert_eq!(
+        fs::read_to_string(root.join("run-dead/own")).expect("read"),
+        "of the user"
+    );
+}
+
+#[test]
+fn a_left_worktree_with_a_file_that_the_settings_hide_stays() {
+    let fixture = stack();
+    fixture.git(&["config", "status.showUntrackedFiles", "no"]);
+    let left = left_behind(&fixture, false);
+    fs::write(left.join("notes"), "of the user").expect("write");
+
+    let ran = run(&fixture, MERGE);
+
+    assert_eq!(ran.skip("one"), &Skip::Elsewhere(left.clone()));
+    assert_eq!(
+        fs::read_to_string(left.join("notes")).expect("read"),
+        "of the user"
+    );
+}
+
+#[test]
+fn another_repository_where_a_worktree_was_is_not_touched() {
+    let fixture = stack();
+    let folder = worktree(&fixture, "wt", "one");
+    fs::remove_dir_all(&folder).expect("remove");
+    let root = fixture.dir.path();
+    fixture.git_in(root, &["clone", "-q", "-b", "one", "work", "wt"]);
+    let tip = fixture.git_in(&folder, &["rev-parse", "HEAD"]);
+
+    let ran = run(&fixture, MERGE);
+
+    let Skip::Unjudged(why) = ran.skip("one") else {
+        panic!("{:?}", ran.of("one"));
+    };
+    assert!(why.contains("not a worktree of this repository"), "{why}");
+    assert_eq!(fixture.git_in(&folder, &["rev-parse", "HEAD"]), tip);
+}
+
+/// Somebody else starts `theirs` on a branch of the user: the commits of the user in it are
+/// those of the base, also after the base was rewritten.
+#[test]
+fn a_branch_of_somebody_else_on_a_branch_of_the_user_is_left_alone() {
+    for amended in [false, true] {
+        let fixture = fixture();
+        on_branch(&fixture, "mine", "main", "m");
+        fixture.git(&["switch", "-q", "-c", "theirs", "mine"]);
+        fs::write(fixture.work.join("t"), "t").expect("write");
+        fixture.git(&["add", "t"]);
+        // As a commit that somebody else made and pushed.
+        let mut command = std::process::Command::new("git");
+        common::isolate(&mut command, fixture.dir.path());
+        let committed = command
+            .arg("-C")
+            .arg(&fixture.work)
+            .env("GIT_AUTHOR_EMAIL", "other@example.com")
+            .env("GIT_COMMITTER_EMAIL", "other@example.com")
+            .args(["commit", "-q", "-m", "theirs"])
+            .status()
+            .expect("git");
+        assert!(committed.success());
+        fixture.git(&["push", "-q", "-u", "origin", "theirs"]);
+        fixture.git(&["switch", "-q", "mine"]);
+        if amended {
+            fixture.git(&["commit", "-q", "--amend", "-m", "mine, again"]);
+        }
+        fixture.git(&["switch", "-q", "main"]);
+        main_moves(&fixture, "base", "b");
+        let theirs = rev(&fixture, "theirs");
+
+        let ran = run(
+            &fixture,
+            How {
+                push: true,
+                ..MERGE
+            },
+        );
+
+        assert_eq!(ran.left("theirs"), Excluded::Others, "{amended}");
+        assert_eq!(rev(&fixture, "theirs"), theirs);
+        assert_eq!(on_remote(&fixture, "theirs"), theirs);
+    }
+}
+
+#[test]
+fn a_commit_of_others_that_the_user_cherry_picked_counts_as_work_of_the_user() {
+    let fixture = fixture();
+    on_branch(&fixture, "mine", "main", "m");
+    fixture.git(&["switch", "-q", "-c", "picked", "main"]);
+    fs::write(fixture.work.join("p"), "p").expect("write");
+    fixture.git(&["add", "p"]);
+    fixture.git(&[
+        "commit",
+        "-q",
+        "--author",
+        "Other <other@example.com>",
+        "-m",
+        "theirs",
+    ]);
+    fixture.git(&["switch", "-q", "-c", "fix", "mine"]);
+    fixture.git(&["cherry-pick", "picked"]);
+    fixture.git(&["switch", "-q", "main"]);
+    main_moves(&fixture, "base", "b");
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("fix");
+    assert_eq!(ran.left("picked"), Excluded::Others);
+}

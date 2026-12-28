@@ -4,13 +4,13 @@
 //! Temporary worktrees are in `workpot-git-catchup-worktrees` of the common git directory, which
 //! only its owner can read. Each run has a folder of its own there, with a lock that it holds
 //! until it ends and that the system drops when it dies. Only what is in that folder is ever
-//! removed. `<worktree>.busy` beside a worktree says that git may have left it half done. Git
+//! removed, and a link there, or in place of the whole, is not followed. `<worktree>.busy` beside a worktree says that git may have left it half done. Git
 //! writes what it prints to that file, so it, and all that it starts, holds it locked as long as
 //! it runs, also after its `catchup` was killed. `<worktree>.keep` says that the worktree holds
 //! something that must not be lost.
 
 use crate::repo::{Repo, stdout_of};
-use crate::unattended::{forbid_questions, git_in, prepare_git_command};
+use crate::unattended::{forbid_questions, git_in, prepare_git_command, printable_line};
 use crate::{Error, Oid, Result};
 use std::fs::{DirBuilder, File, Permissions, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -69,6 +69,10 @@ const TEMPORARY: &str = "workpot-git-catchup-worktrees";
 
 /// Of a run, and of the folder that all runs share.
 const LOCK: &str = "lock";
+
+/// What the folder of a run starts with, and that of a worktree in it.
+const RUN: &str = "run-";
+const WORKTREE: &str = "catchup-";
 
 const BUSY: &str = "busy";
 const KEEP: &str = "keep";
@@ -156,7 +160,13 @@ fn can_go(worktree: &Path) -> bool {
 /// On a branch, so that no commit is only here, and with nothing that is not committed.
 fn clean(worktree: &Path) -> bool {
     let on_branch = stdout_of(git_in(worktree).args(["symbolic-ref", "-q", "HEAD"]));
-    let status = stdout_of(git_in(worktree).args(["status", "--porcelain"]));
+    // Named: `status.showUntrackedFiles=no` would hide files that the removal deletes.
+    let status = stdout_of(git_in(worktree).args([
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ]));
     on_branch.is_ok() && status.is_ok_and(|changes| changes.is_empty())
 }
 
@@ -218,26 +228,57 @@ fn remove_marker(marker: &Path) {
     }
 }
 
-/// Remove the folder of a run, unless a worktree in it has to stay.
+/// Remove the folder of a run, unless a worktree in it has to stay. Of what else is there, only
+/// the files that a run writes are removed.
 fn remove_run(run: &Path) {
-    let holds = std::fs::read_dir(run).map(|entries| {
-        entries
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            // A folder that git never finished to make is still marked as busy.
-            .any(|path| path.is_dir() && !marker(&path, BUSY).exists())
-    });
-    if matches!(holds, Ok(false))
-        && let Err(e) = std::fs::remove_dir_all(run)
-    {
+    if let Err(e) = try_remove_run(run) {
         log::warn!("cannot remove {}: {e}", run.display());
     }
+}
+
+fn try_remove_run(run: &Path) -> std::io::Result<()> {
+    let (mut half_made, mut files) = (Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(run)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // Of the entry itself: a link to a folder is not one.
+        if entry.file_type()?.is_dir() {
+            // A folder that git never finished to make is still marked as busy.
+            if !name.starts_with(WORKTREE) || !marker(&path, BUSY).exists() {
+                return Ok(());
+            }
+            half_made.push(path);
+        } else if name == LOCK || path.extension().is_some_and(|e| e == BUSY || e == KEEP) {
+            files.push(path);
+        }
+    }
+    for folder in half_made {
+        std::fs::remove_dir_all(folder)?;
+    }
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    std::fs::remove_dir(run)
+}
+
+/// Whether `path` is a folder itself, and no link to one.
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|found| found.is_dir())
 }
 
 /// The folder that all runs share, made when it is not there, and locked: a run that makes its
 /// folder and one that looks for dead ones must not meet.
 fn shared(repo: &Repo) -> Result<(PathBuf, File)> {
     let root = root(repo)?;
+    // Through a link, what is in somebody's folder would pass for what runs have left.
+    if root.symlink_metadata().is_ok() && !is_folder(&root) {
+        return Err(Error::Git(format!(
+            "{} is a link or a file, not a folder of the temporary worktrees; remove it",
+            printable_line(&root.to_string_lossy())
+        )));
+    }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -263,7 +304,11 @@ pub(crate) fn remove_left(repo: &Repo) -> Result<Vec<PathBuf>> {
     let here = repo.work_tree().map(std::fs::canonicalize).transpose()?;
     for entry in std::fs::read_dir(&root)? {
         let run = entry?.path();
-        if !run.is_dir() || here.as_ref().is_some_and(|here| here.starts_with(&run)) {
+        let of_a_run = run
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(RUN));
+        if !of_a_run || !is_folder(&run) || here.as_ref().is_some_and(|here| here.starts_with(&run))
+        {
             continue;
         }
         let Some(_lock) = dead(&run) else {
@@ -313,7 +358,7 @@ impl Temporaries {
             None => {
                 let (root, _shared) = shared(repo)?;
                 let run = tempfile::Builder::new()
-                    .prefix("run-")
+                    .prefix(RUN)
                     .permissions(Permissions::from_mode(0o700))
                     .tempdir_in(&root)?
                     .keep();
@@ -326,7 +371,7 @@ impl Temporaries {
             }
         };
         self.made += 1;
-        Ok(run.join(format!("catchup-{}-{}", std::process::id(), self.made)))
+        Ok(run.join(format!("{WORKTREE}{}-{}", std::process::id(), self.made)))
     }
 
     /// The command that makes a worktree with `branch` checked out, and the folder. It is marked
