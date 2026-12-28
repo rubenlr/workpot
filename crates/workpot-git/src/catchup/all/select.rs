@@ -147,7 +147,7 @@ pub(super) fn candidates(
         candidate.blocked = Some(Skip::Unjudged(reason.to_string()));
         found.insert(name.to_string(), candidate);
     }
-    Graph::new(repo, branches, before)?.fill(&mut found)?;
+    Graph::new(repo, branches, before)?.fill(&mut found);
     Ok((ordered(found), left_alone))
 }
 
@@ -235,21 +235,20 @@ impl<'a> Graph<'a> {
     }
 
     /// Look for the bases of every candidate, and of all that they are built on.
-    fn fill(mut self, candidates: &mut BTreeMap<String, Candidate>) -> Result<()> {
-        let wanted = self.of_candidates(candidates)?;
+    fn fill(mut self, candidates: &mut BTreeMap<String, Candidate>) {
+        let wanted = self.of_candidates(candidates);
         self.follow(wanted);
         for (name, candidate) in candidates.iter_mut() {
             candidate.under = self.under(name);
         }
         self.cycles(candidates);
-        Ok(())
     }
 
     /// Look for the bases of every candidate. Gives the refs of those bases.
     fn of_candidates(
         &mut self,
         candidates: &mut BTreeMap<String, Candidate>,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Vec<(String, String)> {
         // The refs of branches that are no candidates and still have to be looked at.
         let mut wanted: Vec<(String, String)> = Vec::new();
         for (name, candidate) in candidates.iter_mut() {
@@ -276,7 +275,7 @@ impl<'a> Graph<'a> {
                 Err(e) => candidate.blocked = Some(Skip::Unjudged(e.to_string())),
             }
         }
-        Ok(wanted)
+        wanted
     }
 
     /// Look for the bases of the branches that are no candidates, and of theirs.

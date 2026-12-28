@@ -246,7 +246,7 @@ impl All<'_, '_> {
             Ok(place) => place,
             Err(skip) => return Ok(self.skipped(candidate, skip)),
         };
-        if !dry_run && let Some(name) = self.moved_by_others(candidate)? {
+        if !dry_run && let Some(name) = self.moved_by_others(candidate) {
             return Ok(self.skipped(candidate, Skip::Moved(name)));
         }
         let other = match &place {

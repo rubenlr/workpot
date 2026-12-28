@@ -45,19 +45,19 @@ impl All<'_, '_> {
     }
 
     /// The name of the branch, or of one of its local bases, that is not where this run left it.
-    pub(super) fn moved_by_others(&self, candidate: &Candidate) -> Result<Option<String>> {
+    pub(super) fn moved_by_others(&self, candidate: &Candidate) -> Option<String> {
         let tip = |name: &str| {
             let refname = format!("{HEADS}{name}");
             self.repo.history().refname_to_id(&refname).ok()
         };
         if tip(&candidate.name) != Some(candidate.start) {
-            return Ok(Some(candidate.name.clone()));
+            return Some(candidate.name.clone());
         }
         let Some((found, _)) = &candidate.found else {
-            return Ok(None);
+            return None;
         };
         let Answer::Bases(graph) = &found.answer else {
-            return Ok(None);
+            return None;
         };
         for base in &graph.bases {
             let Some(name) = base.refname.strip_prefix(HEADS) else {
@@ -69,10 +69,10 @@ impl All<'_, '_> {
             }
             let expected = self.moved.get(name).map_or(base.tip, |moved| moved.new);
             if tip(name) != Some(expected) {
-                return Ok(Some(name.to_string()));
+                return Some(name.to_string());
             }
         }
-        Ok(None)
+        None
     }
 
     /// Do not push what is built on a branch whose push did not happen: that would publish
