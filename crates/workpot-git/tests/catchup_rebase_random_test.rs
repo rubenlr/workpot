@@ -104,7 +104,7 @@ impl History {
             squashed: BTreeSet::new(),
             rewritten: BTreeSet::new(),
             removed: BTreeSet::new(),
-            log: Vec::new(),
+            log: vec![format!("seed {seed}")],
             seen: BTreeMap::new(),
         };
         let depth = 1 + history.random.below(2);
@@ -794,8 +794,15 @@ impl History {
                 self.check(have <= had.max(1), &format!("{subject} is there twice"));
             }
         }
-        // Nobody else's commit leaves the remote, and nothing that was removed comes back.
-        let landed = self.subjects(&self.fixture.remote, &["main", "release/1"]);
+        // Nobody else's commit leaves the remote, and nothing that was removed comes back. What
+        // another branch of the remote has was not removed from it, and arrives with the bases.
+        let others: Vec<&str> = before
+            .remote
+            .keys()
+            .map(String::as_str)
+            .filter(|name| *name != "feat")
+            .collect();
+        let landed = self.subjects(&self.fixture.remote, &others);
         if self.remote_has("feat") {
             let on_feat = self.subjects(&self.fixture.remote, &["feat"]);
             if pushed {
@@ -822,39 +829,44 @@ impl History {
 
     fn judge_left_out(&self, commit: &str, subject: &str, why: Why, plan: &Plan) {
         match why {
+            // A commit whose work landed by itself, among those of a parent, is listed with them.
             Why::Finished => self.check(
-                self.of_parents.contains(subject) || self.landed.contains(subject),
+                self.of_parents.contains(subject)
+                    || self.landed.contains(subject)
+                    || self.base_has_change(commit, plan),
                 &format!("{subject} is of no parent that has landed"),
             ),
             Why::Rewritten => self.check(
                 self.of_parents.contains(subject),
                 &format!("{subject} is of no parent"),
             ),
-            Why::Empty => {
-                // Each file that it changed is in the new base as it left it.
-                let files =
-                    self.fixture
-                        .git(&["show", "--format=", "--name-only", "--no-renames", commit]);
-                let change = self.change(commit);
-                let found = plan.steps.iter().any(|step| {
-                    let onto = step.commit.to_string();
-                    let same_files = files.lines().all(|file| {
-                        let at = |rev: &str| self.fixture.git(&["ls-tree", rev, "--", file]);
-                        at(&onto) == at(commit)
-                    });
-                    same_files
-                        || self
-                            .fixture
-                            .git(&["log", "--format=%H", "-40", &onto])
-                            .lines()
-                            .any(|other| self.change(other) == change)
-                });
-                self.check(
-                    found,
-                    &format!("the new base has not the change of {subject}"),
-                );
-            }
+            Why::Empty => self.check(
+                self.base_has_change(commit, plan),
+                &format!("the new base has not the change of {subject}"),
+            ),
         }
+    }
+
+    /// Each file that `commit` changed is in a new base as it left it, or a commit there has the
+    /// very change.
+    fn base_has_change(&self, commit: &str, plan: &Plan) -> bool {
+        let files = self
+            .fixture
+            .git(&["show", "--format=", "--name-only", "--no-renames", commit]);
+        let change = self.change(commit);
+        plan.steps.iter().any(|step| {
+            let onto = step.commit.to_string();
+            let same_files = files.lines().all(|file| {
+                let at = |rev: &str| self.fixture.git(&["ls-tree", rev, "--", file]);
+                at(&onto) == at(commit)
+            });
+            same_files
+                || self
+                    .fixture
+                    .git(&["log", "--format=%H", "-40", &onto])
+                    .lines()
+                    .any(|other| self.change(other) == change)
+        })
     }
 
     fn tally(
