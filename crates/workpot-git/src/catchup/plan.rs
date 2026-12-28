@@ -104,6 +104,12 @@ pub enum Push {
     Skipped,
     /// Git keeps no reflog, so commits that were taken off the upstream cannot be seen.
     NoReflog,
+    /// The reflog of the upstream starts after the branch had commits that are not there, so it
+    /// cannot be known whether they were taken off.
+    Unknowable {
+        remote: String,
+        branch: String,
+    },
     /// The upstream has commits that the result does not have.
     Diverged {
         remote: String,
@@ -408,7 +414,22 @@ impl Planner<'_> {
         } else if !checks::keeps_reflogs(self.repo)? {
             Push::NoReflog
         } else if self.has(tip)? {
-            Push::To { remote }
+            let from = FromUpstream {
+                repo: self.repo,
+                branches,
+                branch: name,
+                tip: self.plan.start,
+                upstream,
+                before: &[],
+            };
+            if from.may_have_been_removed(tip)? {
+                Push::Unknowable {
+                    remote,
+                    branch: name.to_string(),
+                }
+            } else {
+                Push::To { remote }
+            }
         } else {
             Push::Diverged { remote }
         })

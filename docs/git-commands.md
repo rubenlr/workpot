@@ -111,7 +111,7 @@ deleted feature/search (was 1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d, upstream o
 
 The command is for a POSIX shell, such as `sh`, `bash` or `zsh`. A name with characters that cannot be shown safely is written as `"$(printf '...')"`. A setting whose value is a URL with a password is left out, and the output says so.
 
-Each one is printed as soon as the branch is gone, not at the end of the run. With `--json` it goes to stderr, and the report on stdout holds it too. Ctrl-C (or `SIGTERM`) during a delete waits until the branch is printed; a second one does not wait. Run the command soon: without the branch and its reflog, git removes the commits after a while.
+Each one is printed as soon as the branch is gone, not at the end of the run. With `--json` it goes to stderr, and the report on stdout holds it too. Ctrl-C, `SIGTERM` or a closed terminal (`SIGHUP`) during a delete waits until the branch is printed; a second Ctrl-C or `SIGTERM` does not wait. Run the command soon: without the branch and its reflog, git removes the commits after a while.
 
 The branch is deleted with your `git branch -D`, so your hooks run. That command cannot be told which commit it has to find: if the branch moves between the last check and the delete, it is created again where it was, and reported as kept.
 
@@ -313,7 +313,7 @@ The command stops with a message on a detached `HEAD`, on a branch without commi
 
 When the repository changes between the look and the run, for example by a commit from another terminal, nothing is done, and the output says so.
 
-When a step fails, for example because a hook does, and when you press Ctrl-C, the branch goes back to the commit it started at, with the update and the merges before. Nothing that is not committed is overwritten on the way. So the branch can stay where it is, and the message says so, when:
+When a step fails, for example because a hook does, and when you press Ctrl-C, send `SIGTERM` or close the terminal (`SIGHUP`), the branch goes back to the commit it started at, with the update and the merges before. Nothing that is not committed is overwritten on the way. So the branch can stay where it is, and the message says so, when:
 
 - a file that is not tracked, an ignored one too, or a change of yours is in the way.
 - a change to a file that the merge does not touch is staged while it runs, by a hook or by you.
@@ -324,7 +324,7 @@ Some things are not taken back:
 - what a hook did outside the repository, and files that it changed: those are listed.
 - files that git had written when it failed or was killed in the middle of a checkout, for example for a filter that fails: those that are not tracked are listed with the changed ones.
 - an ignored file that appears while a merge runs, at a path that the merge brings in, is overwritten by `git merge`. A file that is there before is seen.
-- the rest of the way back, when you press Ctrl-C a second time: that ends the command at once.
+- the rest of the way back, when you press Ctrl-C (or send `SIGTERM`) a second time: that ends the command at once. A second `SIGHUP` does not. A signal that the command was started to ignore, as with `nohup`, stays ignored.
 
 The commit at which the branch started is printed, and `git reflog` has every step.
 
@@ -332,7 +332,14 @@ The commit at which the branch started is printed, and `git reflog` has every st
 
 The branch is pushed to its own upstream, and nowhere else, with a plain `git push <remote> refs/heads/<branch>:refs/heads/<branch> --no-follow-tags`; `push.default`, `remote.pushDefault` and `pushRemote` do not count. It is not pushed when it has no upstream of its own, when the upstream was deleted or has commits that the branch does not have, and when the remote could not be fetched. Right before the push the remote is asked again: a branch that was changed or deleted there during the run is not pushed to, so that a plain push cannot bring back what was removed meanwhile, or create the branch anew. `--no-fetch --push` is refused. When a push fails, the local result stays.
 
-To see whether commits were taken off a remote branch, `git catchup` reads its reflog. With `core.logAllRefUpdates=false` only what the fetch of this run changed is known, so nothing is pushed. Git deletes that reflog with the branch: when a branch was deleted and created again with fewer commits, and another fetch than this run's has seen both, the removal cannot be seen.
+To see whether commits were taken off a remote branch, `git catchup` reads its reflog.
+
+Git deletes that reflog with the branch. So when the oldest entry that is left created the remote-tracking branch, and was no push from here, and your branch had commits by then that are neither on the upstream nor in a target, it cannot be known whether they were removed. The local steps are done and the branch is not pushed; the message has the `git push` to run by hand if nothing was removed.
+
+What the reflogs do not tell stays unseen:
+
+- entries expire, after `gc.reflogExpireUnreachable` (30 days) for a commit that was removed. A removal whose entry is gone cannot be seen.
+- with `core.logAllRefUpdates=false` only what the fetch of this run changed is known, so nothing is pushed.
 
 ### JSON
 

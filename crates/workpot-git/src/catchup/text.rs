@@ -149,6 +149,12 @@ impl fmt::Display for Push {
             Self::NoReflog => f.write_str(
                 "not pushed: without reflogs it cannot be seen whether commits were removed from the remote; set core.logAllRefUpdates to true",
             ),
+            Self::Unknowable { remote, branch } => write!(
+                f,
+                "not pushed: it cannot be known whether commits were removed from the remote, as git saw its branch appear after they were made here; if none were, push by hand with `git push {} {}`",
+                word(OsStr::new(remote)),
+                word(OsStr::new(branch)),
+            ),
             Self::Diverged { remote } => write!(
                 f,
                 "not pushed: {} has commits that the branch does not have",

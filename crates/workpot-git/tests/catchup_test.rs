@@ -1928,3 +1928,118 @@ fn a_push_that_was_asked_for_is_not_lost_when_the_branch_is_skipped() {
 
     assert_eq!(plan.push, Push::Skipped);
 }
+
+/// A commit that is dated after what is in the reflogs, without waiting for the clock.
+fn commit_later(fixture: &Fixture, message: &str) {
+    let mut command = std::process::Command::new("git");
+    common::isolate(&mut command, fixture.dir.path());
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        + 1000;
+    let status = command
+        .env("GIT_COMMITTER_DATE", format!("@{later} +0000"))
+        .arg("-C")
+        .arg(&fixture.work)
+        .args(["commit", "-q", "--allow-empty", "-m", message])
+        .status()
+        .expect("git");
+    assert!(status.success());
+}
+
+const PUSH: How = How {
+    push: true,
+    no_fetch: false,
+};
+
+/// Somebody deletes `feat` and pushes it again without its last commit, and other fetches than
+/// that of `catchup` see both: git drops the reflog of the remote-tracking branch with the branch.
+#[test]
+fn what_was_removed_with_a_branch_that_came_back_is_not_pushed() {
+    for local_reflog in [true, false] {
+        let fixture = feature();
+        fixture.delete_on_remote("feat");
+        fixture.git(&["fetch", "-q", "--prune"]);
+        fixture.git_in(&fixture.remote, &["branch", "-q", "feat", "main"]);
+        fixture.git(&["fetch", "-q"]);
+        main_moves(&fixture, "base", "b");
+        if !local_reflog {
+            fixture.git(&["reflog", "expire", "--expire=all", "refs/heads/feat"]);
+        }
+        let theirs = on_remote(&fixture, "feat");
+
+        let (plan, outcome) = catchup(&fixture, PUSH);
+
+        assert_eq!(
+            plan.push,
+            Push::Unknowable {
+                remote: "origin".to_string(),
+                branch: "feat".to_string()
+            },
+            "local reflog: {local_reflog}"
+        );
+        assert!(
+            plan.push.to_string().contains("`git push 'origin' 'feat'`"),
+            "{}",
+            plan.push
+        );
+        assert_eq!(*done(&outcome), Pushed::Not);
+        assert_eq!(on_remote(&fixture, "feat"), theirs);
+        assert_eq!(read(&fixture, "base"), "b", "the local steps are done");
+    }
+}
+
+/// A clone in which `feat`, made by somebody else, is checked out.
+fn colleagues_branch() -> Fixture {
+    let fixture = fixture();
+    fixture.git_in(&fixture.remote, &["branch", "-q", "feat", "main"]);
+    elsewhere(&fixture, "feat", |git| {
+        git(&["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        git(&["push", "-q", "origin", "feat"]);
+    });
+    fixture
+}
+
+#[test]
+fn a_branch_that_somebody_else_made_is_pushed() {
+    // Fetched into a clone that is there, or cloned with it, and with the local reflog or not.
+    for (fresh, local_reflog) in [(false, true), (false, false), (true, true), (true, false)] {
+        let fixture = colleagues_branch();
+        if fresh {
+            fs::remove_dir_all(&fixture.work).expect("remove");
+            fixture.git_in(fixture.dir.path(), &["clone", "-q", "remote.git", "work"]);
+        } else {
+            fixture.git(&["fetch", "-q"]);
+        }
+        fixture.git(&["switch", "-q", "feat"]);
+        commit_later(&fixture, "mine");
+        if !local_reflog {
+            fixture.git(&["reflog", "expire", "--expire=all", "refs/heads/feat"]);
+        }
+
+        let (plan, outcome) = catchup(&fixture, PUSH);
+
+        assert_eq!(
+            *done(&outcome),
+            Pushed::Done,
+            "{fresh} {local_reflog}: {:?}",
+            plan.push
+        );
+        assert_eq!(on_remote(&fixture, "feat"), head(&fixture));
+    }
+}
+
+#[test]
+fn a_branch_that_was_first_pushed_from_here_is_pushed() {
+    let fixture = feature();
+    elsewhere(&fixture, "feat", |git| {
+        git(&["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        git(&["push", "-q", "origin", "feat"]);
+    });
+    fixture.commit("local");
+
+    let (plan, outcome) = catchup(&fixture, PUSH);
+
+    assert_eq!(*done(&outcome), Pushed::Done, "{:?}", plan.push);
+}

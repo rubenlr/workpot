@@ -28,8 +28,8 @@ A branch is skipped, and nothing of it changes, when it has changed, staged or
 hidden files, an ignored or untracked file where a merge would write, an
 operation in progress, ambiguous or missing bases, or no common history.
 .PP
-When a merge fails, for example because of a hook, and on Ctrl\-C, the branch
-goes back to the commit it started at.
+When a merge fails, for example because of a hook, and on Ctrl\-C, SIGTERM or
+SIGHUP, the branch goes back to the commit it started at.
 Nothing that is not committed is overwritten on the way: where that cannot be
 done, the branch is left as it is, and the start commit is printed.
 .SH OPTIONS
@@ -45,9 +45,15 @@ starts from the one before.
 Also push the branch to its own upstream, with a plain push and without tags.
 It is never pushed elsewhere, and no upstream is created.
 A branch that was changed or deleted on the remote during the run is not pushed to.
+Git deletes the reflog of a remote branch with that branch: when git saw it
+appear after the current branch had commits that are not on it, the branch is
+not pushed, and the message has the command to push by hand.
 Nothing is pushed with
 .BR core.logAllRefUpdates=false ,
 as commits that were removed from the remote could not be seen.
+A removal whose reflog entry has expired
+.RB ( gc.reflogExpireUnreachable ,
+30 days) cannot be seen.
 .TP
 .B \-\-dry\-run
 Fetch, show what would happen, and change no branch and no file.

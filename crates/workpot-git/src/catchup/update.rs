@@ -81,6 +81,44 @@ impl FromUpstream<'_> {
         }
     }
 
+    /// Whether commits of the branch can have been taken off the upstream where no reflog shows
+    /// it: git deletes the one of a remote-tracking branch with the branch. So it is when its
+    /// oldest entry created it, other than by a push from here, and the branch had commits by
+    /// then that `theirs_tip` and the targets do not have.
+    pub(super) fn may_have_been_removed(&self, theirs_tip: Oid) -> Result<bool> {
+        let Some(first) = reflog::entries(self.repo, &self.upstream.tracking)?.pop() else {
+            return Ok(false);
+        };
+        if !first.old.is_zero() || first.message == BY_PUSH {
+            return Ok(false);
+        }
+        let mut hidden = self.targets();
+        hidden.push(theirs_tip);
+        let open = self.walk(&[self.tip], &hidden)?;
+        let log = reflog::entries(self.repo, &format!("{HEADS}{}", self.branch))?;
+        // Without the entries from back then, the dates of the commits have to say it.
+        let reaches_back = log
+            .last()
+            .is_some_and(|entry| entry.old.is_zero() || entry.time <= first.time);
+        if !reaches_back {
+            let history = self.repo.history();
+            for commit in open {
+                if history.find_commit(commit)?.time().seconds() <= first.time {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        let tips: Vec<Oid> = log
+            .iter()
+            .filter(|entry| entry.time <= first.time)
+            .flat_map(|entry| [entry.old, entry.new])
+            .filter(|tip| self.exists(*tip))
+            .collect();
+        let had: HashSet<Oid> = self.walk(&tips, &hidden)?.into_iter().collect();
+        Ok(open.iter().any(|commit| had.contains(commit)))
+    }
+
     /// Every change that the reflog of the remote-tracking branch knows, and the one of this
     /// fetch, which there is no reflog for when it is turned off.
     fn changes(&self) -> Result<Vec<Change>> {

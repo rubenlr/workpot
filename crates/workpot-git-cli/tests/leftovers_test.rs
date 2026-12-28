@@ -8,7 +8,7 @@ use common::{Fixture, REPO_ENV, environment};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 
 fn leftovers(repo: &Fixture, folder: &Path) -> Command {
@@ -1272,6 +1272,35 @@ fn ctrl_c_during_a_delete_waits_for_the_restore_command() {
         paste(&repo, restores(&said).first().expect("command"));
         assert_eq!(repo.git(&["rev-parse", "a"]), tip);
     }
+}
+
+/// A terminal that is closed: the branch is finished, also when the signal comes twice.
+#[test]
+fn a_hangup_during_a_delete_finishes_the_branch() {
+    let repo = with_three_finished_branches();
+    let path = path_with_git(
+        &repo,
+        "case \"$*\" in *'branch -D -- a'*) \"$git\" \"$@\"; kill -HUP $PPID; sleep 0.2; kill -HUP $PPID; sleep 0.2; exit 0;; esac",
+    );
+    let mut command = binary(&repo);
+    command
+        .env("PATH", path)
+        .args(["--delete", "-y", "--no-fetch"]);
+    // SAFETY: `signal` is safe after a fork, and nothing is allocated. What the tests were
+    // started with must not count.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+
+    let output = command.output().expect("run");
+
+    assert_eq!(output.status.signal(), Some(libc::SIGHUP), "{output:?}");
+    assert_eq!(branches(&repo), "b c main open");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(restores(&stdout).len(), 1, "{stdout}");
 }
 
 /// Such as when a hook hangs: the first signal waits, the second one does not.

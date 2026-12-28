@@ -237,7 +237,22 @@ fn in_a_group(repo: &Fixture) -> std::process::Command {
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("git-catchup"));
     common::isolate(&mut command, repo.dir.path());
     command.current_dir(&repo.work).process_group(0);
+    with_signals(&mut command, libc::SIG_DFL);
     command
+}
+
+/// Start `command` with these signals at their default, or ignored as `nohup` leaves them:
+/// what the tests were started with must not count.
+fn with_signals(command: &mut std::process::Command, action: libc::sighandler_t) {
+    // SAFETY: `signal` is safe after a fork, and nothing is allocated.
+    unsafe {
+        command.pre_exec(move || {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, action);
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The two ends of a terminal.
@@ -256,8 +271,13 @@ fn pseudo_terminal() -> (fs::File, fs::File) {
     (master.into(), terminal.into())
 }
 
-fn assert_stopped_at_the_start(repo: &Fixture, start: &str, output: &std::process::Output) {
-    assert_eq!(output.status.signal(), Some(2), "{output:?}");
+fn assert_stopped_at_the_start(
+    repo: &Fixture,
+    start: &str,
+    signal: i32,
+    output: &std::process::Output,
+) {
+    assert_eq!(output.status.signal(), Some(signal), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("it is back at"), "{output:?}");
     assert_eq!(head(repo), start);
@@ -265,25 +285,30 @@ fn assert_stopped_at_the_start(repo: &Fixture, start: &str, output: &std::proces
     assert!(!Path::new(&repo.work.join(".git/MERGE_HEAD")).exists());
 }
 
-/// At a terminal, git and the hooks get the signal too.
+/// At a terminal, git and the hooks get the signal too. `SIGHUP` is what a terminal that is
+/// closed sends.
 #[test]
-fn ctrl_c_during_a_merge_takes_the_branch_back() {
+fn ctrl_c_or_a_hangup_during_a_merge_takes_the_branch_back() {
     // Before the merge is made, and after: `git merge` ends with an error then too.
-    for during in ["pre-merge-commit", "post-merge"] {
-        let repo = behind();
-        let start = head(&repo);
-        // The signal goes to the group of git, which is that of the command. The hook outlives
-        // it, so that macOS goes on to deliver it to the others.
-        hook(
-            &repo,
-            during,
-            "trap : INT; kill -INT -$(ps -o pgid= -p $PPID | tr -d ' '); sleep 1",
-        );
-        let (_master, terminal) = pseudo_terminal();
+    for (name, signal) in [("INT", libc::SIGINT), ("HUP", libc::SIGHUP)] {
+        for during in ["pre-merge-commit", "post-merge"] {
+            let repo = behind();
+            let start = head(&repo);
+            // The signal goes to the group of git, which is that of the command. The hook
+            // outlives it, so that macOS goes on to deliver it to the others.
+            hook(
+                &repo,
+                during,
+                &format!(
+                    "trap : {name}; kill -{name} -$(ps -o pgid= -p $PPID | tr -d ' '); sleep 1"
+                ),
+            );
+            let (_master, terminal) = pseudo_terminal();
 
-        let output = in_a_group(&repo).stdin(terminal).output().expect("run");
+            let output = in_a_group(&repo).stdin(terminal).output().expect("run");
 
-        assert_stopped_at_the_start(&repo, &start, &output);
+            assert_stopped_at_the_start(&repo, &start, signal, &output);
+        }
     }
 }
 
@@ -303,7 +328,7 @@ fn a_signal_while_git_merges_takes_the_branch_back() {
         .output()
         .expect("run");
 
-    assert_stopped_at_the_start(&repo, &start, &output);
+    assert_stopped_at_the_start(&repo, &start, libc::SIGINT, &output);
 }
 
 #[test]
@@ -628,4 +653,87 @@ fn docs_and_code_name_the_same_json_keys_and_values() {
             assert!(named.contains(name), "{name} is not in the docs");
         }
     }
+}
+
+/// The kernel and the shell can both send `SIGHUP`: the second one waits too.
+#[test]
+fn a_second_hangup_waits_too() {
+    let repo = behind();
+    let start = head(&repo);
+    hook(
+        &repo,
+        "pre-merge-commit",
+        "pid=$(ps -o ppid= -p $PPID); kill -HUP $pid; sleep 0.3; kill -HUP $pid; sleep 0.3",
+    );
+
+    let output = in_a_group(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+
+    assert_stopped_at_the_start(&repo, &start, libc::SIGHUP, &output);
+}
+
+/// As under `nohup`, and as a background job of a script.
+#[test]
+fn a_signal_that_is_ignored_stays_ignored() {
+    for name in ["HUP", "INT", "TERM"] {
+        let repo = behind();
+        hook(
+            &repo,
+            "pre-merge-commit",
+            &format!("kill -{name} $(ps -o ppid= -p $PPID); sleep 0.2"),
+        );
+        let (_master, terminal) = pseudo_terminal();
+        let mut command = in_a_group(&repo);
+        with_signals(&mut command, libc::SIG_IGN);
+
+        let output = command.stdin(terminal).output().expect("run");
+
+        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%s"]),
+            "Merge remote-tracking branch 'origin/main' into feat"
+        );
+    }
+}
+
+/// Every write to it fails then. No signal comes, as when `SIGHUP` is ignored.
+#[test]
+fn a_terminal_that_is_gone_does_not_stop_the_run() {
+    let repo = behind();
+    let (ready, gone) = (repo.dir.path().join("ready"), repo.dir.path().join("gone"));
+    hook(
+        &repo,
+        "pre-merge-commit",
+        &format!(
+            ": >'{}'; while [ ! -e '{}' ]; do sleep 0.02; done; echo checked",
+            ready.display(),
+            gone.display()
+        ),
+    );
+    let (master, terminal) = pseudo_terminal();
+    let other = || terminal.try_clone().expect("terminal");
+    let mut command = in_a_group(&repo);
+    command
+        .arg("--push")
+        .stdin(other())
+        .stdout(other())
+        .stderr(other());
+    let mut child = command.spawn().expect("run");
+    // The command and the test hold no end of the terminal once it is closed.
+    drop(command);
+    drop(terminal);
+    wait_for(&ready);
+    drop(master);
+    fs::write(&gone, "").expect("write");
+
+    child.wait().expect("wait");
+
+    assert_eq!(
+        repo.git_in(&repo.remote, &["rev-parse", "feat"]),
+        head(&repo)
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(!repo.work.join(".git/MERGE_HEAD").exists());
 }

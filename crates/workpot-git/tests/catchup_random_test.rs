@@ -1,6 +1,7 @@
 //! Random histories from a fixed seed: the user works, somebody else pushes, replaces and removes
-//! commits, and `catchup --push` runs in between. After each run nothing may be lost, nothing that
-//! was removed may come back, and the dry run before it must have told what it did.
+//! commits, or deletes the branch and creates it again, and `catchup --push` runs in between.
+//! After each run nothing may be lost, nothing that was removed may come back, and the dry run
+//! before it must have told what it did.
 
 // `clippy.toml` of the library forbids them for its code, not for tests.
 #![allow(clippy::disallowed_methods)]
@@ -14,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use workpot_git::branches::Branches;
-use workpot_git::catchup::{Outcome, Plan, Pushed, Request, Runner, Session, Skip, execute};
+use workpot_git::catchup::{Outcome, Plan, Push, Pushed, Request, Runner, Session, Skip, execute};
 use workpot_git::fetch::{Asking, fetch_all};
 use workpot_git::repo::Repo;
 use workpot_git::unattended::Patience;
@@ -157,6 +158,25 @@ impl History {
         self.removed.extend(before.difference(&after).cloned());
     }
 
+    /// Somebody else deletes `feat` and pushes it again without its last commit, and other
+    /// fetches than those of `catchup` see both.
+    fn delete_and_create_again(&mut self) {
+        self.theirs(&["fetch", "-q", "--prune"]);
+        let own = self.theirs(&["rev-list", "--count", "origin/feat", "--not", "origin/main"]);
+        if own == "0" {
+            return;
+        }
+        let before = self.reachable(&self.fixture.remote, "feat");
+        let kept = self.theirs(&["rev-parse", "origin/feat^"]);
+        self.theirs(&["push", "-q", "origin", ":feat"]);
+        self.git(&["fetch", "-q", "--prune"]);
+        let again = format!("{kept}:refs/heads/feat");
+        self.theirs(&["push", "-q", "origin", &again]);
+        self.git(&["fetch", "-q"]);
+        let after = self.reachable(&self.fixture.remote, "feat");
+        self.removed.extend(before.difference(&after).cloned());
+    }
+
     fn reachable(&self, folder: &std::path::Path, name: &str) -> BTreeSet<String> {
         self.fixture
             .git_in(folder, &["rev-list", name])
@@ -172,8 +192,9 @@ impl History {
             28..38 => self.their_commit("main"),
             38..41 => self.their_commit("release/1"),
             41..45 => self.take_off(false),
-            45..48 => self.take_off(true),
-            48..55 => {
+            45..47 => self.take_off(true),
+            47..52 => self.delete_and_create_again(),
+            52..55 => {
                 self.commits += 1;
                 let message = format!("amended {}", self.commits);
                 self.git(&["commit", "-q", "--allow-empty", "--amend", "-m", &message]);
@@ -348,6 +369,8 @@ impl History {
                         Skip::Ambiguous => "ambiguous",
                         _ => "skipped",
                     }
+                } else if matches!(plan.push, Push::Unknowable { .. }) {
+                    "unknowable"
                 } else if *pushed == Pushed::Done {
                     self.check(on_remote.contains(&now), "not on the remote");
                     "pushed"
@@ -435,7 +458,14 @@ fn random_histories_lose_nothing_and_bring_nothing_back() {
     }
     eprintln!("{seen:?}");
     // The histories reach what the checks are about.
-    for end in ["pushed", "removed", "conflict", "in the way", "failed"] {
+    for end in [
+        "pushed",
+        "removed",
+        "unknowable",
+        "conflict",
+        "in the way",
+        "failed",
+    ] {
         assert!(seen.contains_key(end), "no run ended as {end}: {seen:?}");
     }
 }
