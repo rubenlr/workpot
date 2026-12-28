@@ -11,10 +11,12 @@ use crate::fetch::remote_tip;
 use crate::refs::HEADS;
 use crate::repo::Repo;
 use crate::sandbox::Sandbox;
-use crate::unattended::{printable, printable_line, read_all};
+use crate::unattended::{printable, printable_line};
 use crate::{Error, Oid, Result};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// How git is run.
@@ -77,6 +79,16 @@ const STOPPED: &str = "stopped";
 ///
 /// A step that fails, or a wish to stop, takes the branch back to its start commit.
 pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
+    execute_holding(repo, plan, runner, None)
+}
+
+/// [`execute`], with `held` as what git writes to: see [`shown`].
+pub(super) fn execute_holding(
+    repo: &Repo,
+    plan: &Plan,
+    runner: &mut Runner<'_>,
+    held: Option<&Path>,
+) -> Outcome {
     let Some(branch) = plan.branch.as_deref().filter(|_| plan.skip.is_none()) else {
         return Outcome::Done {
             head: plan.start,
@@ -102,6 +114,7 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
         branch,
         simulation: &plan.simulation,
         runner,
+        held,
         copied: HashMap::new(),
         emptied: Vec::new(),
     };
@@ -129,13 +142,34 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
 
 /// Run git and show what it and the hooks printed. It goes to a file first: a reader that goes
 /// away must not end git in the middle of a merge.
-pub(super) fn shown(mut command: Command, show: &mut dyn FnMut(&str)) -> Result<bool> {
-    let mut output = tempfile::tempfile()?;
+///
+/// With `held`, that file is written to, and locked: git and all that it starts keep it open, and
+/// so keep it locked for as long as any of them runs, also when this process is killed.
+pub(super) fn shown(
+    mut command: Command,
+    show: &mut dyn FnMut(&str),
+    held: Option<&Path>,
+) -> Result<bool> {
+    let mut output = match held {
+        Some(path) => {
+            let file = File::options().read(true).append(true).open(path)?;
+            // Shared: what a hook left running must not stop the next command.
+            if let Err(e) = file.lock_shared() {
+                log::warn!("cannot lock {}: {e}", path.display());
+            }
+            file
+        }
+        None => tempfile::tempfile()?,
+    };
+    let from = output.seek(SeekFrom::End(0))?;
     command
         .stdout(Stdio::from(output.try_clone()?))
         .stderr(Stdio::from(output.try_clone()?));
     let status = command.status()?;
-    let printed = printable(&String::from_utf8_lossy(&read_all(&mut output)?));
+    let mut bytes = Vec::new();
+    output.seek(SeekFrom::Start(from))?;
+    output.read_to_end(&mut bytes)?;
+    let printed = printable(&String::from_utf8_lossy(&bytes));
     if !printed.is_empty() {
         show(&printed);
     }
@@ -217,6 +251,8 @@ struct Run<'p, 'r, 'a> {
     branch: &'p str,
     simulation: &'p Simulation,
     runner: &'r mut Runner<'a>,
+    /// What git writes to, in a temporary worktree.
+    held: Option<&'p Path>,
     /// What a rebase has made of each commit that it replayed.
     copied: HashMap<Oid, Oid>,
     /// The commits that a rebase dropped as empty, by what they were before this run.
@@ -508,7 +544,7 @@ impl Run<'_, '_, '_> {
     }
 
     fn shown(&mut self, command: Command) -> Result<bool> {
-        shown(command, &mut *self.runner.show)
+        shown(command, &mut *self.runner.show, self.held)
     }
 
     /// Git that fails in the middle of a checkout, such as for a filter that does, leaves files

@@ -187,11 +187,12 @@ impl<'a> Report<'a> {
     }
 
     /// The document of one branch of `--all`, which was worked on in `worktree`.
-    pub(crate) fn entry(&self, worktree: Option<String>) -> Document<'_> {
+    pub(crate) fn entry(&self, worktree: Option<String>, kept: Option<String>) -> Document<'_> {
         Document {
             schema: None,
             unfetched: None,
             worktree: Some(worktree),
+            kept: Some(kept),
             ..self.document()
         }
     }
@@ -245,6 +246,7 @@ impl<'a> Report<'a> {
             settle: plan.choices.iter().flatten().map(settling).collect(),
             unfetched: Some(problems(self.unfetched)),
             worktree: None,
+            kept: None,
         }
     }
 
@@ -401,6 +403,9 @@ pub(crate) struct Document<'a> {
     /// Where the branch was worked on, only of a branch of `--all`.
     #[serde(skip_serializing_if = "absent")]
     worktree: Option<Option<String>>,
+    /// A temporary worktree that was not removed, only of a branch of `--all`.
+    #[serde(skip_serializing_if = "absent")]
+    kept: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -564,6 +569,7 @@ fn reason(skip: &Skip) -> &'static str {
         Skip::NeedsLease { .. } => "needs-lease",
         Skip::BuiltOn(_) => "built-on-skipped",
         Skip::EachOthersBase(_) => "each-others-base",
+        Skip::AtWork(_) => "still-at-work",
         Skip::Locked(_) => "locked-worktree",
         Skip::Missing(_) => "missing-worktree",
         Skip::Submodules => "submodules",

@@ -832,6 +832,18 @@ fn a_left_worktree_that_holds_something_stays() {
 }
 
 #[test]
+fn a_left_worktree_that_is_marked_as_kept_stays_although_nothing_shows_why() {
+    let fixture = stack();
+    let left = left_behind(&fixture, true);
+    fs::write(left.parent().expect("run").join("catchup-1-1.keep"), "").expect("write");
+
+    let ran = run(&fixture, MERGE);
+
+    assert_eq!(ran.skip("one"), &Skip::Elsewhere(left.clone()));
+    assert!(left.exists());
+}
+
+#[test]
 fn the_worktree_of_a_run_that_is_going_and_those_of_the_user_stay() {
     let fixture = stack();
     let going = left_behind(&fixture, true);
@@ -956,4 +968,477 @@ fn what_is_built_on_a_branch_that_is_not_pushed_is_not_pushed() {
         &["for-each-ref", "refs/heads/o*", "refs/heads/t*"],
     );
     assert!(remote.contains(&now), "{now}");
+}
+
+/// Git that a killed run had started holds the busy file of its worktree.
+fn still_writing(path: &std::path::Path) -> fs::File {
+    let mut busy = path.as_os_str().to_os_string();
+    busy.push(".busy");
+    let file = fs::File::open(busy).expect("busy");
+    file.lock_shared().expect("locked");
+    file
+}
+
+#[test]
+fn a_worktree_that_git_still_works_in_after_its_run_died_is_left_alone() {
+    for rebasing in [false, true] {
+        let fixture = stack();
+        let left = left_behind(&fixture, true);
+        if rebasing {
+            // As a rebase that is at work: the worktree is not on the branch then.
+            fixture.git_in(
+                &left,
+                &[
+                    "-c",
+                    "sequence.editor=sed -i.bak s/^pick/edit/",
+                    "rebase",
+                    "-q",
+                    "-i",
+                    "HEAD~1",
+                ],
+            );
+        }
+        let git = still_writing(&left);
+        let before = state(&fixture);
+
+        for how in [DRY, MERGE] {
+            let ran = run(&fixture, how);
+
+            assert_eq!(ran.skip("one"), &Skip::AtWork(left.clone()), "{rebasing}");
+            assert!(matches!(ran.skip("two"), Skip::BuiltOn(_)));
+            assert!(left.exists());
+        }
+        assert_eq!(state(&fixture), before);
+        drop(git);
+
+        let ran = run(&fixture, MERGE);
+
+        ran.done("one");
+        assert!(!left.exists());
+        assert_no_temporary(&fixture);
+    }
+}
+
+#[test]
+fn a_branch_that_git_takes_for_an_option_or_shares_with_a_tag() {
+    let fixture = fixture();
+    on_branch(&fixture, "feat", "main", "f");
+    main_moves(&fixture, "base", "b");
+    // Porcelain refuses such a name; `git worktree add` checks out a commit for it.
+    fixture.git(&["update-ref", "refs/heads/-x", "feat"]);
+    fixture.git(&["config", "branch.-x.base", "main"]);
+    fixture.git(&["tag", "feat", "main"]);
+    let odd = rev(&fixture, "refs/heads/-x");
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("feat");
+    assert!(has(&fixture, "refs/heads/feat", "origin/main"));
+    assert!(
+        matches!(ran.skip("-x"), Skip::NoWorktree(_)),
+        "{:?}",
+        ran.of("-x")
+    );
+    assert_eq!(rev(&fixture, "refs/heads/-x"), odd);
+    assert_eq!(ran.of("-x").kept, None);
+    assert_no_temporary(&fixture);
+}
+
+#[test]
+fn a_parent_that_somebody_else_moves_after_it_was_caught_up_leaves_its_child() {
+    let fixture = stack();
+    let two = rev(&fixture, "two");
+    // The hook of the merge in `two` moves `one`, which is done, and `three`, which is not.
+    hook(
+        &fixture,
+        "post-merge",
+        "test \"$(git symbolic-ref --short HEAD)\" != one || git branch -q -f three main",
+    );
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("one");
+    ran.done("two");
+    assert_eq!(ran.skip("three"), &Skip::Moved("three".to_string()));
+    assert_eq!(rev(&fixture, "three"), rev(&fixture, "main"));
+    assert_ne!(rev(&fixture, "two"), two);
+}
+
+#[test]
+fn a_child_of_a_parent_that_moved_under_the_run_is_left() {
+    let fixture = stack();
+    on_branch(&fixture, "zed", "one", "z");
+    let zed = rev(&fixture, "zed");
+    // While `two` is caught up, somebody takes `one` away from where the run left it.
+    hook(
+        &fixture,
+        "post-merge",
+        "test \"$(git symbolic-ref --short HEAD)\" != two || git update-ref refs/heads/one main",
+    );
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("one");
+    ran.done("two");
+    assert_eq!(ran.skip("zed"), &Skip::Moved("one".to_string()));
+    assert_eq!(rev(&fixture, "zed"), zed);
+}
+
+#[test]
+fn a_run_for_one_branch_that_is_at_work_keeps_that_branch() {
+    let fixture = stack();
+    on_branch(&fixture, "beside", "main", "4");
+    fixture.git(&["switch", "-q", "one"]);
+    let single =
+        fs::File::create(fixture.work.join(".git/workpot-git-catchup.lock")).expect("lock");
+    single.try_lock().expect("locked");
+    let one = rev(&fixture, "one");
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("beside");
+    let outcome = &ran.of("one").outcome;
+    assert!(matches!(outcome, Some(Outcome::Stale(_))), "{outcome:?}");
+    assert!(matches!(ran.skip("two"), Skip::BuiltOn(_)));
+    assert_eq!(rev(&fixture, "one"), one);
+}
+
+#[test]
+fn a_run_again_after_one_that_was_stopped_between_two_pushes() {
+    let fixture = stack();
+    let how = How {
+        push: true,
+        rebase: Some(true),
+        dry_run: false,
+    };
+    let first = on_remote(&fixture, "one");
+    // Stops once `one` has been pushed.
+    let ran = run_stopping(&fixture, how, &|| on_remote(&fixture, "one") != first);
+    assert_eq!(ran.done("one"), &Pushed::Done);
+    assert_eq!(ran.skip("two"), &Skip::Stopped);
+
+    let ran = run(&fixture, how);
+
+    for name in ["one", "two", "three"] {
+        ran.done(name);
+        assert_eq!(on_remote(&fixture, name), rev(&fixture, name), "{name}");
+    }
+    assert_eq!(subjects(&fixture, "origin/main..three"), ["3", "2", "1"]);
+    assert_eq!(subjects(&fixture, "one..two"), ["2"]);
+}
+
+#[test]
+fn a_worktree_is_kept_when_the_branch_cannot_be_taken_back() {
+    let fixture = stack();
+    hook(&fixture, "post-merge", "git checkout -q --detach");
+
+    let ran = run(&fixture, MERGE);
+
+    let said = ran.of("one");
+    let Some(Outcome::Failed(failure)) = &said.outcome else {
+        panic!("{said:?}");
+    };
+    assert!(
+        matches!(failure.restored, Restored::Left { .. }),
+        "{failure:?}"
+    );
+    let kept = said.kept.clone().expect("kept");
+    assert!(kept.join("base").exists());
+    assert!(matches!(ran.skip("two"), Skip::BuiltOn(_)));
+
+    let repo = Repo::discover(&fixture.work).expect("repo");
+    assert_eq!(
+        remove_left_worktrees(&repo).expect("left"),
+        std::slice::from_ref(&kept)
+    );
+    fs::remove_file(fixture.work.join(".git/hooks/post-merge")).expect("hook");
+    run(&fixture, MERGE);
+    assert!(kept.join("base").exists(), "the next run leaves it too");
+}
+
+#[test]
+fn a_wish_to_stop_while_the_worktree_is_made() {
+    let fixture = stack();
+    let marker = fixture.dir.path().join("made");
+    hook(
+        &fixture,
+        "post-checkout",
+        &format!("touch '{}'", marker.display()),
+    );
+    let tips = fixture.git(&["for-each-ref", "refs/heads"]);
+
+    let ran = run_stopping(&fixture, MERGE, &|| marker.exists());
+
+    let Some(Outcome::Failed(failure)) = &ran.of("one").outcome else {
+        panic!("{:?}", ran.of("one"));
+    };
+    assert_eq!(failure.why, "stopped");
+    assert_eq!(ran.skip("two"), &Skip::Stopped);
+    assert_eq!(fixture.git(&["for-each-ref", "refs/heads"]), tips);
+    assert_no_temporary(&fixture);
+}
+
+#[test]
+fn a_relative_hooks_folder_that_is_tracked_runs_in_a_temporary_worktree() {
+    let fixture = fixture();
+    let ran_in = fixture.dir.path().join("ran-in");
+    let hooks = fixture.work.join("tools/hooks");
+    fs::create_dir_all(&hooks).expect("folder");
+    let script = hooks.join("pre-merge-commit");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\npwd > '{}'\n", ran_in.display()),
+    )
+    .expect("write");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    fixture.git(&["add", "tools"]);
+    fixture.git(&["commit", "-q", "-m", "hooks"]);
+    fixture.git(&["push", "-q", "origin", "main"]);
+    on_branch(&fixture, "feat", "main", "f");
+    fixture.git(&["config", "core.hooksPath", "./tools/hooks"]);
+    main_moves(&fixture, "base", "b");
+
+    run(&fixture, MERGE).done("feat");
+
+    let ran_in = fs::read_to_string(ran_in).expect("the hook ran");
+    assert!(ran_in.contains("workpot-git-catchup"), "{ran_in}");
+}
+
+#[test]
+fn a_parent_that_was_only_on_the_remote_and_that_this_fetch_prunes() {
+    let fixture = fixture();
+    on_branch(&fixture, "parent", "main", "p");
+    on_branch(&fixture, "child", "parent", "c");
+    fixture.git(&["branch", "-q", "-D", "parent"]);
+    squash_on_host(&fixture, "parent");
+
+    let ran = run(&fixture, REBASE);
+
+    ran.done("child");
+    assert_eq!(subjects(&fixture, "origin/main..child"), ["c"]);
+}
+
+#[test]
+fn a_child_of_the_remote_branch_of_a_parent_gets_what_this_run_pushed() {
+    for rebase in [None, Some(true)] {
+        let fixture = stack();
+        fixture.git(&["config", "branch.two.base", "origin/one"]);
+        let how = How {
+            push: true,
+            rebase,
+            dry_run: false,
+        };
+
+        let ran = run(&fixture, how);
+
+        assert_eq!(ran.done("one"), &Pushed::Done);
+        ran.done("two");
+        assert!(has(&fixture, "two", "one"), "{rebase:?}");
+        assert!(has(&fixture, "two", "origin/main"), "{rebase:?}");
+        if rebase.is_some() {
+            assert_eq!(subjects(&fixture, "one..two"), ["2"]);
+        }
+    }
+}
+
+#[test]
+fn submodules_that_are_only_known_from_the_git_directory() {
+    let fixture = stack();
+    let module = fixture.work.join(".git/modules/x");
+    fs::create_dir_all(module).expect("folder");
+
+    let ran = run(&fixture, MERGE);
+
+    assert_eq!(ran.skip("one"), &Skip::Submodules);
+    assert_no_temporary(&fixture);
+}
+
+#[test]
+fn settings_that_a_temporary_worktree_would_not_have_skip_the_branch() {
+    let fixture = fixture();
+    on_branch(&fixture, "feat", "main", "f");
+    main_moves(&fixture, "base", "b");
+    let other = fixture.dir.path().join("here-only");
+    fs::write(&other, "[user]\n\temail = here@example.com\n").expect("write");
+    // Matches the git directory of the main worktree, and no other.
+    let git_dir = fs::canonicalize(fixture.work.join(".git")).expect("path");
+    fixture.git(&[
+        "config",
+        &format!("includeIf.gitdir:{}.path", git_dir.display()),
+        other.to_str().expect("UTF-8"),
+    ]);
+    fixture.git(&["config", "--add", "user.email", "test@example.com"]);
+    let feat = rev(&fixture, "feat");
+
+    let ran = run(&fixture, MERGE);
+
+    assert!(
+        matches!(ran.skip("feat"), Skip::NoWorktree(_)),
+        "{:?}",
+        ran.of("feat")
+    );
+    assert_eq!(rev(&fixture, "feat"), feat);
+    assert_no_temporary(&fixture);
+}
+
+#[test]
+fn settings_of_one_worktree_and_filters_in_a_temporary_worktree() {
+    let fixture = fixture();
+    fs::write(fixture.work.join(".gitattributes"), "*.txt filter=case\n").expect("write");
+    fixture.git(&["config", "filter.case.clean", "tr A-Z a-z"]);
+    fixture.git(&["config", "filter.case.smudge", "tr a-z A-Z"]);
+    fixture.git(&["config", "filter.case.required", "true"]);
+    fixture.git(&["add", ".gitattributes"]);
+    fixture.git(&["commit", "-q", "-m", "attributes"]);
+    fixture.git(&["push", "-q", "origin", "main"]);
+    on_branch(&fixture, "feat", "main", "mine.txt");
+    fixture.git(&["config", "extensions.worktreeConfig", "true"]);
+    fixture.git(&["config", "--worktree", "workpot.test", "here"]);
+    main_moves(&fixture, "theirs.txt", "text\n");
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("feat");
+    assert_eq!(fixture.git(&["cat-file", "-p", "feat:theirs.txt"]), "text");
+    assert_eq!(
+        fixture.git(&["cat-file", "-p", "feat:mine.txt"]),
+        "mine.txt"
+    );
+    let own = fixture.git(&["diff", "--name-only", "origin/main", "feat"]);
+    assert_eq!(own, "mine.txt");
+    assert_no_temporary(&fixture);
+}
+
+#[test]
+fn a_bare_repository_with_linked_worktrees() {
+    let fixture = stack();
+    let root = fixture.dir.path().to_path_buf();
+    fixture.git_in(&root, &["clone", "-q", "--bare", "work", "bare.git"]);
+    let bare = root.join("bare.git");
+    fixture.git_in(&bare, &["remote", "set-url", "origin", "../remote.git"]);
+    fixture.git_in(
+        &bare,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    fixture.git_in(&bare, &["fetch", "-q"]);
+    fixture.git_in(&bare, &["remote", "set-head", "origin", "main"]);
+    fixture.git_in(&bare, &["worktree", "add", "-q", "../of-one", "one"]);
+    let linked = Fixture {
+        work: root.join("of-one"),
+        remote: fixture.remote.clone(),
+        dir: fixture.dir,
+    };
+
+    let ran = run(&linked, MERGE);
+
+    for name in ["one", "two", "three"] {
+        ran.done(name);
+    }
+    assert_eq!(ran.of("one").place, Some(Place::Current));
+    assert_eq!(ran.of("two").place, Some(Place::Temporary));
+    assert!(has(&linked, "three", "origin/main"));
+}
+
+#[test]
+fn a_ref_that_cannot_be_read_could_be_the_base_of_any_branch() {
+    let fixture = stack();
+    let gone = "1111111111111111111111111111111111111111\n";
+    fs::write(fixture.work.join(".git/refs/heads/broken"), gone).expect("write");
+
+    let ran = run(&fixture, MERGE);
+
+    assert!(matches!(ran.skip("broken"), Skip::Unjudged(_)));
+    // It could be a base of any of them, so none of them is moved.
+    for name in ["two", "three"] {
+        assert_eq!(ran.skip(name), &Skip::Ambiguous, "{name}");
+    }
+}
+
+#[test]
+fn the_current_worktree_in_the_middle_of_a_rebase() {
+    let fixture = stack();
+    fixture.git(&["switch", "-q", "one"]);
+    fixture.git(&[
+        "-c",
+        "sequence.editor=sed -i.bak s/^pick/edit/",
+        "rebase",
+        "-q",
+        "-i",
+        "HEAD~1",
+    ]);
+    let one = rev(&fixture, "one");
+
+    let ran = run(&fixture, MERGE);
+
+    assert_eq!(ran.skip("one"), &Skip::InProgress("rebase"));
+    assert!(matches!(ran.skip("two"), Skip::BuiltOn(_)));
+    assert_eq!(rev(&fixture, "one"), one);
+    assert!(fixture.work.join(".git/rebase-merge").exists());
+}
+
+#[test]
+fn the_address_in_author_email_counts_as_the_users() {
+    let fixture = fixture();
+    fixture.git(&["switch", "-q", "-c", "as-author", "main"]);
+    fixture.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "--author",
+        "T <author@example.com>",
+        "-m",
+        "mine",
+    ]);
+    fixture.git(&["switch", "-q", "main"]);
+    assert_eq!(run(&fixture, DRY).left("as-author"), Excluded::Others);
+
+    fixture.git(&["config", "author.email", "author@example.com"]);
+
+    assert_eq!(run(&fixture, DRY).names(), ["as-author"]);
+}
+
+#[test]
+fn a_current_worktree_without_commits_is_no_hindrance() {
+    let fixture = stack();
+    fixture.git(&["switch", "-q", "--orphan", "empty"]);
+
+    let ran = run(&fixture, MERGE);
+
+    ran.done("three");
+    assert_eq!(fixture.git(&["symbolic-ref", "HEAD"]), "refs/heads/empty");
+}
+
+#[test]
+fn the_checks_of_one_branch_hold_in_each_worktree() {
+    let fixture = fixture();
+    on_branch(&fixture, "ignored", "main", "i");
+    on_branch(&fixture, "hidden", "main", "h");
+    let folder = worktree(&fixture, "wt", "ignored");
+    fs::write(fixture.work.join(".git/info/exclude"), "secret\n").expect("write");
+    fs::write(folder.join("secret"), "mine").expect("write");
+    fixture.git(&["switch", "-q", "hidden"]);
+    fixture.git(&["update-index", "--assume-unchanged", "h"]);
+    fs::write(fixture.work.join("h"), "mine").expect("write");
+    main_moves(&fixture, "secret", "theirs");
+    let tips = fixture.git(&["for-each-ref", "refs/heads"]);
+
+    let ran = run(&fixture, MERGE);
+
+    let skip = ran.skip("ignored");
+    assert!(matches!(skip, Skip::InTheWay(_)), "{skip:?}");
+    let skip = ran.skip("hidden");
+    assert!(matches!(skip, Skip::Hidden(_)), "{skip:?}");
+    assert_eq!(fixture.git(&["for-each-ref", "refs/heads"]), tips);
+    assert_eq!(
+        fs::read_to_string(folder.join("secret")).expect("read"),
+        "mine"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.work.join("h")).expect("read"),
+        "mine"
+    );
 }

@@ -176,6 +176,11 @@ impl fmt::Display for Skip {
                 "{} are each other's base; set branch.<name>.base of one of them, without the other",
                 branches(names)
             ),
+            Self::AtWork(folder) => write!(
+                f,
+                "git that a killed run had started is still at work on it, in {}; run again when that has ended",
+                printable_line(&folder.to_string_lossy())
+            ),
             Self::Locked(folder) => write!(
                 f,
                 "its worktree is locked: {}",

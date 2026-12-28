@@ -7,7 +7,7 @@ use crate::branches::{Branches, LocalBranch, RemoteBranch};
 use crate::leftovers::{self, Label};
 use crate::refs::{HEADS, REMOTES, remotes, split_remote};
 use crate::repo::{Repo, stdout_of};
-use crate::{Oid, Result};
+use crate::{Error, Oid, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Why a branch is not worked on, which is no failure.
@@ -200,6 +200,8 @@ struct Graph<'a> {
     remotes: Vec<String>,
     /// The names of the direct bases of a branch.
     direct: HashMap<String, Vec<String>>,
+    /// The branches, of those only passed through, whose bases cannot be read, and why.
+    unreadable: BTreeMap<String, String>,
 }
 
 impl<'a> Graph<'a> {
@@ -211,6 +213,7 @@ impl<'a> Graph<'a> {
             finder,
             remotes: remotes(repo)?,
             direct: HashMap::new(),
+            unreadable: BTreeMap::new(),
         })
     }
 
@@ -241,6 +244,7 @@ impl<'a> Graph<'a> {
         for (name, candidate) in candidates.iter_mut() {
             candidate.under = self.under(name);
         }
+        block_unreadable(candidates, &self.unreadable);
         self.cycles(candidates);
     }
 
@@ -292,8 +296,10 @@ impl<'a> Graph<'a> {
             };
             let bases = match self.finder.find(&revision, &[]) {
                 Ok(found) => self.bases_in(&found),
+                // One that the fetch has pruned stays where it was: nothing has to come first.
+                Err(Error::UnknownRevision(_)) => Vec::new(),
                 Err(e) => {
-                    log::warn!("cannot look for the bases of {revision}: {e}");
+                    self.unreadable.insert(name.clone(), e.to_string());
                     Vec::new()
                 }
             };
@@ -339,6 +345,24 @@ impl<'a> Graph<'a> {
     }
 }
 
+/// Skip what is built on a branch whose bases cannot be read: what it is built on is not all
+/// known, so nor is what has to come before it.
+fn block_unreadable(
+    candidates: &mut BTreeMap<String, Candidate>,
+    unreadable: &BTreeMap<String, String>,
+) {
+    for candidate in candidates.values_mut() {
+        let unknown = unreadable
+            .iter()
+            .find(|(below, _)| candidate.under.contains(*below));
+        if let (None, Some((below, why))) = (&candidate.blocked, unknown) {
+            candidate.blocked = Some(Skip::Unjudged(format!(
+                "the bases of {below}, which it is built on, cannot be read: {why}"
+            )));
+        }
+    }
+}
+
 /// Each after all candidates below it, and by name otherwise.
 fn ordered(mut waiting: BTreeMap<String, Candidate>) -> Vec<Candidate> {
     let mut ordered = Vec::new();
@@ -361,4 +385,30 @@ fn ordered(mut waiting: BTreeMap<String, Candidate>) -> Vec<Candidate> {
         ordered.extend(waiting.remove(&next));
     }
     ordered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `git` gives no such error for the bases of a branch and not for those built on it.
+    #[test]
+    fn what_is_built_on_a_branch_whose_bases_cannot_be_read_is_blocked() {
+        let mut candidates = BTreeMap::new();
+        for (name, under) in [("above", "passed"), ("beside", "main")] {
+            let mut one = candidate(name, Oid::ZERO_SHA1);
+            one.under.insert(under.to_string());
+            candidates.insert(name.to_string(), one);
+        }
+        let unreadable = BTreeMap::from([("passed".to_string(), "broken".to_string())]);
+
+        block_unreadable(&mut candidates, &unreadable);
+
+        let why = "the bases of passed, which it is built on, cannot be read: broken";
+        assert_eq!(
+            candidates["above"].blocked,
+            Some(Skip::Unjudged(why.to_string()))
+        );
+        assert_eq!(candidates["beside"].blocked, None);
+    }
 }

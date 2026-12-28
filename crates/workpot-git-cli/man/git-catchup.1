@@ -91,9 +91,16 @@ to the branch being taken back.
 Such a branch is skipped when the repository has submodules, and when a relative
 .B core.hooksPath
 has hooks that a fresh checkout does not have.
+It is skipped as well when git has other settings in the temporary worktree, as with
+.B includeIf
+"gitdir:" or
+.B git config \-\-worktree;
+a dry run cannot see that.
 A temporary worktree is kept, and named, when its branch cannot be taken back.
 The next run removes one that a crash has left, unless it holds something that
 was changed after its run was done with it.
+When a run is killed while the git that it started goes on, the next run skips that
+branch and says so, until git has ended.
 .PP
 With
 .B \-\-push

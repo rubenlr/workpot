@@ -119,6 +119,9 @@ pub enum Skip {
     BuiltOn(Vec<String>),
     /// These branches are each other's base.
     EachOthersBase(Vec<String>),
+    /// Git that a run which was killed had started still works on it, in this temporary
+    /// worktree.
+    AtWork(PathBuf),
     /// Its worktree, in this folder, is locked.
     Locked(PathBuf),
     /// Its worktree is not there any more.

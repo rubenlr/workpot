@@ -636,6 +636,36 @@ fn docs_and_code_name_the_same_json_keys_and_values() {
         written("source: match", "},")
     );
 
+    // Why a branch of `--all` is left alone, and the keys around the branches.
+    let all = include_str!("../src/bin/git-catchup/all.rs");
+    let why = quoted(part(all, "fn why", "\n}\n"), '"');
+    // The words for text have spaces, or are the value itself.
+    let left: BTreeSet<&str> = why.into_iter().filter(|word| !word.contains(' ')).collect();
+    assert_eq!(
+        quoted(part(row("`left_alone`"), "`reason` (", ")"), '`'),
+        left
+    );
+    for field in part(all, "struct All", "fn left(")
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter_map(|line| line.split_once(':'))
+    {
+        let documented = docs.contains(&format!("`{}`", field.0));
+        assert!(documented, "{} is not in the docs", field.0);
+    }
+
+    // And the docs name no key that the code does not write.
+    let keys = docs
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .filter_map(|line| line.split('|').nth(1))
+        .flat_map(|cell| quoted(cell, '`'));
+    for key in keys {
+        let field = format!("\n    {key}: ");
+        let written = code.contains(&field) || all.contains(&field);
+        assert!(written, "{key} is not written");
+    }
+
     // Every key of every object.
     let named: BTreeSet<&str> = docs
         .lines()
@@ -1166,30 +1196,125 @@ fn a_signal_takes_back_the_branch_in_a_temporary_worktree_and_removes_it() {
     }
 }
 
-/// A run that is killed leaves its worktree; the next one removes it.
+/// Git that a killed run had started goes on: its worktree is left to it. Once it has ended,
+/// the next run removes the worktree.
 #[test]
-fn the_next_run_removes_what_a_killed_run_left() {
+fn the_next_run_leaves_the_git_of_a_killed_run_to_end_and_then_removes_its_worktree() {
     let repo = stacked();
+    let release = repo.dir.path().join("release");
     hook(
         &repo,
         "pre-merge-commit",
-        "kill -KILL $(ps -o ppid= -p $PPID); sleep 0.3",
+        &format!(
+            "kill -KILL $(ps -o ppid= -p $PPID); i=0; \
+             while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+            release.display()
+        ),
     );
+    let tips = repo.git(&["for-each-ref", "refs/heads"]);
     let killed = in_a_group(&repo)
         .arg("--all")
         .stdin(Stdio::null())
         .output()
         .expect("run");
     assert_eq!(killed.status.signal(), Some(libc::SIGKILL));
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let said = report(&stdout);
+    assert_eq!(
+        said["branches"][0]["skipped"]["reason"], "still-at-work",
+        "{stdout}"
+    );
+    assert_eq!(said["branches"][1]["skipped"]["reason"], "built-on-skipped");
+    assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
     let listed = repo.git(&["worktree", "list"]);
     assert!(listed.contains("workpot-git-catchup"), "{listed}");
-    fs::remove_file(repo.work.join(".git/hooks/pre-merge-commit")).expect("hook");
-    // The hook that was running still holds nothing of the run.
-    std::thread::sleep(Duration::from_millis(500));
 
+    fs::write(&release, "").expect("release");
+    wait_until_git_has_ended(&repo);
+    fs::remove_file(repo.work.join(".git/hooks/pre-merge-commit")).expect("hook");
     let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
 
     assert_eq!(code, 0, "{stdout}{stderr}");
+    let listed = repo.git(&["worktree", "list"]);
+    assert!(!listed.contains("workpot-git-catchup"), "{listed}");
+}
+
+/// Until nothing holds a busy file of a temporary worktree.
+fn wait_until_git_has_ended(repo: &Fixture) {
+    let root = repo.work.join(".git/workpot-git-catchup-worktrees");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let held = || {
+        let runs = fs::read_dir(&root).expect("runs").filter_map(Result::ok);
+        runs.filter_map(|run| fs::read_dir(run.path()).ok())
+            .flat_map(|files| files.filter_map(Result::ok))
+            .filter(|file| file.path().extension().is_some_and(|end| end == "busy"))
+            .any(|file| fs::File::open(file.path()).is_ok_and(|file| file.try_lock().is_err()))
+    };
+    while held() {
+        assert!(Instant::now() < deadline, "git did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn all_says_in_json_which_temporary_worktree_it_kept() {
+    let repo = stacked();
+    hook(&repo, "post-merge", "git checkout -q --detach");
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let said = report(&stdout);
+    let kept = said["branches"][0]["kept"].as_str().expect("kept");
+    assert!(kept.contains("workpot-git-catchup-worktrees"), "{kept}");
+    assert!(stderr.contains("is kept"), "{stderr}");
+    assert_eq!(said["branches"][1]["kept"], json!(null));
+}
+
+#[test]
+fn all_without_a_fetch_uses_what_was_fetched_before() {
+    let repo = stacked();
+    let tips = repo.git(&["for-each-ref", "refs/heads", "refs/remotes"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--no-fetch"]));
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.starts_with("up to date: one, two\n"), "{stdout}");
+    assert_eq!(
+        repo.git(&["for-each-ref", "refs/heads", "refs/remotes"]),
+        tips
+    );
+}
+
+#[test]
+fn a_signal_while_git_makes_the_temporary_worktree_removes_it() {
+    let repo = stacked();
+    let tips = repo.git(&["for-each-ref", "refs/heads"]);
+    hook(
+        &repo,
+        "post-checkout",
+        // The hook outlives the signal, so that macOS goes on to deliver it to the others.
+        "trap : INT; kill -INT -$(ps -o pgid= -p $PPID | tr -d ' '); sleep 1",
+    );
+
+    let (_master, terminal) = pseudo_terminal();
+
+    let output = in_a_group(&repo)
+        .arg("--all")
+        .stdin(terminal)
+        .output()
+        .expect("run");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.signal(), Some(libc::SIGINT), "{stdout}");
+    assert!(
+        stdout.contains("skipped one: the run was stopped"),
+        "{stdout}"
+    );
+    assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
     let listed = repo.git(&["worktree", "list"]);
     assert!(!listed.contains("workpot-git-catchup"), "{listed}");
 }

@@ -49,6 +49,10 @@ pub(super) fn find(
     holders.retain(|one| one.branch.as_deref().is_some_and(named));
     let Some(holder) = holders.first() else {
         return Ok(match checks::elsewhere(repo, name)? {
+            // In the middle of a rebase the worktree is not on the branch.
+            Some(folder) if worktree::temporary(repo, &folder)? == Some(Temporary::AtWork) => {
+                Err(Skip::AtWork(folder))
+            }
             Some(folder) => Err(Skip::Elsewhere(folder)),
             None => Ok(Place::Temporary),
         });
@@ -61,6 +65,7 @@ pub(super) fn find(
     }
     match worktree::temporary(repo, &folder)? {
         Some(Temporary::Abandoned) if dry_run => return Ok(Ok(Place::Temporary)),
+        Some(Temporary::AtWork) => return Ok(Err(Skip::AtWork(folder))),
         Some(_) => return Ok(Err(Skip::Elsewhere(folder))),
         None => {}
     }

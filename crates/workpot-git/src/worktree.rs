@@ -4,8 +4,10 @@
 //! Temporary worktrees are in `workpot-git-catchup-worktrees` of the common git directory, which
 //! only its owner can read. Each run has a folder of its own there, with a lock that it holds
 //! until it ends and that the system drops when it dies. Only what is in that folder is ever
-//! removed. `<worktree>.busy` beside a worktree says that git may have left it half done;
-//! `<worktree>.keep` that it holds something that must not be lost.
+//! removed. `<worktree>.busy` beside a worktree says that git may have left it half done. Git
+//! writes what it prints to that file, so it, and all that it starts, holds it locked as long as
+//! it runs, also after its `catchup` was killed. `<worktree>.keep` says that the worktree holds
+//! something that must not be lost.
 
 use crate::repo::{Repo, stdout_of};
 use crate::unattended::{forbid_questions, git_in, prepare_git_command};
@@ -76,6 +78,8 @@ const KEEP: &str = "keep";
 pub(crate) enum Temporary {
     /// Its run is still going, or that cannot be told.
     InUse,
+    /// Its run has died, and git that it started still works there.
+    AtWork,
     /// Its run has died, and nothing in it is lost by removing it.
     Abandoned,
     /// Its run has died or given it up, and it holds something.
@@ -122,6 +126,21 @@ fn dead(run: &Path) -> Option<File> {
     }
 }
 
+/// Whether git, or a hook, still has the busy marker open as its output.
+fn at_work(marker: &Path) -> bool {
+    File::open(marker).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+/// Whether git still works in any worktree of a run.
+fn run_at_work(run: &Path) -> bool {
+    std::fs::read_dir(run).is_ok_and(|entries| {
+        entries
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.path())
+            .any(|path| path.extension().is_some_and(|end| end == BUSY) && at_work(&path))
+    })
+}
+
 /// Whether a worktree of a run that has ended can go without a loss.
 fn can_go(worktree: &Path) -> bool {
     if marker(worktree, KEEP).exists() {
@@ -148,6 +167,8 @@ pub(crate) fn temporary(repo: &Repo, path: &Path) -> Result<Option<Temporary>> {
     };
     Ok(Some(if run.exists() && dead(&run).is_none() {
         Temporary::InUse
+    } else if at_work(&marker(path, BUSY)) {
+        Temporary::AtWork
     } else if can_go(path) {
         Temporary::Abandoned
     } else {
@@ -248,6 +269,10 @@ pub(crate) fn remove_left(repo: &Repo) -> Result<Vec<PathBuf>> {
         let Some(_lock) = dead(&run) else {
             continue;
         };
+        // Nothing of it is touched while git works there: a later run does.
+        if run_at_work(&run) {
+            continue;
+        }
         let mut stays = false;
         for worktree in &registered {
             if run_of(&root, &worktree.path).as_ref() != Some(&run) {
@@ -313,13 +338,14 @@ impl Temporaries {
         at_terminal: bool,
     ) -> Result<(Command, Checkout)> {
         let path = self.folder(repo)?;
-        File::create(marker(&path, BUSY))?;
+        let checkout = Checkout { path };
+        File::create(checkout.busy())?;
         let mut command = worktree_command(repo, at_terminal)?;
         command
             .args(["add", "--quiet", "--"])
-            .arg(&path)
+            .arg(&checkout.path)
             .arg(branch);
-        Ok((command, Checkout { path }))
+        Ok((command, checkout))
     }
 }
 
@@ -338,6 +364,23 @@ pub(crate) struct Checkout {
 }
 
 impl Checkout {
+    /// The file that git is given as its output while it works here.
+    pub(crate) fn busy(&self) -> PathBuf {
+        marker(&self.path, BUSY)
+    }
+
+    /// Remove a worktree that git made, and that nothing is to be done in.
+    pub(crate) fn discard(self, repo: &Repo) -> Option<PathBuf> {
+        self.settled();
+        match remove(repo, &self.path) {
+            Ok(()) => None,
+            Err(e) => {
+                log::warn!("cannot remove {}: {e}", self.path.display());
+                Some(self.path)
+            }
+        }
+    }
+
     /// What was done in it has ended.
     pub(crate) fn settled(&self) {
         remove_marker(&marker(&self.path, BUSY));

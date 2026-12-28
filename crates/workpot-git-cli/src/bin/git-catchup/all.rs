@@ -86,7 +86,7 @@ impl<'a> Said<'a> {
             ));
         }
         if self.json {
-            match serde_json::to_value(report.entry(worked_in(branch))) {
+            match serde_json::to_value(report.entry(worked_in(branch), kept(branch))) {
                 Ok(value) => self.documents.push(value),
                 Err(e) => self.broken = self.broken.take().or(Some(e.into())),
             }
@@ -167,6 +167,12 @@ fn hint(branch: &Branch) -> io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The temporary worktree that was not removed, for JSON.
+fn kept(branch: &Branch) -> Option<String> {
+    let folder = branch.kept.as_ref()?;
+    Some(folder.to_string_lossy().into_owned())
 }
 
 /// Where the branch was worked on, for JSON.
