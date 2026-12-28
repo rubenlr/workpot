@@ -18,7 +18,10 @@ impl Entry {
     /// Whether this change made a commit on the branch. A fast-forward does not.
     #[must_use]
     pub fn made_commit(&self) -> bool {
-        let Some((action, result)) = self.message.split_once(": ") else {
+        // Git cuts the space off a line that has nothing after it, as for an empty message.
+        let parts = self.message.split_once(": ");
+        let parts = parts.or_else(|| Some((self.message.strip_suffix(':')?, "")));
+        let Some((action, result)) = parts else {
             return false;
         };
         match action.split(' ').next().unwrap_or_default() {
@@ -126,6 +129,8 @@ mod tests {
         };
         for message in [
             "commit: add a",
+            // A commit with an empty message.
+            "commit:",
             "commit (initial): add a",
             "commit (amend): add a",
             "commit (merge): Merge branch 'a'",

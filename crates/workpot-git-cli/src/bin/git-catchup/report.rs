@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use workpot_git::Oid;
 use workpot_git::base::{Answer, Choice};
 use workpot_git::catchup::{
-    Failure, Note, Outcome, Plan, Push, Pushed, Restored, Skip, Source, Step,
+    Failure, LeftOut, Note, Outcome, Plan, Push, Pushed, Restored, Skip, Source, Step, Why,
 };
 use workpot_git::fetch::Unfetched;
 use workpot_git::unattended::{printable, printable_line, shown_name};
@@ -76,7 +76,7 @@ impl<'a> Report<'a> {
         let out = &mut io::stdout().lock();
         let branch = self.branch();
         if let Some(skip) = &self.plan.skip {
-            return writeln!(out, "skipped {branch}: {skip}");
+            return writeln!(out, "skipped {branch}: {}", self.skip_message(skip));
         }
         match self.outcome {
             None => self.write_planned(out, &branch),
@@ -85,7 +85,21 @@ impl<'a> Report<'a> {
                 let with = failure
                     .with
                     .as_deref()
-                    .map(|with| format!(" while merging {}", shown_name(with)))
+                    .map(|with| {
+                        let step = self.plan.steps.iter().find(|step| step.name == with);
+                        let doing = match step {
+                            Some(Step {
+                                rebase: Some(_),
+                                source: Source::Base,
+                                ..
+                            }) => "rebasing onto",
+                            Some(Step {
+                                rebase: Some(_), ..
+                            }) => "updating from",
+                            _ => "merging",
+                        };
+                        format!(" while {doing} {}", shown_name(with))
+                    })
                     .unwrap_or_default();
                 writeln!(
                     out,
@@ -115,6 +129,9 @@ impl<'a> Report<'a> {
         if self.plan.steps.is_empty() {
             write_up_to_date(out, head)?;
         }
+        for commit in self.left_out() {
+            writeln!(out, "  left out {}", left_out(&commit))?;
+        }
         match pushed {
             Pushed::Done => writeln!(out, "  pushed"),
             Pushed::Failed(why) => writeln!(
@@ -137,11 +154,30 @@ impl<'a> Report<'a> {
         if self.plan.steps.is_empty() {
             write_up_to_date(out, self.plan.start)?;
         }
+        for commit in &self.plan.left_out {
+            writeln!(out, "  would leave out {}", left_out(commit))?;
+        }
         match &self.plan.push {
             Push::NotAsked => Ok(()),
-            push @ Push::To { .. } => writeln!(out, "  would {push}"),
+            push @ (Push::To { .. } | Push::Lease { .. }) => writeln!(out, "  would {push}"),
             push => writeln!(out, "  {push}"),
         }
+    }
+
+    fn skip_message(&self, skip: &Skip) -> String {
+        if self.plan.suggest_rebase {
+            format!("{skip}, or try `git catchup --rebase`")
+        } else {
+            skip.to_string()
+        }
+    }
+
+    /// What a rebase has left out, or for a dry run would: git says only when it runs which
+    /// commits become empty.
+    fn left_out(&self) -> Vec<LeftOut> {
+        let mut all = self.plan.left_out.clone();
+        all.extend(self.plan.emptied());
+        all
     }
 
     fn document(&self) -> Document<'_> {
@@ -174,13 +210,22 @@ impl<'a> Report<'a> {
             notes: plan.notes.iter().map(noted).collect(),
             skipped: plan.skip.as_ref().map(|skip| Skipped {
                 reason: reason(skip),
-                message: skip.to_string(),
+                message: self.skip_message(skip),
             }),
             failure: failure.map(failed),
             push: Pushing {
                 status: push,
                 reason: push_reason,
             },
+            left_out: plan.rebase.then(|| {
+                // What did not happen has left nothing out.
+                let all = match self.outcome {
+                    None => plan.left_out.clone(),
+                    Some(Outcome::Done { .. }) => self.left_out(),
+                    Some(_) => Vec::new(),
+                };
+                all.into_iter().map(left_out_entry).collect()
+            }),
             settle: plan.choices.iter().flatten().map(settling).collect(),
             unfetched: self
                 .unfetched
@@ -200,14 +245,18 @@ impl<'a> Report<'a> {
         let why_not = || Some(self.plan.push.to_string());
         match (&self.plan.push, self.outcome) {
             (_, Some(Outcome::Stale(why))) => ("not-pushed", Some(why.clone())),
-            (Push::To { .. }, None) => ("planned", None),
-            (Push::To { .. }, Some(Outcome::Done { pushed, .. })) => match pushed {
-                Pushed::Done => ("pushed", None),
-                Pushed::Failed(why) => ("failed", Some(why.clone())),
-                Pushed::Not => ("not-pushed", None),
-            },
+            (Push::To { .. } | Push::Lease { .. }, None) => ("planned", None),
+            (Push::To { .. } | Push::Lease { .. }, Some(Outcome::Done { pushed, .. })) => {
+                match pushed {
+                    Pushed::Done => ("pushed", None),
+                    Pushed::Failed(why) => ("failed", Some(why.clone())),
+                    Pushed::Not => ("not-pushed", None),
+                }
+            }
             (Push::UpToDate { .. }, _) => ("up-to-date", None),
-            (Push::To { .. }, Some(Outcome::Failed(_))) => ("not-pushed", None),
+            (Push::To { .. } | Push::Lease { .. }, Some(Outcome::Failed(_))) => {
+                ("not-pushed", None)
+            }
             _ => ("not-pushed", why_not()),
         }
     }
@@ -215,18 +264,48 @@ impl<'a> Report<'a> {
 
 fn planned(step: &Step) -> String {
     let how = how(step);
-    match step.source {
-        Source::Upstream => format!("update from {}{how}", shown_name(&step.name)),
-        Source::Base => format!("merge {}{how}", shown_name(&step.name)),
+    let name = shown_name(&step.name);
+    match (&step.rebase, step.source) {
+        (Some(replay), Source::Upstream) => format!(
+            "update from {name} by rebasing {}",
+            counted(replay.commits.len())
+        ),
+        (Some(replay), Source::Base) => {
+            format!("rebase onto {name} ({})", counted(replay.commits.len()))
+        }
+        (None, Source::Upstream) => format!("update from {name}{how}"),
+        (None, Source::Base) => format!("merge {name}{how}"),
     }
 }
 
 fn done(step: &Step) -> String {
     let how = how(step);
-    match step.source {
-        Source::Upstream => format!("updated from {}{how}", shown_name(&step.name)),
-        Source::Base => format!("merged {}{how}", shown_name(&step.name)),
+    let name = shown_name(&step.name);
+    match (&step.rebase, step.source) {
+        (Some(replay), Source::Upstream) => format!(
+            "updated from {name} by rebasing {}",
+            counted(replay.commits.len())
+        ),
+        (Some(replay), Source::Base) => {
+            format!("rebased onto {name} ({})", counted(replay.commits.len()))
+        }
+        (None, Source::Upstream) => format!("updated from {name}{how}"),
+        (None, Source::Base) => format!("merged {name}{how}"),
     }
+}
+
+fn counted(commits: usize) -> String {
+    let plural = if commits == 1 { "" } else { "s" };
+    format!("{commits} commit{plural}")
+}
+
+fn left_out(commit: &LeftOut) -> String {
+    format!(
+        "{} {}: {}",
+        short_hash(commit.commit),
+        printable_line(&commit.subject),
+        commit.why
+    )
 }
 
 /// What a line of text adds for a step that makes no commit.
@@ -266,6 +345,11 @@ fn write_restored(out: &mut impl Write, restored: &Restored, plan: &Plan) -> io:
     }
 }
 
+/// A key that only a rebase has is left out of the report of a merge.
+fn absent<T>(value: &Option<T>) -> bool {
+    value.is_none()
+}
+
 #[derive(Serialize)]
 struct Document<'a> {
     schema: u32,
@@ -279,6 +363,9 @@ struct Document<'a> {
     failure: Option<Failed<'a>>,
     push: Pushing,
     settle: Vec<Settling<'a>>,
+    /// The commits of the branch that are not in the result, only with `--rebase`.
+    #[serde(skip_serializing_if = "absent")]
+    left_out: Option<Vec<LeftOutEntry>>,
     unfetched: Vec<Problem<'a>>,
 }
 
@@ -291,6 +378,18 @@ struct Merge<'a> {
     commit: String,
     fast_forward: bool,
     done: bool,
+    /// What follows this commit is replayed, only for a rebase.
+    #[serde(skip_serializing_if = "absent")]
+    fork: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    replay: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct LeftOutEntry {
+    commit: String,
+    subject: String,
+    reason: &'static str,
 }
 
 #[derive(Serialize)]
@@ -341,6 +440,23 @@ fn merge(step: &Step, done: bool) -> Merge<'_> {
         commit: step.commit.to_string(),
         fast_forward: step.fast_forward,
         done,
+        fork: step.rebase.as_ref().map(|replay| replay.fork.to_string()),
+        replay: step
+            .rebase
+            .as_ref()
+            .map(|replay| replay.commits.iter().map(ToString::to_string).collect()),
+    }
+}
+
+fn left_out_entry(commit: LeftOut) -> LeftOutEntry {
+    LeftOutEntry {
+        commit: commit.commit.to_string(),
+        subject: commit.subject,
+        reason: match commit.why {
+            Why::Finished => "finished-parent",
+            Why::Rewritten => "rewritten-parent",
+            Why::Empty => "empty",
+        },
     }
 }
 
@@ -404,5 +520,13 @@ fn reason(skip: &Skip) -> &'static str {
         Skip::Unrelated { .. } => "no-common-history",
         Skip::InTheWay(_) => "in-the-way",
         Skip::Conflict { .. } => "conflict",
+        Skip::TargetCommits { .. } => "target-commits",
+        Skip::NoReflog => "no-reflog",
+        Skip::Elsewhere(_) => "checked-out-elsewhere",
+        Skip::SeveralBases(_) => "several-bases",
+        Skip::Merges(_) => "merge-commits",
+        Skip::Uncertain { .. } => "uncertain-commits",
+        Skip::WouldLose { .. } => "would-lose",
+        Skip::NeedsLease { .. } => "needs-lease",
     }
 }

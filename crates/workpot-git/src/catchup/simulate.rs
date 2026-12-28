@@ -72,6 +72,23 @@ impl Simulation {
         Ok(Oid::from_str(String::from_utf8_lossy(&printed).trim())?)
     }
 
+    /// What [`Self::added`] gives for a rebase: from `from` to the new base `onto`, and then for
+    /// each of `commits` that is replayed.
+    pub(super) fn added_by_replay(
+        &self,
+        repo: &Repo,
+        from: Oid,
+        onto: Oid,
+        commits: &[Oid],
+    ) -> Result<Vec<PathBuf>> {
+        let mut incoming = self.added(repo, from, onto)?;
+        for &commit in commits {
+            let parent = repo.history().find_commit(commit)?.parent_id(0)?;
+            incoming.extend(self.added(repo, parent, commit)?);
+        }
+        Ok(incoming)
+    }
+
     /// The files that `new`, a commit or a tree, has and `old` does not, and those that are of
     /// another type there, such as a file where a submodule was: git removes its folder with
     /// everything in it.

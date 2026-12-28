@@ -1,5 +1,5 @@
 //! Brings the current branch up to date: first with its own upstream, then with its top bases,
-//! and then, when asked, pushes it.
+//! and then, when asked, pushes it. Each of the two merges, or rebases when asked.
 //!
 //! What would happen and doing it are two things. [`Session::plan`] records the start, decides
 //! about every step and simulates the merges, and changes nothing in the branch, the index or the
@@ -10,7 +10,11 @@
 //! overwriting anything that is not committed.
 
 mod checks; // The state of the work tree, and what is in the way of a merge.
+mod own; // Which commits are the branch's own, as the reflogs say.
 mod plan; // What would happen.
+mod rebase; // The plan of a rebase: what is replayed and what is left out.
+mod removed;
+mod replay; // A rebase, and the proof that nothing got lost in it.
 mod run; // Doing it.
 mod simulate; // Merges that change nothing.
 mod text; // What is said of a branch that is left alone.
@@ -18,6 +22,8 @@ mod undo; // The way back to the start.
 mod update; // The step from the own upstream.
 
 pub use plan::{Note, Plan, Push, Skip, Source, Step};
+pub use rebase::{LeftOut, Listed, Why};
+pub use replay::Replay;
 pub use run::{Failure, Outcome, Pushed, Runner, execute};
 pub use undo::Restored;
 
@@ -79,7 +85,23 @@ impl Session {
     ///
     /// When the repository cannot be read, or a merge cannot be simulated.
     pub fn plan(self, repo: &Repo, branches: &Branches, request: &Request<'_>) -> Result<Plan> {
-        plan::make(repo, branches, self, request)
+        plan::make(repo, branches, self, request, None)
+    }
+
+    /// As [`Self::plan`], with a rebase in place of each merge. With `force_with_lease` the push
+    /// may replace commits of the upstream that a rebase has rewritten.
+    ///
+    /// # Errors
+    ///
+    /// When the repository cannot be read.
+    pub fn plan_rebase(
+        self,
+        repo: &Repo,
+        branches: &Branches,
+        request: &Request<'_>,
+        force_with_lease: bool,
+    ) -> Result<Plan> {
+        plan::make(repo, branches, self, request, Some(force_with_lease))
     }
 }
 

@@ -1,11 +1,12 @@
 .TH GIT-CATCHUP 1 "" "workpot-git" "Git Manual"
 .SH NAME
-git\-catchup \- update the current branch and merge its bases into it
+git\-catchup \- update the current branch and merge or rebase it onto its bases
 .SH SYNOPSIS
 .B git catchup
 .RB [ \-C
 .IR path ]
 .RB [ \-\-push | \-\-no\-fetch ]
+.RB [ \-\-rebase " [" \-\-force\-with\-lease ]]
 .RB [ \-\-dry\-run ]
 .RB [ \-\-json ]
 .SH DESCRIPTION
@@ -26,12 +27,36 @@ commits.
 .PP
 A branch is skipped, and nothing of it changes, when it has changed, staged or
 hidden files, an ignored or untracked file where a merge would write, an
-operation in progress, ambiguous or missing bases, or no common history.
+operation in progress, another worktree that has it checked out, ambiguous or missing bases, or no common history.
 .PP
 When a merge fails, for example because of a hook, and on Ctrl\-C, SIGTERM or
 SIGHUP, the branch goes back to the commit it started at.
 Nothing that is not committed is overwritten on the way: where that cannot be
 done, the branch is left as it is, and the start commit is printed.
+One run at a time changes a work tree.
+.SH REBASE
+With
+.B \-\-rebase
+each merge is a rebase.
+The commits that only the branch has are replayed onto its upstream, and then the
+branch is moved onto its only base with
+.BR "git rebase \-\-onto" ,
+from the last commit that belongs to the base.
+The commits of a parent that has landed are left out.
+Every commit that is left out is listed.
+.PP
+The branch is skipped when it or its upstream has merge commits that have not
+landed, when it has several bases, when its reflog does not show that the commits
+to replay are its own, and when a commit would be left out that may not be.
+A commit may be left out when the base has it, when the new base has exactly the
+same change, or when it belongs to a parent that has landed or that was amended or
+rebased.
+It is also skipped when it has commits of a target that its upstream does not
+have and the upstream has new commits.
+.PP
+On a conflict, and when the result is not what replaying the commits gives, for
+example because a hook changed a message, the branch goes back to the commit it
+started at.
 .SH OPTIONS
 .TP
 .BI \-C " path"
@@ -54,9 +79,34 @@ as commits that were removed from the remote could not be seen.
 A removal whose reflog entry has expired
 .RB ( gc.reflogExpireUnreachable ,
 30 days) cannot be seen.
+A branch is not pushed when commits that one of its replaced tips had, for
+example before an amend, a reset or a rebase, were removed from the upstream:
+a copy would bring one back.
+Once the branch was put on a tip of its upstream with nothing of its own on top,
+as with
+.BR "git reset" ,
+what was replaced before counts only when a commit to push has the content of a
+file that a removed commit added or changed, its deletion or change of mode, a
+line of 12 characters or more that it added to the same text file, or its
+author, author date and message, and neither the upstream nor a target has that.
+Removed work that is written again in another way is not recognised.
+.TP
+.B \-\-rebase
+Rebase instead of merging.
+.TP
+.B \-\-force\-with\-lease
+Let the push replace commits of the upstream that a rebase has rewritten, in this
+run or an earlier one.
+The push names the commit that was checked.
+Needs
+.B \-\-push
+and
+.BR \-\-rebase .
 .TP
 .B \-\-dry\-run
 Fetch, show what would happen, and change no branch and no file.
+The fetch prunes: a parent branch that was only on the remote and is deleted
+there is no longer known to the next run.
 .TP
 .B \-\-no\-fetch
 Use the remote branches as they were last fetched.
@@ -101,4 +151,5 @@ There is no base, as for a protected branch.
 .BR git\-base (1),
 .BR git\-leftovers (1),
 .BR git\-merge (1),
+.BR git\-rebase (1),
 .BR git\-push (1)

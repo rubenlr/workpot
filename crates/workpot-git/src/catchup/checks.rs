@@ -31,6 +31,59 @@ pub(super) fn in_progress(repo: &Repo) -> Option<&'static str> {
         .map(|(_, operation)| *operation)
 }
 
+/// The folder of another worktree that has `branch` checked out, or is rebasing it.
+pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
+    let common = repo.history().commondir();
+    let mut worktrees = Vec::new();
+    // The `HEAD` of a bare repository is no checkout.
+    if !repo.config_flag("core.bare")? {
+        worktrees.push(common.to_path_buf());
+    }
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => {
+            for entry in entries {
+                worktrees.push(entry?.path());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let own = std::fs::canonicalize(repo.git_dir())?;
+    let full = format!("refs/heads/{branch}");
+    for folder in worktrees {
+        if std::fs::canonicalize(&folder)? == own {
+            continue;
+        }
+        let says = |file: &str, wanted: &str| {
+            std::fs::read_to_string(folder.join(file)).is_ok_and(|text| text.trim_end() == wanted)
+        };
+        if says("HEAD", &format!("ref: {full}"))
+            || says("rebase-merge/head-name", &full)
+            || says("rebase-apply/head-name", &full)
+        {
+            return Ok(Some(work_tree_of(&folder)));
+        }
+    }
+    Ok(None)
+}
+
+/// The folder that the user works in, for the git directory of a worktree. The git directory
+/// itself when it cannot be told.
+fn work_tree_of(git_dir: &Path) -> PathBuf {
+    // A linked worktree names its `.git` file, which can be relative to the git directory.
+    if let Ok(mut link) = std::fs::read(git_dir.join("gitdir")) {
+        while link.last() == Some(&b'\n') {
+            link.pop();
+        }
+        let link = git_dir.join(OsString::from_vec(link));
+        return link.parent().map_or(link.clone(), Path::to_path_buf);
+    }
+    git2::Repository::open(git_dir)
+        .ok()
+        .and_then(|repo| repo.workdir().map(|top| top.components().collect()))
+        .unwrap_or_else(|| git_dir.to_path_buf())
+}
+
 /// Git must not make up a name or an address from the name of the computer.
 pub(super) fn identity(repo: &Repo) -> Result<()> {
     for ident in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {

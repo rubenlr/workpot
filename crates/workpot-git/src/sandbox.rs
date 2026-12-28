@@ -111,6 +111,24 @@ impl Sandbox {
         Ok(Some(Oid::from_str(tree)?))
     }
 
+    /// The tree that applying what `commit` changed since `parent` gives on `onto`, a tree.
+    /// `None` when that has conflicts. Whitespace counts.
+    pub(crate) fn applied(&self, onto: Oid, parent: Oid, commit: Oid) -> Result<Option<Oid>> {
+        // A commit of that tree on the same parent, so that the parent is the merge base.
+        let mut ours = self.git();
+        ours.args([
+            "-c",
+            "user.name=sandbox",
+            "-c",
+            "user.email=sandbox@invalid",
+        ])
+        .args(["commit-tree", &onto.to_string(), "-m", "onto"])
+        .args(["-p", &parent.to_string()]);
+        let printed = stdout_of(&mut ours)?;
+        let ours = Oid::from_str(String::from_utf8_lossy(&printed).trim())?;
+        self.merge_tree(ours, commit)
+    }
+
     /// The paths that differ between two commits.
     pub(crate) fn changed_paths(&self, old: Oid, new: Oid) -> Result<Vec<PathBuf>> {
         let mut command = self.git();

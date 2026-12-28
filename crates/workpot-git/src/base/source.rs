@@ -83,8 +83,7 @@ impl Finder<'_> {
             entries.extend(reflog::entries(self.repo, &remote_refname(branch))?);
         }
         for tip in entries.iter().flat_map(|entry| [entry.old, entry.new]) {
-            let known = !tip.is_zero() && self.repo.history().find_commit(tip).is_ok();
-            if known && self.contains(tip, at)? {
+            if self.repo.has_commit(tip) && self.contains(tip, at)? {
                 return Ok(false);
             }
         }
@@ -179,5 +178,7 @@ impl Finder<'_> {
 /// The work of R begins after `at`, the last commit of the finished source `name`.
 fn begin_after(link: &mut Link, name: &str, at: Oid) {
     link.fork = at;
+    link.tips.push(at);
+    link.former_tips.push(at);
     link.finished.insert(0, name.to_string());
 }

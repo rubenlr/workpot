@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The oldest git with every option that this library uses: `patch-id --verbatim` is the newest.
-/// `catchup` needs `merge-tree --write-tree`, of git 2.38, and `merge -s ort`, of git 2.33.
+/// `catchup` needs `merge-tree --write-tree` and `rebase --no-update-refs`, of git 2.38, and
+/// `merge -s ort`, of git 2.33.
 pub const MIN_GIT_VERSION: (u32, u32) = (2, 39);
 
 /// The exit status of `git config --get-regexp` when no key matches.
@@ -82,6 +83,11 @@ impl Repo {
     /// For reading commits and reflogs without a process each.
     pub(crate) fn history(&self) -> &git2::Repository {
         &self.history
+    }
+
+    /// Whether the repository has `commit`: a reflog names zero, and commits that are pruned.
+    pub(crate) fn has_commit(&self, commit: Oid) -> bool {
+        !commit.is_zero() && self.history.find_commit(commit).is_ok()
     }
 
     /// Whether `commit` is `tip`, or one of those before it.
