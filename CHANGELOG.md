@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.13](https://github.com/rubenlr/workpot/compare/v0.2.12...v0.2.13) - 2026-12-28
+
+- feat: rebase a branch onto its base with git catchup --rebase by @rubenlr in https://github.com/rubenlr/workpot/pull/199
+
 ## [v0.2.12](https://github.com/rubenlr/workpot/compare/v0.2.11...v0.2.12) - 2026-12-28
 
 - feat: update the current branch with git catchup by @rubenlr in https://github.com/rubenlr/workpot/pull/197
