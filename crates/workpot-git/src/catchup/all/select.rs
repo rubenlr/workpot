@@ -22,6 +22,7 @@ pub enum Excluded {
     Others,
 }
 
+/// A branch that is not part of the run: `left_alone` in JSON, "left out" in the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftAlone {
     pub name: String,
@@ -107,9 +108,9 @@ pub(super) fn candidates(
     let listing = leftovers::list(repo, branches);
     let me = Me::of(repo)?;
     let mut found: BTreeMap<String, Candidate> = BTreeMap::new();
-    let mut left = Vec::new();
+    let mut left_alone = Vec::new();
     let mut leave = |name: &str, why| {
-        left.push(LeftAlone {
+        left_alone.push(LeftAlone {
             name: name.to_string(),
             why,
         });
@@ -118,29 +119,26 @@ pub(super) fn candidates(
     for one in listing.skipped.iter().chain(&listing.unchecked) {
         unsure.insert(&one.name, &one.reason);
     }
-    let labels: HashMap<&str, Label> = listing
-        .branches
-        .iter()
-        .map(|one| (one.name.as_str(), one.label))
-        .collect();
+    let sorter = Sorter {
+        repo,
+        branches,
+        me,
+        labels: listing
+            .branches
+            .iter()
+            .map(|one| (one.name.as_str(), one.label))
+            .collect(),
+    };
     for branch in &branches.local {
         let name = branch.name.as_str();
         if branches.is_protected(name) {
             leave(name, Excluded::Protected);
         } else if let Some(reason) = unsure.remove(name) {
             found.insert(name.to_string(), unjudged(branch, reason));
-        } else if labels.get(name).is_some_and(|label| label.is_finished()) {
-            leave(name, Excluded::Finished);
+        } else if let Some(why) = sorter.excluded(branch)? {
+            leave(name, why);
         } else {
-            let work = branches.unlanded(repo, branch.tip)?;
-            if work.is_empty() {
-                leave(name, Excluded::NoWork);
-            } else if me.has_work_in(repo, &work)? {
-                let candidate = candidate(name, branch.tip);
-                found.insert(name.to_string(), candidate);
-            } else {
-                leave(name, Excluded::Others);
-            }
+            found.insert(name.to_string(), candidate(name, branch.tip));
         }
     }
     // A ref that could not even be read.
@@ -150,7 +148,32 @@ pub(super) fn candidates(
         found.insert(name.to_string(), candidate);
     }
     Graph::new(repo, branches, before)?.fill(&mut found)?;
-    Ok((ordered(found), left))
+    Ok((ordered(found), left_alone))
+}
+
+/// What tells whether a branch, which is not protected and could be judged, is open work of the
+/// user.
+struct Sorter<'a> {
+    repo: &'a Repo,
+    branches: &'a Branches,
+    me: Me,
+    labels: HashMap<&'a str, Label>,
+}
+
+impl Sorter<'_> {
+    /// Why the branch is not open work of the user.
+    fn excluded(&self, branch: &LocalBranch) -> Result<Option<Excluded>> {
+        let label = self.labels.get(branch.name.as_str());
+        if label.is_some_and(|label| label.is_finished()) {
+            return Ok(Some(Excluded::Finished));
+        }
+        let work = self.branches.unlanded(self.repo, branch.tip)?;
+        if work.is_empty() {
+            return Ok(Some(Excluded::NoWork));
+        }
+        let mine = self.me.has_work_in(self.repo, &work)?;
+        Ok((!mine).then_some(Excluded::Others))
+    }
 }
 
 fn candidate(name: &str, start: Oid) -> Candidate {
@@ -213,6 +236,20 @@ impl<'a> Graph<'a> {
 
     /// Look for the bases of every candidate, and of all that they are built on.
     fn fill(mut self, candidates: &mut BTreeMap<String, Candidate>) -> Result<()> {
+        let wanted = self.of_candidates(candidates)?;
+        self.follow(wanted);
+        for (name, candidate) in candidates.iter_mut() {
+            candidate.under = self.under(name);
+        }
+        self.cycles(candidates);
+        Ok(())
+    }
+
+    /// Look for the bases of every candidate. Gives the refs of those bases.
+    fn of_candidates(
+        &mut self,
+        candidates: &mut BTreeMap<String, Candidate>,
+    ) -> Result<Vec<(String, String)>> {
         // The refs of branches that are no candidates and still have to be looked at.
         let mut wanted: Vec<(String, String)> = Vec::new();
         for (name, candidate) in candidates.iter_mut() {
@@ -239,6 +276,11 @@ impl<'a> Graph<'a> {
                 Err(e) => candidate.blocked = Some(Skip::Unjudged(e.to_string())),
             }
         }
+        Ok(wanted)
+    }
+
+    /// Look for the bases of the branches that are no candidates, and of theirs.
+    fn follow(&mut self, mut wanted: Vec<(String, String)>) {
         while let Some((name, refname)) = wanted.pop() {
             if self.direct.contains_key(&name) || self.branches.is_protected(&name) {
                 continue;
@@ -260,11 +302,6 @@ impl<'a> Graph<'a> {
                 .insert(name, bases.iter().map(|b| b.0.clone()).collect());
             wanted.extend(bases);
         }
-        for (name, candidate) in candidates.iter_mut() {
-            candidate.under = self.under(name);
-        }
-        self.cycles(candidates);
-        Ok(())
     }
 
     /// All branches that `name` is built on. It is one of them when the bases go in a circle.
@@ -304,25 +341,25 @@ impl<'a> Graph<'a> {
 }
 
 /// Each after all candidates below it, and by name otherwise.
-fn ordered(mut left: BTreeMap<String, Candidate>) -> Vec<Candidate> {
+fn ordered(mut waiting: BTreeMap<String, Candidate>) -> Vec<Candidate> {
     let mut ordered = Vec::new();
-    while !left.is_empty() {
-        let ready = left.values().find(|candidate| {
+    while !waiting.is_empty() {
+        let ready = waiting.values().find(|candidate| {
             candidate.under.iter().all(|below| {
                 *below == candidate.name
-                    || !left.contains_key(below)
+                    || !waiting.contains_key(below)
                     // Each other's base: neither waits for the other.
-                    || left[below].under.contains(&candidate.name)
+                    || waiting[below].under.contains(&candidate.name)
             })
         });
         // There always is one: what is left of circles is skipped either way.
         let Some(next) = ready
-            .or_else(|| left.values().next())
+            .or_else(|| waiting.values().next())
             .map(|candidate| candidate.name.clone())
         else {
             break;
         };
-        ordered.extend(left.remove(&next));
+        ordered.extend(waiting.remove(&next));
     }
     ordered
 }

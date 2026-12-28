@@ -3,6 +3,7 @@
 
 use super::super::plan::{Plan, Skip};
 use super::super::{checks, current_branch};
+use crate::refs::HEADS;
 use crate::repo::Repo;
 use crate::worktree::{self, Temporary};
 use crate::{Oid, Result};
@@ -35,12 +36,12 @@ pub(super) fn find(
     }
     if current.is_none()
         && let Some(operation) = checks::in_progress(repo)
-        && working_on(repo.git_dir(), name)
+        && checks::works_on(repo.git_dir(), name)
     {
         return Ok(Err(Skip::InProgress(operation)));
     }
     let ignore_case = repo.config_flag("core.ignorecase")?;
-    let full = format!("refs/heads/{name}");
+    let full = format!("{HEADS}{name}");
     let named = |branch: &str| {
         branch == full || (ignore_case && branch.to_lowercase() == full.to_lowercase())
     };
@@ -59,7 +60,7 @@ pub(super) fn find(
         return Ok(Err(Skip::Elsewhere(folder)));
     }
     match worktree::temporary(repo, &folder)? {
-        Some(Temporary::Left) if dry_run => return Ok(Ok(Place::Temporary)),
+        Some(Temporary::Abandoned) if dry_run => return Ok(Ok(Place::Temporary)),
         Some(_) => return Ok(Err(Skip::Elsewhere(folder))),
         None => {}
     }
@@ -70,17 +71,6 @@ pub(super) fn find(
     } else {
         Ok(Place::Worktree(folder))
     })
-}
-
-/// Whether what is in progress in this git directory is about the branch `name`.
-fn working_on(git_dir: &Path, name: &str) -> bool {
-    let full = format!("refs/heads/{name}");
-    let says = |file: &str, wanted: &str| {
-        std::fs::read_to_string(git_dir.join(file)).is_ok_and(|text| text.trim_end() == wanted)
-    };
-    says("rebase-merge/head-name", &full)
-        || says("rebase-apply/head-name", &full)
-        || says("BISECT_START", name)
 }
 
 /// Why a temporary worktree would not do for the branch that starts at `start`.

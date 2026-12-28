@@ -9,27 +9,27 @@
 //!
 //! When in doubt a branch is skipped, with what is built on it.
 
+mod act; // Doing the plan of one branch.
+mod moved; // What the run has done to the branches that others are built on.
 mod place; // Where a branch is worked on.
 mod select; // Which branches are worked on, and in which order.
 
 pub use place::Place;
 pub use select::{Excluded, LeftAlone};
 
-use super::plan::{self, Given, Plan, Push, Skip};
-use super::run::{Outcome, Pushed, Runner, execute, shown};
+use super::plan::{self, Given, Plan, Skip};
+use super::run::{Outcome, Runner};
 use super::simulate::Simulation;
-use super::undo::Restored;
-use super::{Request, Session, checks, current_branch};
-use crate::base::{Answer, Found};
+use super::{Request, Session, checks, current_branch, remotes_now};
 use crate::branches::{Branches, RemoteBranch};
-use crate::refs::{HEADS, remote_branches, remotes};
 use crate::repo::Repo;
 use crate::worktree::{self, Temporaries};
-use crate::{Error, Oid, Result};
+use crate::{Error, Result};
+use moved::Moved;
 use select::Candidate;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// What was done, or would be done, with one branch.
@@ -61,7 +61,7 @@ impl AllSession {
             return Err(Error::NoWorkTree);
         }
         checks::identity(repo)?;
-        let (before, _) = remote_branches(repo, &remotes(repo)?)?;
+        let before = remotes_now(repo)?;
         Ok(Self { before })
     }
 
@@ -162,19 +162,11 @@ impl Recorded {
             held: HashSet::new(),
         };
         for candidate in &self.candidates {
-            let branch = all.branch(candidate, runner.as_deref_mut());
+            let branch = all.catch_up(candidate, runner.as_deref_mut());
             each(&branch);
         }
         Ok(())
     }
-}
-
-/// Where this run has taken a branch, or would.
-struct Moved {
-    old: Oid,
-    new: Oid,
-    /// The remote-tracking branch that has `new` as well, after a push.
-    pushed: Option<String>,
 }
 
 struct All<'r, 'q> {
@@ -193,7 +185,7 @@ struct All<'r, 'q> {
 }
 
 impl All<'_, '_> {
-    fn branch(&mut self, candidate: &Candidate, runner: Option<&mut Runner<'_>>) -> Branch {
+    fn catch_up(&mut self, candidate: &Candidate, runner: Option<&mut Runner<'_>>) -> Branch {
         let stopped = runner.as_ref().is_some_and(|runner| (runner.stop)());
         let mut done = match self.try_branch(candidate, stopped, runner) {
             Ok(done) => done,
@@ -258,33 +250,22 @@ impl All<'_, '_> {
             return Ok(self.skipped(candidate, Skip::Moved(name)));
         }
         let other = match &place {
-            Place::Worktree(folder) => {
-                let other = Repo::open_at(folder)?;
-                if dry_run {
-                    self.simulation.show_to(other.history())?;
-                }
-                Some(other)
-            }
+            Place::Worktree(folder) => Some(self.open_worktree(folder, dry_run)?),
             Place::Current | Place::Temporary => None,
         };
         let repo = other.as_ref().unwrap_or(self.repo);
-        if matches!(place, Place::Worktree(_))
-            && current_branch(repo)?.as_deref() != Some(candidate.name.as_str())
-            && checks::in_progress(repo).is_none()
-        {
+        if other.is_some() && switched_away(repo, &candidate.name)? {
             let skip = Skip::Moved(candidate.name.clone());
             return Ok(self.skipped(candidate, skip));
         }
         let mut plan = self.plan(repo, candidate, &place)?;
         self.hold(candidate, &mut plan);
-        let works = plan.skip.is_none()
-            && (!plan.steps.is_empty()
-                || matches!(plan.push, Push::To { .. } | Push::Lease { .. }));
+        let has_work = plan.skip.is_none() && (!plan.steps.is_empty() || plan.push.pushes());
         if place == Place::Temporary
-            && works
+            && has_work
             && let Some(skip) = place::unfit(self.repo, candidate.start, &plan)?
         {
-            plan.leave(skip);
+            plan.skip_for(skip, self.request.push);
         }
         let mut done = Branch {
             name: candidate.name.clone(),
@@ -299,8 +280,17 @@ impl All<'_, '_> {
         if done.plan.skip.is_some() {
             return Ok(done);
         }
-        self.execute(repo, candidate, &mut done, works, runner)?;
+        self.execute(repo, candidate, &mut done, has_work, runner)?;
         Ok(done)
+    }
+
+    /// The repository of the worktree that has the branch.
+    fn open_worktree(&self, folder: &Path, dry_run: bool) -> Result<Repo> {
+        let there = Repo::open_at(folder)?;
+        if dry_run {
+            self.simulation.show_to(there.history())?;
+        }
+        Ok(there)
     }
 
     fn plan(&self, repo: &Repo, candidate: &Candidate, place: &Place) -> Result<Plan> {
@@ -324,223 +314,10 @@ impl All<'_, '_> {
         };
         plan::make(repo, self.branches, session, self.request, given)
     }
+}
 
-    /// The bases as they were recorded, at the tips that this run has given them. The fork
-    /// commits stay. What a base that was rewritten held is that of the parent still.
-    fn as_moved(&self, found: &Found) -> Result<Found> {
-        let mut found = found.clone();
-        let Answer::Bases(graph) = &mut found.answer else {
-            return Ok(found);
-        };
-        for base in &mut graph.bases {
-            let moved = self.moved.iter().find(|(name, moved)| {
-                base.refname.strip_prefix(HEADS) == Some(name.as_str())
-                    || moved.pushed.as_deref() == Some(base.refname.as_str())
-            });
-            let Some((_, moved)) = moved.filter(|(_, moved)| moved.old != moved.new) else {
-                continue;
-            };
-            if !self.repo.contains(moved.new, base.tip)? {
-                base.former_tips.push(base.tip);
-                base.replaced_tips.push(base.tip);
-            }
-            base.tips.push(moved.new);
-            base.tip = moved.new;
-        }
-        Ok(found)
-    }
-
-    /// The name of the branch, or of one of its local bases, that is not where this run left it.
-    fn moved_by_others(&self, candidate: &Candidate) -> Result<Option<String>> {
-        let tip = |name: &str| {
-            let refname = format!("{HEADS}{name}");
-            self.repo.history().refname_to_id(&refname).ok()
-        };
-        if tip(&candidate.name) != Some(candidate.start) {
-            return Ok(Some(candidate.name.clone()));
-        }
-        let Some((found, _)) = &candidate.found else {
-            return Ok(None);
-        };
-        let Answer::Bases(graph) = &found.answer else {
-            return Ok(None);
-        };
-        for base in &graph.bases {
-            let Some(name) = base.refname.strip_prefix(HEADS) else {
-                continue;
-            };
-            // A protected branch is not of this run, and only the recorded commit is merged.
-            if self.branches.is_protected(name) {
-                continue;
-            }
-            let expected = self.moved.get(name).map_or(base.tip, |moved| moved.new);
-            if tip(name) != Some(expected) {
-                return Ok(Some(name.to_string()));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Do not push what is built on a branch whose push did not happen: that would publish
-    /// commits that were held back there.
-    fn hold(&self, candidate: &Candidate, plan: &mut Plan) {
-        if !matches!(plan.push, Push::To { .. } | Push::Lease { .. }) {
-            return;
-        }
-        if let Some(below) = candidate.under.iter().find(|n| self.held.contains(*n)) {
-            plan.push = Push::Held {
-                below: below.clone(),
-            };
-        }
-    }
-
-    fn execute(
-        &mut self,
-        repo: &Repo,
-        candidate: &Candidate,
-        done: &mut Branch,
-        works: bool,
-        runner: &mut Runner<'_>,
-    ) -> Result<()> {
-        // What git and the hooks print is said to be of this branch.
-        let mut header = Some(format!(
-            "{}:",
-            crate::unattended::shown_name(&candidate.name)
-        ));
-        let Runner {
-            at_terminal,
-            stop,
-            show,
-        } = runner;
-        let mut show_named = |printed: &str| {
-            if let Some(header) = header.take() {
-                show(&header);
-            }
-            show(printed);
-        };
-        let mut runner = Runner {
-            at_terminal: *at_terminal,
-            stop: *stop,
-            show: &mut show_named,
-        };
-        if done.place != Some(Place::Temporary) {
-            done.outcome = Some(execute(repo, &done.plan, &mut runner));
-            return Ok(());
-        }
-        if !works {
-            done.outcome = Some(Outcome::Done {
-                head: candidate.start,
-                pushed: Pushed::Not,
-            });
-            return Ok(());
-        }
-        let (command, checkout) =
-            self.temporaries
-                .add(self.repo, &candidate.name, runner.at_terminal)?;
-        let mut said = String::new();
-        let made = shown(command, &mut |printed| {
-            said = printed.to_string();
-            (runner.show)(printed);
-        });
-        let opened = made.and_then(|made| {
-            if !made {
-                let why = said.lines().last().unwrap_or("git worktree add failed");
-                return Err(Error::Git(why.to_string()));
-            }
-            Repo::open_at(&checkout.path)
-        });
-        match opened {
-            Ok(there) => {
-                let outcome = execute(&there, &done.plan, &mut runner);
-                checkout.settled();
-                let whole = !matches!(
-                    &outcome,
-                    Outcome::Failed(failure) if matches!(failure.restored, Restored::Left { .. })
-                );
-                done.outcome = Some(outcome);
-                done.kept = checkout.end(self.repo, whole);
-            }
-            Err(e) => {
-                checkout.settled();
-                done.kept = checkout.end(self.repo, true);
-                done.plan.leave(Skip::NoWorktree(e.to_string()));
-            }
-        }
-        Ok(())
-    }
-
-    /// What the branches that are built on this one need to know.
-    fn note(&mut self, candidate: &Candidate, done: &mut Branch) {
-        let name = candidate.name.clone();
-        let failed = done.plan.skip.is_some()
-            || matches!(done.outcome, Some(Outcome::Failed(_) | Outcome::Stale(_)));
-        if failed {
-            self.failed.insert(name.clone());
-        }
-        let push_failed = matches!(
-            done.outcome,
-            Some(Outcome::Done {
-                pushed: Pushed::Failed(_),
-                ..
-            })
-        );
-        // A branch that has no upstream has nothing held back.
-        let refused = done.plan.push.refused() && done.plan.push != Push::NoUpstream;
-        if self.request.push && (failed || push_failed || refused) {
-            self.held.insert(name.clone());
-        }
-        if failed {
-            return;
-        }
-        let new = match &done.outcome {
-            Some(Outcome::Done { head, .. }) => Some(*head),
-            Some(_) => None,
-            None => self.would_be(candidate, &done.plan),
-        };
-        let Some(new) = new else {
-            return;
-        };
-        let pushes = matches!(done.plan.push, Push::To { .. } | Push::Lease { .. }) && !push_failed;
-        let pushed = pushes.then(|| {
-            self.branches
-                .local
-                .iter()
-                .find(|branch| branch.name == name)
-                .and_then(|branch| self.branches.own_upstream(branch))
-                .map(|upstream| upstream.tracking.clone())
-        });
-        self.moved.insert(
-            name,
-            Moved {
-                old: candidate.start,
-                new,
-                pushed: pushed.flatten(),
-            },
-        );
-    }
-
-    /// Where a dry run would leave the branch: the commit that was simulated, or, for a rebase
-    /// that replays commits, one that stands for its result on the new base.
-    fn would_be(&self, candidate: &Candidate, plan: &Plan) -> Option<Oid> {
-        if plan.steps.is_empty() {
-            return Some(candidate.start);
-        }
-        plan.result.or_else(|| self.stand_in(candidate, plan))
-    }
-
-    fn stand_in(&self, candidate: &Candidate, plan: &Plan) -> Option<Oid> {
-        let onto = plan.steps.last()?.commit;
-        let made = || -> Result<Oid> {
-            let tree = match self.simulation.merge(self.repo, onto, candidate.start)? {
-                super::simulate::Merged::Tree(tree) => tree,
-                super::simulate::Merged::Conflict(_) => {
-                    self.repo.history().find_commit(candidate.start)?.tree_id()
-                }
-            };
-            self.simulation.commit(self.repo, tree, &[onto])
-        };
-        made()
-            .inspect_err(|e| log::warn!("cannot simulate {}: {e}", candidate.name))
-            .ok()
-    }
+/// Whether the worktree has left `branch` since it was found there, other than for an operation
+/// that is not finished, which the plan reports.
+fn switched_away(repo: &Repo, branch: &str) -> Result<bool> {
+    Ok(current_branch(repo)?.as_deref() != Some(branch) && checks::in_progress(repo).is_none())
 }

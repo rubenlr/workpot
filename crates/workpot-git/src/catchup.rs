@@ -19,7 +19,7 @@ mod removed;
 mod replay; // A rebase, and the proof that nothing got lost in it.
 mod run; // Doing it.
 mod simulate; // Merges that change nothing.
-mod text; // What is said of a branch that is left alone.
+mod text; // What is said of a branch that is skipped.
 mod undo; // The way back to the start.
 mod update; // The step from the own upstream.
 
@@ -74,7 +74,7 @@ impl Session {
         }
         let head = head_commit(repo)?;
         checks::identity(repo)?;
-        let (before, _) = remote_branches(repo, &remotes(repo)?)?;
+        let before = remotes_now(repo)?;
         Ok(Self {
             branch,
             head,
@@ -108,6 +108,12 @@ impl Session {
         let given = Given::here(Some(force_with_lease))?;
         plan::make(repo, branches, self, request, given)
     }
+}
+
+/// The remote branches as they are now: a parent that the fetch prunes still counts in the run.
+fn remotes_now(repo: &Repo) -> Result<Vec<RemoteBranch>> {
+    let (branches, _) = remote_branches(repo, &remotes(repo)?)?;
+    Ok(branches)
 }
 
 /// The commit that `HEAD` is at.

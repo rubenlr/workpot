@@ -1,5 +1,6 @@
 //! The state of the work tree, and the files that a merge or the way back would overwrite.
 
+use crate::refs::HEADS;
 use crate::repo::{Repo, failure, stdout_of};
 use crate::unattended::printable_line;
 use crate::{Error, Result};
@@ -31,6 +32,20 @@ pub(super) fn in_progress(repo: &Repo) -> Option<&'static str> {
         .map(|(_, operation)| *operation)
 }
 
+/// Whether a rebase or a bisect in this git directory is about `branch`: `HEAD` does not name it
+/// then.
+pub(super) fn works_on(git_dir: &Path, branch: &str) -> bool {
+    let full = format!("{HEADS}{branch}");
+    says(git_dir, "rebase-merge/head-name", &full)
+        || says(git_dir, "rebase-apply/head-name", &full)
+        || says(git_dir, "BISECT_START", branch)
+}
+
+/// Whether `file` of this git directory holds `wanted`.
+fn says(git_dir: &Path, file: &str, wanted: &str) -> bool {
+    std::fs::read_to_string(git_dir.join(file)).is_ok_and(|text| text.trim_end() == wanted)
+}
+
 /// The folder of another worktree that has `branch` checked out, or is rebasing it.
 pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
     let common = repo.history().commondir();
@@ -49,19 +64,12 @@ pub(super) fn elsewhere(repo: &Repo, branch: &str) -> Result<Option<PathBuf>> {
         Err(e) => return Err(e.into()),
     }
     let own = std::fs::canonicalize(repo.git_dir())?;
-    let full = format!("refs/heads/{branch}");
+    let head = format!("ref: {HEADS}{branch}");
     for folder in worktrees {
         if std::fs::canonicalize(&folder)? == own {
             continue;
         }
-        let says = |file: &str, wanted: &str| {
-            std::fs::read_to_string(folder.join(file)).is_ok_and(|text| text.trim_end() == wanted)
-        };
-        if says("HEAD", &format!("ref: {full}"))
-            || says("rebase-merge/head-name", &full)
-            || says("rebase-apply/head-name", &full)
-            || says("BISECT_START", branch)
-        {
+        if says(&folder, "HEAD", &head) || works_on(&folder, branch) {
             return Ok(Some(work_tree_of(&folder)));
         }
     }

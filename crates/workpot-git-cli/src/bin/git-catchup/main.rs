@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use workpot_git::branches::Branches;
 use workpot_git::catchup::{
-    Outcome, Plan, Pushed, Request, Runner, Session, Skip, execute, remove_left_worktrees,
+    Outcome, Plan, Request, Runner, Session, Skip, execute, remove_left_worktrees,
 };
 use workpot_git::fetch::Unfetched;
 use workpot_git::repo::Repo;
@@ -68,42 +68,68 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
     if !args.dry_run {
         remove_left(&repo);
     }
-    let at_terminal = io::stdin().is_terminal();
-    let unfetched = if args.no_fetch {
-        Vec::new()
-    } else {
-        fetch(&repo, at_terminal)?
-    };
-    let branches = Branches::read(&repo, &[])?;
-    let request = Request {
-        push: args.push,
-        fetched: !args.no_fetch,
-        unfetched: &unfetched,
-    };
+    let fetched = Fetched::new(args, &repo)?;
+    let (branches, unfetched) = (&fetched.branches, &fetched.unfetched);
+    let request = fetched.request(args);
     let plan = if args.rebase {
-        session.plan_rebase(&repo, &branches, &request, args.force_with_lease)?
+        session.plan_rebase(&repo, branches, &request, args.force_with_lease)?
     } else {
-        session.plan(&repo, &branches, &request)?
+        session.plan(&repo, branches, &request)?
     };
     if args.dry_run {
-        Report::new(&plan, &unfetched, None).print(args.json)?;
-        return Ok(exit_code(&plan, None, &unfetched));
+        Report::new(&plan, unfetched, None).print(args.json)?;
+        return Ok(exit_code(&plan, None, unfetched));
     }
-    // A signal waits until the branch is back where it was, and this is said.
+    uninterrupted(fetched.at_terminal, |runner| {
+        let outcome = execute(&repo, &plan, runner);
+        Report::new(&plan, unfetched, Some(&outcome)).print(args.json)?;
+        Ok(exit_code(&plan, Some(&outcome), unfetched))
+    })?
+}
+
+/// What both runs know before they plan.
+struct Fetched {
+    at_terminal: bool,
+    unfetched: Vec<Unfetched>,
+    branches: Branches,
+}
+
+impl Fetched {
+    /// Fetch, unless told not to, and read the branches.
+    fn new(args: &Args, repo: &Repo) -> anyhow::Result<Self> {
+        let at_terminal = io::stdin().is_terminal();
+        let unfetched = if args.no_fetch {
+            Vec::new()
+        } else {
+            fetch(repo, at_terminal)?
+        };
+        Ok(Self {
+            at_terminal,
+            unfetched,
+            branches: Branches::read(repo, &[])?,
+        })
+    }
+
+    fn request(&self, args: &Args) -> Request<'_> {
+        Request {
+            push: args.push,
+            fetched: !args.no_fetch,
+            unfetched: &self.unfetched,
+        }
+    }
+}
+
+/// Do `work` with git. A signal waits until the branch at work is back where it was, and this is
+/// said: `work` does both.
+fn uninterrupted<T>(at_terminal: bool, work: impl FnOnce(&mut Runner<'_>) -> T) -> io::Result<T> {
     let interrupts = Interrupts::watch()?;
-    interrupts.held_back(|| {
-        let outcome = execute(
-            &repo,
-            &plan,
-            &mut Runner {
-                at_terminal,
-                stop: &|| interrupts.pending(),
-                show: &mut |printed| say(printed),
-            },
-        );
-        Report::new(&plan, &unfetched, Some(&outcome)).print(args.json)?;
-        Ok(exit_code(&plan, Some(&outcome), &unfetched))
-    })
+    Ok(interrupts.held_back(|| {
+        work(&mut Runner {
+            at_terminal,
+            stop: &|| interrupts.pending(),
+            show: &mut |printed| say(printed),
+        })
+    }))
 }
 
 /// Remove what a run that died left behind. That it cannot be done is no reason to stop.
@@ -132,12 +158,8 @@ fn exit_code(plan: &Plan, outcome: Option<&Outcome>, unfetched: &[Unfetched]) ->
             _ => ExitCode::FAILURE,
         };
     }
-    let failed = match outcome {
-        Some(Outcome::Failed(_) | Outcome::Stale(_)) => true,
-        Some(Outcome::Done { pushed, .. }) => matches!(pushed, Pushed::Failed(_)),
-        None => false,
-    };
-    if failed || plan.push.refused() || !unfetched.is_empty() {
+    let incomplete = outcome.is_some_and(Outcome::incomplete);
+    if incomplete || plan.push.refused() || !unfetched.is_empty() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

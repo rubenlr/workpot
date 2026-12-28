@@ -188,6 +188,11 @@ pub enum Push {
 }
 
 impl Push {
+    /// Whether the plan has something to send.
+    pub(super) fn pushes(&self) -> bool {
+        matches!(self, Self::To { .. } | Self::Lease { .. })
+    }
+
     /// Whether a push was asked for and does not happen.
     #[must_use]
     pub fn refused(&self) -> bool {
@@ -203,7 +208,7 @@ pub struct Plan {
     /// `None` while a rebase or a bisect has `HEAD` detached.
     pub branch: Option<String>,
     pub start: Oid,
-    /// The branch is left alone, and `steps` is empty.
+    /// The branch is skipped, and `steps` is empty.
     pub skip: Option<Skip>,
     pub steps: Vec<Step>,
     pub notes: Vec<Note>,
@@ -238,24 +243,22 @@ impl Plan {
         self.emptied.borrow().clone()
     }
 
-    /// Leave the branch alone after all, for `skip`.
-    pub(super) fn leave(&mut self, skip: Skip) {
+    /// Skip the branch for `skip`: nothing is left to do, and a push that was asked for does
+    /// not happen.
+    pub(super) fn skip_for(&mut self, skip: Skip, push_asked: bool) {
         self.steps.clear();
         self.notes.clear();
         self.left_out.clear();
-        if self.push != Push::NotAsked {
+        if push_asked {
             self.push = Push::Skipped;
         }
         self.skip = Some(skip);
     }
 
-    /// The plan of a branch that is left alone before anything of it is looked at.
+    /// The plan of a branch that is skipped before anything of it is looked at.
     pub(super) fn skipped(given: &Given, branch: &str, start: Oid, skip: Skip, push: bool) -> Self {
         let mut plan = Self::new(given, Some(branch.to_string()), start);
-        plan.skip = Some(skip);
-        if push {
-            plan.push = Push::Skipped;
-        }
+        plan.skip_for(skip, push);
         plan
     }
 
@@ -447,15 +450,9 @@ impl Planner<'_> {
 
     /// The plan, without anything to do when the branch is skipped.
     fn finish(mut self, skip: Option<Skip>, request: &Request<'_>) -> Plan {
-        if skip.is_some() {
-            self.plan.steps.clear();
-            self.plan.notes.clear();
-            self.plan.left_out.clear();
-            if request.push {
-                self.plan.push = Push::Skipped;
-            }
+        if let Some(skip) = skip {
+            self.plan.skip_for(skip, request.push);
         }
-        self.plan.skip = skip;
         // A rebase that replays commits has no result before it runs.
         self.plan.result = Some(self.result.tip).filter(|tip| !tip.is_zero());
         self.plan

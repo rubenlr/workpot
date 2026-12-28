@@ -1,71 +1,49 @@
 //! `git catchup --all`: what is said of each branch as it is done, and of the whole run.
 
-use super::report::{Report, SCHEMA, problems};
-use super::{Args, remove_left};
+use super::report::{Report, SCHEMA, problems, reader_may_leave};
+use super::{Args, Fetched, remove_left, uninterrupted};
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::process::ExitCode;
-use workpot_git::branches::Branches;
-use workpot_git::catchup::{
-    AllSession, Branch, Excluded, LeftAlone, Outcome, Place, Push, Pushed, Request, Runner,
-};
+use workpot_git::catchup::{AllSession, Branch, Excluded, LeftAlone, Outcome, Place, Push, Pushed};
 use workpot_git::fetch::Unfetched;
 use workpot_git::repo::Repo;
 use workpot_git::unattended::{printable_line, shown_name};
-use workpot_git_cli::interrupt::Interrupts;
-use workpot_git_cli::{Problem, fetch, print_json, say};
+use workpot_git_cli::{Problem, print_json, say};
 
 pub(crate) fn run(args: &Args, repo: &Repo) -> anyhow::Result<ExitCode> {
     let session = AllSession::start(repo)?;
-    let at_terminal = io::stdin().is_terminal();
-    let unfetched = if args.no_fetch {
-        Vec::new()
-    } else {
-        fetch(repo, at_terminal)?
-    };
-    let branches = Branches::read(repo, &[])?;
-    let request = Request {
-        push: args.push,
-        fetched: !args.no_fetch,
-        unfetched: &unfetched,
-    };
+    let fetched = Fetched::new(args, repo)?;
+    let branches = &fetched.branches;
+    let request = fetched.request(args);
     let lease = args.rebase.then_some(args.force_with_lease);
-    let mut said = Said::new(args.json, &unfetched);
+    let mut said = Said::new(args.json, &fetched.unfetched);
     if args.dry_run {
         if args.rebase {
             say(
                 "note: whether a rebase has conflicts, and which commits become empty, is only known when git runs; what is built on a branch that then fails is skipped",
             );
         }
-        let recorded = session.record(repo, &branches, true)?;
-        recorded.run(repo, &branches, &request, lease, None, &mut |branch| {
+        let recorded = session.record(repo, branches, true)?;
+        recorded.run(repo, branches, &request, lease, None, &mut |branch| {
             said.branch(branch);
         })?;
         return said.end(recorded.left_alone());
     }
     remove_left(repo);
-    let recorded = session.record(repo, &branches, false)?;
-    // A signal waits until the branch at work is back where it was, and this is said.
-    let interrupts = Interrupts::watch()?;
-    interrupts.held_back(|| {
-        let stop = || interrupts.pending();
-        let mut show = |printed: &str| say(printed);
-        let mut runner = Runner {
-            at_terminal,
-            stop: &stop,
-            show: &mut show,
-        };
+    let recorded = session.record(repo, branches, false)?;
+    uninterrupted(fetched.at_terminal, |runner| {
         recorded.run(
             repo,
-            &branches,
+            branches,
             &request,
             lease,
-            Some(&mut runner),
+            Some(runner),
             &mut |branch| said.branch(branch),
         )?;
         said.end(recorded.left_alone())
-    })
+    })?
 }
 
 /// What has been said, and what is left to say.
@@ -108,7 +86,7 @@ impl<'a> Said<'a> {
             ));
         }
         if self.json {
-            match serde_json::to_value(report.entry(place(branch))) {
+            match serde_json::to_value(report.entry(worked_in(branch))) {
                 Ok(value) => self.documents.push(value),
                 Err(e) => self.broken = self.broken.take().or(Some(e.into())),
             }
@@ -133,11 +111,7 @@ impl<'a> Said<'a> {
         } else {
             self.write_rest(left_alone)
         };
-        match self.broken.take().map_or(written, Err) {
-            // A reader that has enough is no error: the branches are changed by now.
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
-            _ => {}
-        }
+        reader_may_leave(self.broken.take().map_or(written, Err))?;
         Ok(if self.failed {
             ExitCode::FAILURE
         } else {
@@ -163,12 +137,8 @@ impl<'a> Said<'a> {
 
 /// Whether the branch was skipped, or something of it failed or was not possible.
 fn failed(branch: &Branch) -> bool {
-    let outcome = match &branch.outcome {
-        Some(Outcome::Failed(_) | Outcome::Stale(_)) => true,
-        Some(Outcome::Done { pushed, .. }) => matches!(pushed, Pushed::Failed(_)),
-        None => false,
-    };
-    outcome || branch.plan.skip.is_some() || branch.plan.push.refused()
+    let incomplete = branch.outcome.as_ref().is_some_and(Outcome::incomplete);
+    incomplete || branch.plan.skip.is_some() || branch.plan.push.refused()
 }
 
 /// Nothing was, or would be, done, and nothing is wrong.
@@ -199,7 +169,8 @@ fn hint(branch: &Branch) -> io::Result<()> {
     Ok(())
 }
 
-fn place(branch: &Branch) -> Option<String> {
+/// Where the branch was worked on, for JSON.
+fn worked_in(branch: &Branch) -> Option<String> {
     Some(match branch.place.as_ref()? {
         Place::Current => "current".to_string(),
         Place::Temporary => "temporary".to_string(),

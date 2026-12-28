@@ -58,6 +58,18 @@ pub enum Outcome {
     Stale(String),
 }
 
+impl Outcome {
+    /// Whether something of the plan was not done: a step or the push failed, or the plan was
+    /// stale.
+    #[must_use]
+    pub fn incomplete(&self) -> bool {
+        match self {
+            Self::Failed(_) | Self::Stale(_) => true,
+            Self::Done { pushed, .. } => matches!(pushed, Pushed::Failed(_)),
+        }
+    }
+}
+
 /// Why a run that the user stopped failed.
 const STOPPED: &str = "stopped";
 

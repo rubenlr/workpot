@@ -9,7 +9,7 @@ use workpot_git::catchup::{
 };
 use workpot_git::fetch::Unfetched;
 use workpot_git::unattended::{printable, printable_line, shown_name};
-use workpot_git_cli::doubts::say_rest;
+use workpot_git_cli::doubts::{has_rest, say_rest};
 use workpot_git_cli::{Problem, print_json, say, short_hash};
 
 /// Of the JSON output.
@@ -35,7 +35,6 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// A reader that has enough, such as `head -1`, is no error: the branch is changed by now.
     pub(crate) fn print(&self, json: bool) -> io::Result<()> {
         self.say_bases();
         let written = if json {
@@ -43,10 +42,7 @@ impl<'a> Report<'a> {
         } else {
             self.write_text()
         };
-        written.or_else(|e| match e.kind() {
-            io::ErrorKind::BrokenPipe => Ok(()),
-            _ => Err(e),
-        })
+        reader_may_leave(written)
     }
 
     /// The doubts and what else there is to say of the bases, on stderr.
@@ -185,10 +181,7 @@ impl<'a> Report<'a> {
         let noted = |note: &Note| !matches!(note, Note::Contained { .. });
         let doubted = self.plan.found.as_ref().is_some_and(|found| {
             !found.unjudged.is_empty()
-                || matches!(&found.answer, Answer::Bases(graph)
-                    if !graph.notes.is_empty()
-                        || !graph.ambiguous.is_empty()
-                        || !graph.unordered.is_empty())
+                || matches!(&found.answer, Answer::Bases(graph) if has_rest(found, graph))
         });
         doubted || self.plan.notes.iter().any(noted)
     }
@@ -277,6 +270,14 @@ impl<'a> Report<'a> {
             _ => ("not-pushed", why_not()),
         }
     }
+}
+
+/// A reader that has enough, such as `head -1`, is no error: the branches are changed by now.
+pub(crate) fn reader_may_leave(written: io::Result<()>) -> io::Result<()> {
+    written.or_else(|e| match e.kind() {
+        io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    })
 }
 
 pub(crate) fn problems(unfetched: &[Unfetched]) -> Vec<Problem<'_>> {

@@ -1,4 +1,4 @@
-//! What is said of a branch that is left alone, and of a push that does not happen.
+//! What is said of a branch that is skipped, and of a push that does not happen.
 
 use super::plan::{Note, Push, Skip};
 use super::rebase::{Listed, Why};

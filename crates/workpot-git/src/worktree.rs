@@ -77,7 +77,7 @@ pub(crate) enum Temporary {
     /// Its run is still going, or that cannot be told.
     InUse,
     /// Its run has died, and nothing in it is lost by removing it.
-    Left,
+    Abandoned,
     /// Its run has died or given it up, and it holds something.
     Kept,
 }
@@ -149,7 +149,7 @@ pub(crate) fn temporary(repo: &Repo, path: &Path) -> Result<Option<Temporary>> {
     Ok(Some(if run.exists() && dead(&run).is_none() {
         Temporary::InUse
     } else if can_go(path) {
-        Temporary::Left
+        Temporary::Abandoned
     } else {
         Temporary::Kept
     }))
@@ -331,7 +331,8 @@ impl Drop for Temporaries {
     }
 }
 
-/// One temporary worktree. It is removed when it is dropped, unless it has to be kept.
+/// One temporary worktree. [`Self::end`] removes it, unless it has to be kept; one that is only
+/// dropped stays for the next run to look at.
 pub(crate) struct Checkout {
     pub(crate) path: PathBuf,
 }

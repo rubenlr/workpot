@@ -12,6 +12,15 @@ pub fn names(names: &[String]) -> String {
     shown.join(", ")
 }
 
+/// Whether [`say_rest`] has something to say.
+#[must_use]
+pub fn has_rest(found: &Found, graph: &Graph) -> bool {
+    !found.unjudged.is_empty()
+        || !graph.notes.is_empty()
+        || !graph.unordered.is_empty()
+        || !graph.ambiguous.is_empty()
+}
+
 /// The branches that could not be judged, the notes, and the doubts with their commands.
 pub fn say_rest(found: &Found, graph: &Graph, choices: &[Vec<Choice>]) {
     for branch in &found.unjudged {
