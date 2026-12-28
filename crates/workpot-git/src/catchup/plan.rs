@@ -1,6 +1,7 @@
 //! What a run would do with the branch.
 
 use super::checks;
+use super::own;
 use super::rebase::{LeftOut, Listed};
 use super::replay::Replay;
 use super::simulate::{Merged, Simulation};
@@ -297,6 +298,9 @@ impl Planner<'_> {
             Status::Ambiguous => return Ok(Some(Skip::Ambiguous)),
             Status::Found => {}
         }
+        if let Some(folder) = checks::elsewhere(self.repo, name)? {
+            return Ok(Some(Skip::Elsewhere(folder)));
+        }
         if self.plan.rebase
             && let Some(skip) = self.may_rebase(branches, name, &bases)?
         {
@@ -591,9 +595,15 @@ impl Planner<'_> {
                 branch: name,
                 tip: self.plan.start,
                 upstream,
-                before: &[],
+                before: &self.before,
             };
-            if from.may_have_been_removed(tip)? {
+            // A rebase, of this run or of an earlier one, has made copies of commits.
+            let rebased = own::log(self.repo, name)?
+                .iter()
+                .any(|entry| entry.rebase_moved());
+            if rebased && let Some(refused) = self.copies_taken_off(from, tip)? {
+                refused
+            } else if from.may_have_been_removed(tip)? {
                 Push::Unknowable {
                     remote,
                     branch: name.to_string(),

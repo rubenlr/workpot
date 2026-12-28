@@ -105,9 +105,6 @@ impl Planner<'_> {
         if !checks::keeps_reflogs(self.repo)? {
             return Ok(Some(Skip::NoReflog));
         }
-        if let Some(folder) = checks::elsewhere(self.repo, name)? {
-            return Ok(Some(Skip::Elsewhere(folder)));
-        }
         if bases.len() > 1 {
             let names = bases.iter().map(|base| base.name.clone()).collect();
             return Ok(Some(Skip::SeveralBases(names)));
@@ -297,11 +294,6 @@ impl Planner<'_> {
         base: &Base,
         own: &HashSet<Oid>,
     ) -> Result<Sorted> {
-        let why = if base.finished.is_empty() {
-            Why::Rewritten
-        } else {
-            Why::Finished
-        };
         let mut left_out = Vec::new();
         let mut lost = Vec::new();
         for &commit in not_replayed {
@@ -312,12 +304,27 @@ impl Planner<'_> {
             }
             // An own commit is left out only when the base has its work.
             if of_base && (!own.contains(&commit) || self.landed(checker, commit, base.tip)?) {
-                left_out.push((commit, why));
+                left_out.push((commit, self.whose(commit, base)?));
             } else {
                 lost.push(commit);
             }
         }
         Ok(Sorted { left_out, lost })
+    }
+
+    /// Which kind of parent a commit that the base has had belongs to. The base that was
+    /// rewritten is below the finished branches on top of it, which hold its old commits too.
+    fn whose(&self, commit: Oid, base: &Base) -> Result<Why> {
+        for &replaced in &base.replaced_tips {
+            if self.repo.contains(replaced, commit)? {
+                return Ok(Why::Rewritten);
+            }
+        }
+        Ok(if base.finished.is_empty() {
+            Why::Rewritten
+        } else {
+            Why::Finished
+        })
     }
 
     /// A parent that was deleted after it landed, as with an explicit base: the last commit that
@@ -439,9 +446,10 @@ impl Planner<'_> {
             return Ok(Ok(plain));
         }
         let remote = upstream.remote.clone();
-        let rebased_before = own::log(self.repo, name)?
-            .iter()
-            .any(|entry| entry.rebase_moved());
+        // Nothing of the upstream is replaced.
+        if self.has(tip)? {
+            return Ok(Ok(plain));
+        }
         let from = FromUpstream {
             repo: self.repo,
             branches,
@@ -450,15 +458,6 @@ impl Planner<'_> {
             upstream,
             before: &self.before,
         };
-        if self.has(tip)? {
-            // Nothing of the upstream is replaced.
-            let refused = if rebased_before && matches!(plain, Push::To { .. }) {
-                self.copies_taken_off(from, tip)?
-            } else {
-                None
-            };
-            return Ok(Ok(refused.unwrap_or(plain)));
-        }
         // This run replaces it when the branch has it now, or with its update.
         let line = self.line_before_base();
         let replaced_now = self.rebases_base() && self.repo.contains(line, tip)?;
@@ -480,7 +479,11 @@ impl Planner<'_> {
 
     /// Why a push could bring back what was taken off the upstream. A rebase makes copies, so
     /// that is looked for in every tip that the branch has had.
-    fn copies_taken_off(&self, from: FromUpstream<'_>, theirs: Oid) -> Result<Option<Push>> {
+    pub(super) fn copies_taken_off(
+        &self,
+        from: FromUpstream<'_>,
+        theirs: Oid,
+    ) -> Result<Option<Push>> {
         let remote = from.upstream.remote.clone();
         let mut tips = vec![self.plan.start];
         for entry in own::log(self.repo, from.branch)? {

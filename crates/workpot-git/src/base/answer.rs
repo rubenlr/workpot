@@ -56,6 +56,8 @@ pub struct Base {
     /// The tips of finished branches, and those of this base that an amend or a rebase
     /// replaced: what they hold, the parent no longer needs R to keep.
     pub former_tips: Vec<Oid>,
+    /// Those of [`Self::former_tips`] that an amend or a rebase replaced on this base itself.
+    pub replaced_tips: Vec<Oid>,
     /// Below no other base of R. Only these are merged.
     pub top: bool,
     /// The [`Base::name`] of every base of R that is below this one.

@@ -832,7 +832,12 @@ fn a_conflict_after_a_parent_landed_suggests_a_rebase() {
 /// At a terminal `git rebase` gets the signal too, and stops in the middle.
 #[test]
 fn ctrl_c_or_a_hangup_during_a_rebase_takes_the_branch_back() {
-    for (name, signal) in [("INT", libc::SIGINT), ("HUP", libc::SIGHUP)] {
+    let signals = [
+        ("INT", libc::SIGINT),
+        ("TERM", libc::SIGTERM),
+        ("HUP", libc::SIGHUP),
+    ];
+    for (name, signal) in signals {
         for during in ["prepare-commit-msg", "post-rewrite"] {
             let repo = behind();
             repo.commit("second");
@@ -860,5 +865,190 @@ fn ctrl_c_or_a_hangup_during_a_rebase_takes_the_branch_back() {
                 "{during}"
             );
         }
+    }
+}
+
+/// The signal reaches the command alone, and git finishes: what it made is taken back afterwards.
+#[test]
+fn a_signal_while_git_rebases_takes_the_branch_back() {
+    let signals = [
+        ("INT", libc::SIGINT),
+        ("TERM", libc::SIGTERM),
+        ("HUP", libc::SIGHUP),
+    ];
+    for (name, signal) in signals {
+        let repo = behind();
+        repo.commit("second");
+        let start = head(&repo);
+        // Once: a second one ends the command at once.
+        let sent = repo.dir.path().join("sent");
+        let sent = sent.display();
+        hook(
+            &repo,
+            "prepare-commit-msg",
+            &format!(
+                "[ -e '{sent}' ] && exit 0\n: > '{sent}'\nkill -{name} $(ps -o ppid= -p $PPID); sleep 0.2"
+            ),
+        );
+
+        let output = in_a_group(&repo)
+            .arg("--rebase")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+
+        assert_stopped_at_the_start(&repo, &start, signal, &output);
+        assert!(!repo.work.join(".git/rebase-merge").exists(), "{name}");
+        assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/feat");
+    }
+}
+
+/// `feat` with one commit, pushed, on `parent` with one commit, which the host has squashed into
+/// `main` and deleted.
+fn on_a_squashed_parent() -> Fixture {
+    let repo = Fixture::new();
+    repo.git(&["switch", "-q", "-c", "parent", "main"]);
+    repo.commit("p1");
+    repo.git(&["push", "-q", "-u", "origin", "parent"]);
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.commit("mine");
+    repo.git(&["push", "-q", "-u", "origin", "feat"]);
+    repo.git(&["branch", "-q", "-D", "parent"]);
+    // The squash: the same change, as another commit.
+    main_moves(&repo, "p1", "p1");
+    let other = repo.dir.path().join("other");
+    repo.git_in(&other, &["commit", "-q", "--amend", "-m", "squashed"]);
+    repo.git_in(&other, &["push", "-q", "--force", "origin", "main"]);
+    repo.delete_on_remote("parent");
+    repo
+}
+
+#[test]
+fn what_a_rebase_leaves_out_is_listed_in_text_and_in_json() {
+    let repo = on_a_squashed_parent();
+    let left = repo.git(&["rev-parse", "HEAD^"]);
+    let short = &left[..12];
+    let why = "p1: of a parent that has landed";
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--rebase", "--dry-run"]));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        format!(
+            "feat\n  would rebase onto origin/main (1 commit)\n  would leave out {short} {why}\n"
+        )
+    );
+
+    let (_, stdout, _) = run(catchup(&repo).args(["--rebase", "--dry-run", "--json"]));
+    let entry = json!([{"commit": left, "subject": "p1", "reason": "finished-parent"}]);
+    assert_eq!(report(&stdout)["left_out"], entry);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--rebase"));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        format!("feat\n  rebased onto origin/main (1 commit)\n  left out {short} {why}\n")
+    );
+}
+
+/// Somebody else commits `file` on `feat` and pushes it.
+fn they_add(repo: &Fixture, file: &str, text: &str) {
+    let root = repo.dir.path();
+    repo.git_in(root, &["clone", "-q", "remote.git", "theirs"]);
+    let other = root.join("theirs");
+    repo.git_in(&other, &["switch", "-q", "feat"]);
+    fs::write(other.join(file), text).expect("write");
+    repo.git_in(&other, &["add", file]);
+    repo.git_in(&other, &["commit", "-q", "-m", "theirs"]);
+    repo.git_in(&other, &["push", "-q", "origin", "feat"]);
+}
+
+#[test]
+fn an_update_by_rebase_is_said_and_so_is_one_that_fails() {
+    for (file, expected) in [
+        ("other", "  updated from origin/feat by rebasing 1 commit\n"),
+        (
+            "local",
+            "failed feat while updating from origin/feat: git rebase has conflicts in local\n",
+        ),
+    ] {
+        let repo = behind();
+        they_add(&repo, file, "theirs");
+        repo.commit("local");
+
+        let (_, stdout, stderr) = run(catchup(&repo).arg("--rebase"));
+
+        assert!(stdout.contains(expected), "{stdout}{stderr}");
+    }
+}
+
+#[test]
+fn a_rebase_that_fails_is_said_with_what_it_rebased_onto() {
+    let repo = behind();
+    main_moves_again(&repo, "mine", "theirs");
+
+    let (code, stdout, _) = run(catchup(&repo).arg("--rebase"));
+
+    assert_eq!(code, 1);
+    assert!(
+        stdout.starts_with(
+            "failed feat while rebasing onto origin/main: git rebase has conflicts in mine\n"
+        ),
+        "{stdout}"
+    );
+}
+
+/// A second change of `main` on the remote.
+fn main_moves_again(repo: &Fixture, file: &str, text: &str) {
+    let other = repo.dir.path().join("again");
+    let root = repo.dir.path();
+    repo.git_in(root, &["clone", "-q", "remote.git", "again"]);
+    fs::write(other.join(file), text).expect("write");
+    repo.git_in(&other, &["add", file]);
+    repo.git_in(&other, &["commit", "-q", "-m", file]);
+    repo.git_in(&other, &["push", "-q", "origin", "main"]);
+}
+
+#[test]
+fn json_names_why_a_rebase_skips_the_branch() {
+    type Arrange = fn(&Fixture);
+    let cases: [(&str, Arrange); 6] = [
+        ("needs-lease", |_| {}),
+        ("no-reflog", |repo| {
+            repo.git(&["config", "core.logAllRefUpdates", "false"]);
+        }),
+        ("checked-out-elsewhere", |repo| {
+            repo.git(&["worktree", "add", "-q", "--force", "../second", "feat"]);
+        }),
+        ("merge-commits", |repo| {
+            repo.git(&["switch", "-q", "-c", "side", "main"]);
+            repo.commit("side");
+            repo.git(&["switch", "-q", "feat"]);
+            repo.git(&["merge", "-q", "--no-edit", "side"]);
+        }),
+        ("several-bases", |repo| {
+            for name in ["one", "two"] {
+                repo.branch_with_commit(name);
+                repo.git(&["switch", "-q", "feat"]);
+                repo.git(&["config", "--add", "branch.feat.base", name]);
+            }
+        }),
+        ("uncertain-commits", |repo| {
+            repo.git(&["switch", "-q", "main"]);
+            repo.git(&["branch", "-q", "-D", "feat"]);
+            repo.git(&["switch", "-q", "feat"]);
+        }),
+    ];
+    for (reason, arrange) in cases {
+        let repo = behind();
+        arrange(&repo);
+
+        let (code, stdout, stderr) = run(catchup(&repo).args(["--rebase", "--push", "--json"]));
+
+        assert_eq!(code, 1, "{reason}: {stderr}");
+        let report = report(&stdout);
+        assert_eq!(report["skipped"]["reason"], reason, "{stderr}");
+        assert_eq!(report["push"]["status"], "not-pushed", "{reason}");
+        assert_eq!(report["left_out"], json!([]), "{reason}");
     }
 }

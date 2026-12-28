@@ -812,8 +812,339 @@ fn an_upstream_that_changed_during_the_run_is_not_replaced() {
     assert_eq!(on_remote(&fixture, "feat"), on_remote(&fixture, "main"));
 }
 
+/// A required filter that fails once, when it writes a file that holds `boom`.
+fn filter_that_fails_once(fixture: &Fixture) {
+    let script = fixture.dir.path().join("smudge");
+    let marker = fixture.dir.path().join("failed-once");
+    let body = format!(
+        "#!/bin/sh\ntext=$(cat)\nif [ \"$text\" = boom ] && [ ! -e '{0}' ]; then : > '{0}'; exit 1; fi\nprintf %s \"$text\"\n",
+        marker.display()
+    );
+    fs::write(&script, body).expect("write");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let script = script.display().to_string();
+    fixture.git(&["config", "filter.boom.smudge", &script]);
+    fixture.git(&["config", "filter.boom.clean", "cat"]);
+    fixture.git(&["config", "filter.boom.required", "true"]);
+    write(fixture, ".git/info/attributes", "z-last filter=boom\n");
+}
+
 #[test]
-fn an_own_commit_that_the_parent_took_and_amended_is_not_left_out() {
+fn files_that_a_failed_checkout_of_a_replayed_commit_leaves_are_named() {
+    let fixture = feature();
+    write(&fixture, "a-first", "one");
+    write(&fixture, "z-last", "boom");
+    fixture.git(&["add", "--", "a-first", "z-last"]);
+    fixture.git(&["commit", "-q", "-m", "two files"]);
+    fixture.git(&["rm", "-q", "a-first"]);
+    fixture.git(&["commit", "-q", "-m", "one is enough"]);
+    main_moves(&fixture, "theirs", "x");
+    let start = rev(&fixture, "HEAD");
+    let (repo, plan) = planned(&fixture, How::default());
+    filter_that_fails_once(&fixture);
+
+    let outcome = run_stopping(&repo, &plan, &|| false);
+
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(rev(&fixture, "HEAD"), start);
+    assert_eq!(read(&fixture, "a-first"), "one");
+    assert_eq!(
+        failure.restored,
+        Restored::AtStart {
+            changed: vec!["a-first".into()]
+        },
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn each_commit_that_is_left_out_says_which_kind_of_parent_it_belongs_to() {
+    let fixture = fixture();
+    fixture.git(&["switch", "-q", "-c", "mid", "main"]);
+    fixture.commit("m1");
+    fixture.git(&["switch", "-q", "-c", "parent"]);
+    fixture.commit("p1");
+    fixture.git(&["push", "-q", "-u", "origin", "parent"]);
+    fixture.git(&["switch", "-q", "-c", "child"]);
+    fixture.commit("c1");
+    fixture.git(&["switch", "-q", "mid"]);
+    write(&fixture, "m1", "better");
+    fixture.git(&["commit", "-q", "-a", "--amend", "-m", "m1 better"]);
+    fixture.commit("m2");
+    fixture.git(&["switch", "-q", "child"]);
+    squash_on_host(&fixture, "parent");
+    fixture.git(&["config", "branch.parent.base", "mid"]);
+    fixture.git(&["config", "branch.child.base", "parent"]);
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(left(&plan), [("m1", Why::Rewritten), ("p1", Why::Finished)]);
+    assert_eq!(subjects(&fixture, "mid..HEAD"), ["c1"]);
+}
+
+/// `catchup` without `--rebase`.
+fn merging(fixture: &Fixture, push: bool) -> (Plan, Outcome) {
+    let repo = Repo::discover(&fixture.work).expect("repo");
+    let session = Session::start(&repo).expect("start");
+    let patience = Patience {
+        limit: Duration::from_secs(60),
+        wanted: &|| true,
+    };
+    let unfetched = fetch_all(&repo, Asking::Nobody(patience)).expect("fetch");
+    let branches = Branches::read(&repo, &[]).expect("branches");
+    let request = Request {
+        push,
+        fetched: true,
+        unfetched: &unfetched,
+    };
+    let plan = session.plan(&repo, &branches, &request).expect("plan");
+    let outcome = run_stopping(&repo, &plan, &|| false);
+    (plan, outcome)
+}
+
+#[test]
+fn a_merge_does_not_move_a_branch_that_another_worktree_has_checked_out() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    fixture.git(&["worktree", "add", "-q", "--force", "../second", "feat"]);
+    let start = rev(&fixture, "HEAD");
+
+    let (plan, outcome) = merging(&fixture, false);
+
+    done(&outcome);
+    assert!(
+        matches!(plan.skip, Some(Skip::Elsewhere(_))),
+        "{:?}",
+        plan.skip
+    );
+    assert_eq!(rev(&fixture, "HEAD"), start);
+}
+
+#[test]
+fn a_plain_push_after_a_rebase_brings_no_copy_of_a_removed_commit_back() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    done(&catchup(&fixture, How::default()).1);
+    elsewhere(&fixture, "feat", |git| {
+        git(&["reset", "-q", "--hard", "HEAD^"]);
+        git(&["push", "-q", "--force", "origin", "feat"]);
+    });
+    let kept = on_remote(&fixture, "feat");
+
+    let (plan, outcome) = merging(&fixture, true);
+
+    assert_eq!(*done(&outcome), Pushed::Not);
+    assert_eq!(
+        plan.push,
+        Push::TakenOff {
+            remote: "origin".to_string()
+        }
+    );
+    assert_eq!(on_remote(&fixture, "feat"), kept);
+}
+
+fn emptied(plan: &Plan) -> Vec<String> {
+    plan.emptied().into_iter().map(|out| out.subject).collect()
+}
+
+/// Somebody else commits `file` on `branch` and pushes it.
+fn their_commit(fixture: &Fixture, branch: &str, file: &str, text: &str, message: &str) {
+    elsewhere(fixture, branch, |git| {
+        fs::write(fixture.dir.path().join("other").join(file), text).expect("write");
+        git(&["add", "-f", "--", file]);
+        git(&["commit", "-q", "-m", message]);
+        git(&["push", "-q", "origin", branch]);
+    });
+}
+
+#[test]
+fn an_update_after_a_squashed_parent_replays_only_what_is_the_childs() {
+    let fixture = stack();
+    their_commit(&fixture, "child", "t1", "t", "theirs");
+    squash_on_host(&fixture, "parent");
+    fixture.git(&["branch", "-q", "-D", "parent"]);
+    fixture.commit("local");
+
+    let (plan, outcome) = catchup(&fixture, LEASE);
+
+    assert_eq!(plan.skip, None);
+    assert_eq!(left(&plan), [("p1", Why::Finished), ("p2", Why::Finished)]);
+    assert_eq!(*done(&outcome), Pushed::Done);
+    assert_eq!(
+        subjects(&fixture, "origin/main..HEAD"),
+        ["local", "theirs", "c1"]
+    );
+}
+
+#[test]
+fn a_commit_that_the_update_empties_is_said_to_be_left_out() {
+    let fixture = feature();
+    their_commit(&fixture, "feat", "same", "s", "same there");
+    commit_text(&fixture, "same", "s", "same here");
+    fixture.commit("local");
+
+    let (plan, outcome) = catchup(&fixture, PUSH);
+
+    assert_eq!(plan.skip, None);
+    assert_eq!(*done(&outcome), Pushed::Done);
+    assert_eq!(emptied(&plan), ["same here"]);
+    assert_eq!(
+        subjects(&fixture, "origin/main..HEAD"),
+        ["local", "same there", "mine"]
+    );
+}
+
+#[test]
+fn an_ignored_file_in_the_way_of_the_update_stays() {
+    let fixture = feature();
+    their_commit(&fixture, "feat", "secret", "theirs", "theirs");
+    write(&fixture, ".git/info/exclude", "secret\n");
+    write(&fixture, "secret", "for myself");
+    fixture.commit("local");
+
+    assert_eq!(
+        skipped(&fixture, How::default()),
+        Skip::InTheWay(vec!["secret".into()])
+    );
+    assert_eq!(read(&fixture, "secret"), "for myself");
+}
+
+#[test]
+fn an_ignored_file_that_only_a_commit_replayed_by_the_update_brings_stays() {
+    let fixture = feature();
+    their_commit(&fixture, "feat", "theirs", "x", "theirs");
+    commit_text(&fixture, "secret", "tracked for a while", "add");
+    fixture.git(&["rm", "-q", "secret"]);
+    fixture.git(&["commit", "-q", "-m", "remove"]);
+    write(&fixture, ".git/info/exclude", "secret\n");
+    write(&fixture, "secret", "for myself");
+
+    assert_eq!(
+        skipped(&fixture, How::default()),
+        Skip::InTheWay(vec!["secret".into()])
+    );
+    assert_eq!(read(&fixture, "secret"), "for myself");
+}
+
+/// Two commits to replay, and `body` run by git before it makes the second copy.
+fn stopped_at_the_second(body: &str) -> (Fixture, String, Outcome) {
+    let fixture = feature();
+    fixture.commit("second");
+    main_moves(&fixture, "theirs", "x");
+    let start = rev(&fixture, "HEAD");
+    let seen = fixture.dir.path().join("first-done");
+    let seen = seen.display();
+    hook(
+        &fixture,
+        "prepare-commit-msg",
+        &format!("if [ -e '{seen}' ]; then\n{body}\nexit 1\nfi\n: > '{seen}'"),
+    );
+    let (_, outcome) = catchup(&fixture, How::default());
+    (fixture, start, outcome)
+}
+
+/// The rebase is left in progress, and `git rebase --abort` ends it.
+fn assert_left_in_the_rebase(fixture: &Fixture, outcome: &Outcome, because: &str) {
+    let Outcome::Failed(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let Restored::Left { why } = &failure.restored else {
+        panic!("{failure:?}");
+    };
+    assert!(why.starts_with(because), "{why}");
+    assert!(fixture.work.join(".git/rebase-merge").exists());
+}
+
+#[test]
+fn what_something_else_stages_during_a_stopped_rebase_stays() {
+    let (fixture, start, outcome) =
+        stopped_at_the_second("echo other > other-file\ngit add other-file");
+
+    assert_left_in_the_rebase(
+        &fixture,
+        &outcome,
+        "the index holds changes of something else",
+    );
+    assert_eq!(read(&fixture, "other-file"), "other\n");
+    assert_eq!(fixture.git(&["ls-files", "other-file"]), "other-file");
+    assert_eq!(rev(&fixture, "feat"), start);
+}
+
+#[test]
+fn what_something_else_commits_during_a_stopped_rebase_stays() {
+    let (fixture, start, outcome) =
+        stopped_at_the_second("git -c core.hooksPath=/dev/null commit -q --allow-empty -m hooked");
+
+    assert_left_in_the_rebase(
+        &fixture,
+        &outcome,
+        "something else committed during the rebase",
+    );
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s", "HEAD"]), "hooked");
+    assert_eq!(rev(&fixture, "feat"), start);
+}
+
+#[test]
+fn a_branch_that_something_else_moved_during_a_stopped_rebase_is_left() {
+    let (fixture, _, outcome) = stopped_at_the_second("git update-ref refs/heads/feat main");
+
+    assert_left_in_the_rebase(&fixture, &outcome, "the rebase in progress is not the one");
+    assert_eq!(rev(&fixture, "feat"), rev(&fixture, "main"));
+}
+
+#[test]
+fn a_rebase_of_the_user_that_is_in_progress_is_left_alone() {
+    let fixture = feature();
+    main_moves(&fixture, "mine", "conflicting");
+    fixture.git(&["fetch", "-q"]);
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&fixture.work)
+        .args(["rebase", "origin/main"])
+        .output()
+        .expect("git");
+    assert!(!status.status.success());
+
+    let repo = Repo::discover(&fixture.work).expect("repo");
+    let session = Session::start(&repo).expect("start");
+    let branches = Branches::read(&repo, &[]).expect("branches");
+    let request = Request {
+        push: false,
+        fetched: true,
+        unfetched: &[],
+    };
+    let plan = session
+        .plan_rebase(&repo, &branches, &request, false)
+        .expect("plan");
+
+    assert_eq!(plan.skip, Some(Skip::InProgress("rebase")));
+}
+
+#[test]
+fn a_change_that_git_does_not_look_at_skips_the_branch() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    fixture.git(&["update-index", "--assume-unchanged", "mine"]);
+    write(&fixture, "mine", "hidden");
+
+    assert!(matches!(skipped(&fixture, How::default()), Skip::Hidden(_)));
+}
+
+#[test]
+fn without_reflogs_nothing_is_rebased() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    fixture.git(&["config", "core.logAllRefUpdates", "false"]);
+
+    assert_eq!(skipped(&fixture, How::default()), Skip::NoReflog);
+}
+
+#[test]
+fn a_commit_that_the_base_does_not_stand_for_would_be_lost() {
     let fixture = stack();
     // The parent takes the work of the child, and then amends it: the child made that commit, so
     // it is not left out as one of the parent.
@@ -822,11 +1153,292 @@ fn an_own_commit_that_the_parent_took_and_amended_is_not_left_out() {
     write(&fixture, "c1", "changed");
     fixture.git(&["commit", "-q", "-a", "--amend", "-m", "c1 changed"]);
     fixture.git(&["switch", "-q", "child"]);
+    fixture.commit("c2");
     fixture.git(&["config", "branch.child.base", "parent"]);
+
+    let Skip::WouldLose { commits, .. } = skipped(&fixture, How::default()) else {
+        panic!("not would-lose");
+    };
+
+    let named: Vec<&str> = commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(named, ["c1"]);
+}
+
+#[test]
+fn a_merge_among_the_commits_of_a_parent_that_landed_is_not_flattened() {
+    let fixture = fixture();
+    fixture.branch_with_commit("side");
+    fixture.git(&["switch", "-q", "-c", "parent", "main"]);
+    fixture.commit("p1");
+    fixture.git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    fixture.git(&["push", "-q", "-u", "origin", "parent"]);
+    fixture.git(&["switch", "-q", "-c", "child"]);
+    fixture.commit("c1");
+    fixture.git(&["branch", "-q", "-D", "side"]);
+    squash_on_host(&fixture, "parent");
+    fixture.git(&["branch", "-q", "-D", "parent"]);
+    fixture.git(&["config", "branch.child.base", "origin/main"]);
+
+    assert!(matches!(skipped(&fixture, How::default()), Skip::Merges(_)));
+}
+
+#[test]
+fn a_replayed_commit_that_replaces_a_submodule_does_not_remove_its_folder() {
+    let fixture = feature();
+    let head = rev(&fixture, "HEAD");
+    fixture.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},lib"),
+    ]);
+    fixture.git(&["commit", "-q", "-m", "lib"]);
+    fixture.git(&["push", "-q", "origin", "HEAD:main", "feat"]);
+    fixture.git(&["rm", "-q", "--cached", "lib"]);
+    write(&fixture, "lib", "a file");
+    fixture.git(&["add", "lib"]);
+    fixture.git(&["commit", "-q", "-m", "lib is a file"]);
+    fixture.git(&["rm", "-q", "lib"]);
+    fixture.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},lib"),
+    ]);
+    fixture.git(&["commit", "-q", "-m", "lib is a submodule again"]);
+    write(&fixture, "lib/code", "in work");
+    main_moves(&fixture, "theirs", "x");
+
+    let skip = skipped(&fixture, How::default());
+
+    assert!(matches!(skip, Skip::InTheWay(_)), "{skip:?}");
+    assert_eq!(read(&fixture, "lib/code"), "in work");
+}
+
+#[test]
+fn settings_of_the_config_do_not_change_what_is_replayed() {
+    let fixture = feature();
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "# not a comment"]);
+    fixture.git(&["notes", "add", "-m", "a note", "HEAD"]);
+    main_moves(&fixture, "theirs", "x");
+    for (key, value) in [
+        ("rebase.instructionFormat", "%an %s"),
+        ("rebase.missingCommitsCheck", "error"),
+        ("rebase.abbreviateCommands", "true"),
+        ("core.commentChar", ";"),
+        ("rerere.enabled", "true"),
+        ("rerere.autoUpdate", "true"),
+        ("notes.rewriteRef", "refs/notes/commits"),
+        ("notes.rewrite.rebase", "true"),
+        ("merge.renames", "false"),
+    ] {
+        fixture.git(&["config", key, value]);
+    }
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(
+        subjects(&fixture, "origin/main..HEAD"),
+        ["# not a comment", "mine"]
+    );
+    assert_eq!(fixture.git(&["notes", "show", "HEAD"]), "a note");
+}
+
+#[test]
+fn a_conflict_that_rerere_has_seen_is_still_a_conflict() {
+    let fixture = fixture();
+    fixture.git(&["switch", "-q", "-c", "feat", "main"]);
+    commit_text(&fixture, "code", "mine\n", "add");
+    fixture.git(&["config", "rerere.enabled", "true"]);
+    fixture.git(&["config", "rerere.autoUpdate", "true"]);
+    main_moves(&fixture, "code", "theirs\n");
+    fixture.git(&["fetch", "-q"]);
+    // The user resolves it once, and takes the rebase back.
+    let rebase = || {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&fixture.work)
+            .args(["rebase", "origin/main"])
+            .output()
+            .expect("git")
+    };
+    assert!(!rebase().status.success());
+    write(&fixture, "code", "both\n");
+    fixture.git(&["add", "code"]);
+    fixture.git(&["-c", "core.editor=true", "rebase", "--continue"]);
+    fixture.git(&["reset", "-q", "--hard", "ORIG_HEAD"]);
     let start = rev(&fixture, "HEAD");
 
-    catchup(&fixture, How::default());
+    let (_, outcome) = catchup(&fixture, How::default());
 
-    assert_eq!(rev(&fixture, "HEAD"), start);
-    assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+    assert_failed_and_back(&fixture, &outcome, &start);
+}
+
+#[test]
+fn a_signed_commit_is_signed_again_with_the_signer_of_the_user() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    let signer = fixture.dir.path().join("signer");
+    fs::write(
+        &signer,
+        "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED D' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n'\n",
+    )
+    .expect("write");
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).expect("chmod");
+    fixture.git(&["config", "commit.gpgSign", "true"]);
+    fixture.git(&["config", "gpg.program", &signer.display().to_string()]);
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    let commit = fixture.git(&["cat-file", "commit", "HEAD"]);
+    assert!(commit.contains("gpgsig "), "{commit}");
+}
+
+/// The message of `commit`, byte for byte.
+fn message(fixture: &Fixture, commit: &str) -> Vec<u8> {
+    let repo = git2::Repository::open(&fixture.work).expect("repo");
+    let found = repo.revparse_single(commit).expect("commit");
+    found
+        .peel_to_commit()
+        .expect("commit")
+        .message_raw_bytes()
+        .to_vec()
+}
+
+/// One commit for each message, with the encoding that it says it has.
+fn commit_messages(fixture: &Fixture, messages: &[(&str, &str, &[u8])]) {
+    let file = fixture.dir.path().join("message");
+    for &(name, encoding, text) in messages {
+        fs::write(&file, text).expect("write");
+        write(fixture, name, name);
+        fixture.git(&["add", name]);
+        fixture.git(&[
+            "-c",
+            &format!("i18n.commitEncoding={encoding}"),
+            "commit",
+            "-q",
+            "--cleanup=verbatim",
+            "--allow-empty-message",
+            "-F",
+            &file.display().to_string(),
+        ]);
+    }
+}
+
+#[test]
+fn messages_are_kept_byte_for_byte_whatever_they_hold() {
+    let fixture = feature();
+    commit_messages(
+        &fixture,
+        &[
+            ("none", "UTF-8", b""),
+            ("hash", "UTF-8", b"subject\n\n# a line\n; another\n"),
+            ("blank", "UTF-8", b"subject\n\nbody\n\n\n\n"),
+        ],
+    );
+    main_moves(&fixture, "theirs", "x");
+    let messages = || -> Vec<Vec<u8>> {
+        (0..3)
+            .map(|back| message(&fixture, &format!("HEAD~{back}")))
+            .collect()
+    };
+    let before = messages();
+
+    let (plan, outcome) = catchup(&fixture, How::default());
+
+    assert_eq!(plan.skip, None);
+    done(&outcome);
+    assert_eq!(messages(), before);
+}
+
+#[test]
+fn a_message_that_git_would_encode_anew_takes_the_branch_back() {
+    let fixture = feature();
+    commit_messages(&fixture, &[("latin", "ISO-8859-1", b"caf\xe9\n")]);
+    main_moves(&fixture, "theirs", "x");
+    let start = rev(&fixture, "HEAD");
+
+    let (_, outcome) = catchup(&fixture, How::default());
+
+    let why = assert_failed_and_back(&fixture, &outcome, &start);
+    assert!(why.contains("did not keep"), "{why}");
+}
+
+#[test]
+fn an_amend_is_not_pushed_over_without_the_lease_either() {
+    let fixture = feature();
+    fixture.git(&["commit", "-q", "--amend", "-m", "amended"]);
+
+    let (plan, outcome) = catchup(&fixture, PUSH);
+
+    assert_eq!(plan.skip, None);
+    assert_eq!(
+        plan.push,
+        Push::Diverged {
+            remote: "origin".to_string()
+        }
+    );
+    assert_eq!(*done(&outcome), Pushed::Not);
+}
+
+#[test]
+fn nothing_is_forced_when_it_cannot_be_known_what_was_removed() {
+    let fixture = feature();
+    fixture.commit("second");
+    fixture.git(&["push", "-q", "origin", "feat"]);
+    main_moves(&fixture, "theirs", "x");
+    done(&catchup(&fixture, How::default()).1);
+    // The remote branch is deleted and made again without the last commit: git saw it appear
+    // after that was made.
+    let first = on_remote(&fixture, "feat^");
+    fixture.delete_on_remote("feat");
+    fixture.git(&["fetch", "-q", "--prune"]);
+    fixture.git_in(&fixture.remote, &["branch", "feat", &first]);
+
+    let (plan, outcome) = catchup(&fixture, LEASE);
+
+    assert!(
+        matches!(plan.push, Push::Unknowable { .. }),
+        "{:?} {:?}",
+        plan.skip,
+        plan.push
+    );
+    assert_eq!(*done(&outcome), Pushed::Not);
+    assert_eq!(on_remote(&fixture, "feat"), first);
+}
+
+#[test]
+fn the_lease_holds_the_commit_that_was_checked_even_after_a_fetch() {
+    let fixture = feature();
+    main_moves(&fixture, "theirs", "x");
+    let (repo, plan) = planned(&fixture, LEASE);
+    // Somebody pushes, and something here fetches it, right after the remote was asked.
+    let wrapper = fixture.dir.path().join("upload-pack");
+    let remote = fixture.remote.display();
+    let work = fixture.work.display();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ngit upload-pack \"$@\"\nunset GIT_DIR\nnew=$(git --git-dir='{remote}' commit-tree -m colleague -p refs/heads/feat 'refs/heads/feat^{{tree}}')\ngit --git-dir='{remote}' update-ref refs/heads/feat \"$new\"\ngit -C '{work}' fetch -q --upload-pack=git-upload-pack origin\n"
+        ),
+    )
+    .expect("write");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod");
+    fixture.git(&[
+        "config",
+        "remote.origin.uploadpack",
+        &wrapper.display().to_string(),
+    ]);
+
+    let outcome = run_stopping(&repo, &plan, &|| false);
+
+    assert!(matches!(done(&outcome), Pushed::Failed(_)), "{outcome:?}");
+    assert_eq!(
+        fixture.git_in(&fixture.remote, &["log", "-1", "--format=%s", "feat"]),
+        "colleague"
+    );
 }

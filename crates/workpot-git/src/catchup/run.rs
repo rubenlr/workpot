@@ -477,7 +477,16 @@ impl Run<'_, '_, '_> {
             return restored;
         };
         let written = plan.steps.iter().try_for_each(|step| {
-            let incoming = self.simulation.added(self.repo, plan.start, step.tree)?;
+            // For a rebase, what each replayed commit brings can be left too.
+            let incoming = match &step.rebase {
+                Some(replay) => self.simulation.added_by_replay(
+                    self.repo,
+                    plan.start,
+                    step.commit,
+                    &replay.commits,
+                )?,
+                None => self.simulation.added(self.repo, plan.start, step.tree)?,
+            };
             for path in checks::in_the_way(self.repo, &incoming)? {
                 if !changed.contains(&path) {
                     changed.push(path);

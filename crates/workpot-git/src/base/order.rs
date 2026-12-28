@@ -144,9 +144,11 @@ impl Finder<'_> {
     fn base(&mut self, layers: &Layers<'_>, at: usize) -> Result<Base> {
         let link = &layers.links[at];
         let mut former_tips = link.former_tips.clone();
+        let mut replaced_tips = Vec::new();
         // A target is not rewritten.
         if !self.is_target(&link.branch) {
-            former_tips.extend(self.counted_tips(&link.branch)?.earlier);
+            replaced_tips = self.counted_tips(&link.branch)?.earlier;
+            former_tips.extend(replaced_tips.iter().copied());
         }
         let mut behind = Vec::new();
         for other in layers.strictly_below(at) {
@@ -170,6 +172,7 @@ impl Finder<'_> {
             finished: link.finished.clone(),
             tips: link.tips.clone(),
             former_tips,
+            replaced_tips,
             top: layers.is_top(at),
             below: layers
                 .strictly_below(at)
