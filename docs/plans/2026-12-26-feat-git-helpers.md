@@ -590,7 +590,7 @@ The command is part of the archive and the formula `workpot-git`, with a man pag
 
 ### S9: Rebase with git catchup --rebase
 
-status: validating
+status: done
 risk: high
 
 #### Deliverable
