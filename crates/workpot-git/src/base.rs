@@ -71,7 +71,7 @@ mod subject; // What R is.
 mod targets; // Rule 5.4.
 
 pub use answer::{
-    Ambiguity, Answer, Base, Behind, Candidate, Doubt, Found, Graph, Note, Reason, Setting,
+    Ambiguity, Answer, Base, Behind, Candidate, Doubt, Found, Graph, Note, Reason, Setting, Status,
 };
 pub use settle::Choice;
 

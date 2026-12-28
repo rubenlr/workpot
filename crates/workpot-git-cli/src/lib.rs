@@ -4,7 +4,23 @@
 use serde::Serialize;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use workpot_git::Oid;
 use workpot_git::unattended::printable;
+
+const SHORT_HASH: usize = 12;
+
+/// The start of the hash of a commit, for a line that a user reads.
+#[must_use]
+pub fn short_hash(commit: Oid) -> String {
+    format!("{:.SHORT_HASH$}", commit.to_string())
+}
+
+/// In the JSON output: something that could not be done or judged, and why.
+#[derive(Serialize)]
+pub struct Problem<'a> {
+    pub name: &'a str,
+    pub reason: String,
+}
 
 /// A line on stderr. Unlike `eprintln!`, it does not panic when stderr is closed: a run that has
 /// deleted branches has to go on and tell of them.

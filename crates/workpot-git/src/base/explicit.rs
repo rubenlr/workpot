@@ -13,6 +13,11 @@ pub(super) struct Explicit {
     by: Setting,
 }
 
+/// The key of the git config that names the bases of the local branch `name`.
+pub(super) fn base_key(name: &str) -> String {
+    format!("branch.{name}.base")
+}
+
 impl Finder<'_> {
     /// Every `branch.<name>.base`, else what the caller says.
     pub(super) fn explicit_bases(
@@ -21,7 +26,7 @@ impl Finder<'_> {
         caller: &[&str],
     ) -> Result<Option<Explicit>> {
         if let Some(name) = subject.local_name() {
-            let key = format!("branch.{name}.base");
+            let key = base_key(name);
             let names: Vec<String> = self
                 .configured()?
                 .iter()

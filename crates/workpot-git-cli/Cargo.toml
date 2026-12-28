@@ -11,7 +11,7 @@ workspace = true
 
 [[bin]]
 name = "git-base"
-path = "src/bin/git-base.rs"
+path = "src/bin/git-base/main.rs"
 
 [[bin]]
 name = "git-leftovers"

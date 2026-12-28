@@ -8,9 +8,7 @@ use workpot_git::delete::Deleted;
 use workpot_git::fetch::Unfetched;
 use workpot_git::leftovers::{Label, Leftover, Listing};
 use workpot_git::unattended::{printable, printable_line};
-use workpot_git_cli::say;
-
-const SHORT_HASH: usize = 12;
+use workpot_git_cli::{Problem, say, short_hash};
 
 /// The length of the longest label.
 const LABEL_WIDTH: usize = 8;
@@ -38,7 +36,7 @@ fn print_table(out: &mut impl Write, listing: &Listing) -> io::Result<()> {
             dropped: Some(commit),
         } = branch.label
         {
-            write!(out, "  (took off {:.SHORT_HASH$})", commit.to_string())?;
+            write!(out, "  (took off {})", short_hash(commit))?;
         }
         writeln!(out)?;
     }
@@ -83,12 +81,6 @@ struct Row<'a> {
     commit: String,
     upstream: Option<&'a str>,
     dropped: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Problem<'a> {
-    name: &'a str,
-    reason: String,
 }
 
 pub(crate) fn print_json(

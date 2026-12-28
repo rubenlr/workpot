@@ -144,6 +144,34 @@ pub enum Answer {
     Bases(Graph),
 }
 
+/// What can be said of an answer as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Found,
+    /// A base is in doubt or missing, or the bases have no order.
+    Ambiguous,
+    NoBase,
+    Protected,
+}
+
+impl Answer {
+    #[must_use]
+    pub fn status(&self) -> Status {
+        match self {
+            Self::Protected => Status::Protected,
+            Self::Bases(graph)
+                if graph.bases.is_empty()
+                    && graph.ambiguous.is_empty()
+                    && graph.unordered.is_empty() =>
+            {
+                Status::NoBase
+            }
+            Self::Bases(graph) if graph.must_skip() => Status::Ambiguous,
+            Self::Bases(_) => Status::Found,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Found {
     /// The name of R, when it is a local branch: the one that `branch.<name>.base` is for.

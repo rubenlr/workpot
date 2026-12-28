@@ -1,8 +1,9 @@
 //! How a doubt is settled: `branch.<name>.base` names the bases. It replaces the whole list, so
 //! each choice sets every base that is sure, and then the chosen one.
 
+use super::explicit::base_key;
 use super::names::Speaks;
-use super::{Answer, Candidate, Doubt, Finder, Found, Graph, Subject, short_name};
+use super::{Ambiguity, Answer, Candidate, Doubt, Finder, Found, Graph, Subject, short_name};
 use crate::Result;
 use crate::refs::HEADS;
 use crate::restore;
@@ -36,15 +37,28 @@ impl Finder<'_> {
             .ambiguous
             .iter()
             .map(|ambiguity| match &ambiguity.doubt {
-                Doubt::Source | Doubt::Merge(_) | Doubt::Ref(_) => {
-                    found.branch.as_deref().map_or(Ok(Vec::new()), |branch| {
-                        self.choices(branch, graph, &ambiguity.candidates)
-                    })
-                }
                 Doubt::Order(branch) => self.settle_below(branch, &mut passed),
-                Doubt::Finished(_) => Ok(Vec::new()),
+                _ => found.branch.as_deref().map_or(Ok(Vec::new()), |branch| {
+                    self.own_choices(branch, graph, ambiguity)
+                }),
             })
             .collect()
+    }
+
+    /// The choices that the bases of `branch` itself give for a doubt. There are none for a doubt
+    /// about another branch, or about a check that failed.
+    fn own_choices(
+        &mut self,
+        branch: &str,
+        graph: &Graph,
+        ambiguity: &Ambiguity,
+    ) -> Result<Vec<Choice>> {
+        match ambiguity.doubt {
+            Doubt::Source | Doubt::Merge(_) | Doubt::Ref(_) => {
+                self.choices(branch, graph, &ambiguity.candidates)
+            }
+            Doubt::Order(_) | Doubt::Finished(_) => Ok(Vec::new()),
+        }
     }
 
     /// Whether another base is below `branch` is not clear, because a branch at or below it is
@@ -55,25 +69,22 @@ impl Finder<'_> {
         }
         passed.push(branch.to_string());
         let found = self.find(&format!("{HEADS}{branch}"), &[])?;
+        let Answer::Bases(graph) = &found.answer else {
+            passed.pop();
+            return Ok(Vec::new());
+        };
         let mut choices = Vec::new();
-        if let Answer::Bases(graph) = &found.answer {
-            for ambiguity in &graph.ambiguous {
-                if matches!(
-                    ambiguity.doubt,
-                    Doubt::Source | Doubt::Merge(_) | Doubt::Ref(_)
-                ) {
-                    choices.extend(self.choices(branch, graph, &ambiguity.candidates)?);
-                }
-            }
-            // Its own bases are clear, so the doubt is lower.
-            if choices.is_empty() {
-                let lower = graph.ambiguous.iter().filter_map(|a| match &a.doubt {
-                    Doubt::Order(name) => Some(name),
-                    _ => None,
-                });
-                for name in lower.chain(graph.bases.iter().map(|base| &base.name)) {
-                    choices.extend(self.settle_below(name, passed)?);
-                }
+        for ambiguity in &graph.ambiguous {
+            choices.extend(self.own_choices(branch, graph, ambiguity)?);
+        }
+        // Its own bases are clear, so the doubt is lower.
+        if choices.is_empty() {
+            let lower = graph.ambiguous.iter().filter_map(|a| match &a.doubt {
+                Doubt::Order(name) => Some(name),
+                _ => None,
+            });
+            for name in lower.chain(graph.bases.iter().map(|base| &base.name)) {
+                choices.extend(self.settle_below(name, passed)?);
             }
         }
         passed.pop();
@@ -87,25 +98,10 @@ impl Finder<'_> {
         graph: &Graph,
         candidates: &[Candidate],
     ) -> Result<Vec<Choice>> {
-        let subject = self.subject(&format!("{HEADS}{branch}"))?;
-        let mut sure = Vec::new();
-        for base in &graph.bases {
-            // A finished branch that was named stays named: it is replaced again, and the fork
-            // commit stays where it is.
-            let finished = base
-                .finished
-                .first()
-                .filter(|name| self.group(name).is_some());
-            let value = match finished {
-                Some(name) => name.clone(),
-                None => self.value_of(&subject, &base.refname)?,
-            };
-            if !sure.contains(&value) {
-                sure.push(value);
-            }
-        }
-        let key = format!("branch.{branch}.base");
         let own = format!("{HEADS}{branch}");
+        let subject = self.subject(&own)?;
+        let sure = self.sure_values(&subject, graph)?;
+        let key = base_key(branch);
         let mut choices = Vec::new();
         let others = candidates
             .iter()
@@ -127,6 +123,27 @@ impl Finder<'_> {
             });
         }
         Ok(choices)
+    }
+
+    /// What to write for the bases of `graph` that are sure, each once.
+    fn sure_values(&mut self, subject: &Subject, graph: &Graph) -> Result<Vec<String>> {
+        let mut sure = Vec::new();
+        for base in &graph.bases {
+            // A finished branch that was named stays named: it is replaced again, and the fork
+            // commit stays where it is.
+            let finished = base
+                .finished
+                .first()
+                .filter(|name| self.group(name).is_some());
+            let value = match finished {
+                Some(name) => name.clone(),
+                None => self.value_of(subject, &base.refname)?,
+            };
+            if !sure.contains(&value) {
+                sure.push(value);
+            }
+        }
+        Ok(sure)
     }
 
     /// What to write for the ref `refname`: its short name, when the config reads that as this
