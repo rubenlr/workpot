@@ -87,7 +87,7 @@ pub(super) struct Replayed {
     /// The new base has exactly the same change, so git dropped them.
     pub(super) emptied: Vec<Oid>,
     /// Are in the result, as commits of their own.
-    pub(super) kept: Vec<Oid>,
+    pub(super) copied: Vec<Oid>,
 }
 
 /// Why the result of a rebase is not taken.
@@ -145,7 +145,7 @@ pub(super) fn verify(
         if let Some(next) = next {
             at = next;
             matched += 1;
-            replayed.kept.push(old);
+            replayed.copied.push(old);
         } else if expected == Some(at_tree) && !was_empty {
             replayed.emptied.push(old);
         } else {

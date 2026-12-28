@@ -224,7 +224,7 @@ impl<'a> Report<'a> {
                     Some(Outcome::Done { .. }) => self.left_out(),
                     Some(_) => Vec::new(),
                 };
-                all.into_iter().map(omitted).collect()
+                all.into_iter().map(left_out_entry).collect()
             }),
             settle: plan.choices.iter().flatten().map(settling).collect(),
             unfetched: self
@@ -365,7 +365,7 @@ struct Document<'a> {
     settle: Vec<Settling<'a>>,
     /// The commits of the branch that are not in the result, only with `--rebase`.
     #[serde(skip_serializing_if = "absent")]
-    left_out: Option<Vec<Omitted>>,
+    left_out: Option<Vec<LeftOutEntry>>,
     unfetched: Vec<Problem<'a>>,
 }
 
@@ -386,7 +386,7 @@ struct Merge<'a> {
 }
 
 #[derive(Serialize)]
-struct Omitted {
+struct LeftOutEntry {
     commit: String,
     subject: String,
     reason: &'static str,
@@ -448,8 +448,8 @@ fn merge(step: &Step, done: bool) -> Merge<'_> {
     }
 }
 
-fn omitted(commit: LeftOut) -> Omitted {
-    Omitted {
+fn left_out_entry(commit: LeftOut) -> LeftOutEntry {
+    LeftOutEntry {
         commit: commit.commit.to_string(),
         subject: commit.subject,
         reason: match commit.why {

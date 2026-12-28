@@ -67,7 +67,7 @@ impl Way<'_> {
                 return self.leave_rebase(at, tried.commit, replay);
             }
             // Git was stopped after it moved the branch: only what it noted is left.
-            stdout_of(git_at_top(self.repo).args(["rebase", "--quit"]))?;
+            self.quit_rebase()?;
         }
         // What something else did is not taken back: it can be commits of the user or of a hook.
         let elsewhere = || left("something else moved HEAD while it was caught up");
@@ -96,6 +96,11 @@ impl Way<'_> {
         if let Some(why) = self.leave_merge(at, simulated)? {
             return Ok(left(&why));
         }
+        self.end_at_start(at)
+    }
+
+    /// The end of both ways, when nothing is half done and the branch is at `at`.
+    fn end_at_start(&self, at: Oid) -> Result<Restored> {
         if at != self.start
             && let Some(why) = self.move_back(at)?
         {
@@ -104,6 +109,11 @@ impl Way<'_> {
         Ok(Restored::AtStart {
             changed: changed(self.repo)?,
         })
+    }
+
+    fn quit_rebase(&self) -> Result<()> {
+        stdout_of(git_at_top(self.repo).args(["rebase", "--quit"]))?;
+        Ok(())
     }
 
     /// Whether the rebase from `at` onto `onto` moved the branch and put `HEAD` on it.
@@ -139,15 +149,8 @@ impl Way<'_> {
                 "{why}; the rebase is still in progress, and `git rebase --abort` ends it"
             )));
         }
-        stdout_of(git_at_top(self.repo).args(["rebase", "--quit"]))?;
-        if at != self.start
-            && let Some(why) = self.move_back(at)?
-        {
-            return Ok(left(&why));
-        }
-        Ok(Restored::AtStart {
-            changed: changed(self.repo)?,
-        })
+        self.quit_rebase()?;
+        self.end_at_start(at)
     }
 
     /// Put `HEAD`, the index and the work tree on the branch at `at` again, or say why not.
@@ -208,17 +211,7 @@ impl Way<'_> {
     /// Whether the index holds a change to a file that neither a replayed commit nor the new base
     /// touched.
     fn staged_by_others(&self, at: Oid, head: Oid, onto: Oid, replay: &[Oid]) -> Result<bool> {
-        let mut staged = git_at_top(self.repo);
-        staged.args([
-            "diff-index",
-            "--cached",
-            "-z",
-            "--no-renames",
-            "--name-only",
-            "--diff-filter=u",
-            &head.to_string(),
-        ]);
-        let staged = paths(&stdout_of(&mut staged)?);
+        let staged = self.staged_since(head)?;
         if staged.is_empty() {
             return Ok(false);
         }
@@ -229,10 +222,7 @@ impl Way<'_> {
         }
         let mut touched = HashSet::new();
         for (old, new) in changes {
-            let mut command = git_at_top(self.repo);
-            command.args(["diff-tree", "-r", "-z", "--no-renames", "--name-only"]);
-            command.args([&old.to_string(), &new.to_string()]);
-            touched.extend(paths(&stdout_of(&mut command)?));
+            touched.extend(self.changed_between(old, new)?);
         }
         Ok(staged.iter().any(|path| !touched.contains(path)))
     }
@@ -278,27 +268,36 @@ impl Way<'_> {
     /// Whether the index holds a change to a file that merging into `at`, which would make the
     /// tree `merged`, does not touch. What a merge driver makes differs only in files it touches.
     fn staged_besides(&self, at: Oid, merged: Oid) -> Result<bool> {
-        let merged = merged.to_string();
-        let mut staged = git_at_top(self.repo);
-        // Without the unmerged files: those are what a conflict leaves.
-        staged.args([
+        let staged = self.staged_since(merged)?;
+        if staged.is_empty() {
+            return Ok(false);
+        }
+        let touched: HashSet<PathBuf> = self.changed_between(at, merged)?.into_iter().collect();
+        Ok(staged.iter().any(|path| !touched.contains(path)))
+    }
+
+    /// The files whose entry in the index is not the one of `from`, a commit or a tree. Without
+    /// the unmerged ones: those are what a conflict leaves.
+    fn staged_since(&self, from: Oid) -> Result<Vec<PathBuf>> {
+        let mut command = git_at_top(self.repo);
+        command.args([
             "diff-index",
             "--cached",
             "-z",
             "--no-renames",
             "--name-only",
             "--diff-filter=u",
-            &merged,
+            &from.to_string(),
         ]);
-        let staged = paths(&stdout_of(&mut staged)?);
-        if staged.is_empty() {
-            return Ok(false);
-        }
-        let mut touched = git_at_top(self.repo);
-        touched.args(["diff-tree", "-r", "-z", "--no-renames", "--name-only"]);
-        touched.args([&at.to_string(), &merged]);
-        let touched: HashSet<PathBuf> = paths(&stdout_of(&mut touched)?).into_iter().collect();
-        Ok(staged.iter().any(|path| !touched.contains(path)))
+        Ok(paths(&stdout_of(&mut command)?))
+    }
+
+    /// The files that differ between two commits or trees.
+    fn changed_between(&self, old: Oid, new: Oid) -> Result<Vec<PathBuf>> {
+        let mut command = git_at_top(self.repo);
+        command.args(["diff-tree", "-r", "-z", "--no-renames", "--name-only"]);
+        command.args([&old.to_string(), &new.to_string()]);
+        Ok(paths(&stdout_of(&mut command)?))
     }
 
     /// From `at` to the start: the work tree first, as a checkout does it, then the branch, only

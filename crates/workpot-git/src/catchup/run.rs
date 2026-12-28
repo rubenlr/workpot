@@ -1,9 +1,10 @@
 //! Does what a plan says.
 
 use super::checks::{self, KEEP_SUBMODULES, at_top};
+use super::own;
 use super::plan::{Plan, Push, Source, Step};
-use super::rebase::{LeftOut, Why};
-use super::replay::{self, Replay, Wrong};
+use super::rebase::{LeftOut, Why, subject};
+use super::replay::{self, Replay, Replayed, Wrong};
 use super::simulate::Simulation;
 use super::undo::{Restored, Tried, Way, is_result};
 use crate::fetch::remote_tip;
@@ -28,7 +29,7 @@ pub struct Runner<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// The name of what was being merged.
+    /// The name of the step that failed: what was merged, or rebased onto.
     pub with: Option<String>,
     pub why: String,
     pub restored: Restored,
@@ -84,10 +85,10 @@ pub fn execute(repo: &Repo, plan: &Plan, runner: &mut Runner<'_>) -> Outcome {
         simulation: &plan.simulation,
         runner,
         copied: HashMap::new(),
-        dropped: Vec::new(),
+        emptied: Vec::new(),
     };
     let done = run
-        .merge_all(&plan.steps, plan.start)
+        .run_steps(&plan.steps, plan.start)
         .and_then(|at| run.kept_everything(plan, at).map(|()| at));
     let at = match done {
         Ok(at) => at,
@@ -123,7 +124,8 @@ fn unchanged(repo: &Repo, plan: &Plan, branch: &str) -> std::result::Result<(), 
     }
 }
 
-enum Merge {
+/// How one step went.
+enum Ran {
     /// The commit that the branch is at now.
     Done(Oid),
     Failed(String),
@@ -136,9 +138,19 @@ enum Merge {
     },
 }
 
+impl Ran {
+    fn switched() -> Self {
+        Self::Moved("a hook switched to another branch".to_string())
+    }
+
+    fn moved_by_others() -> Self {
+        Self::Moved("something else moved the branch".to_string())
+    }
+}
+
 /// Why not every step was done, and what there is to take back.
 struct Halt<'s> {
-    /// The name of what was being merged.
+    /// The name of the step, when one failed.
     with: Option<String>,
     why: String,
     /// The commit that the last step that was done left the branch at.
@@ -156,20 +168,20 @@ struct Run<'p, 'r, 'a> {
     /// What a rebase has made of each commit that it replayed.
     copied: HashMap<Oid, Oid>,
     /// The commits that a rebase dropped as empty, by what they were before this run.
-    dropped: Vec<Oid>,
+    emptied: Vec<Oid>,
 }
 
 impl Run<'_, '_, '_> {
-    /// Do the merges in their order, from `start`, and give the commit that the branch is at
+    /// Do the steps in their order, from `start`, and give the commit that the branch is at
     /// then. A wish to stop counts before each one, and after the last.
-    fn merge_all<'s>(
+    fn run_steps<'s>(
         &mut self,
         steps: &'s [Step],
         start: Oid,
     ) -> std::result::Result<Oid, Box<Halt<'s>>> {
         let mut at = start;
         for step in steps {
-            let ran = Tried {
+            let attempt = Tried {
                 commit: step.commit,
                 tree: step.tree,
                 replay: step.rebase.as_ref().map(|replay| &replay.commits[..]),
@@ -182,17 +194,17 @@ impl Run<'_, '_, '_> {
                     None => self.merge(step, at),
                 };
                 match done {
-                    Ok(Merge::Done(now)) => {
+                    Ok(Ran::Done(now)) => {
                         at = now;
                         continue;
                     }
-                    Ok(Merge::Failed(why)) => (why, Some(ran)),
-                    Ok(Merge::Moved(why)) => (why, None),
-                    Ok(Merge::Rejected { at: now, why }) => {
+                    Ok(Ran::Failed(why)) => (why, Some(attempt)),
+                    Ok(Ran::Moved(why)) => (why, None),
+                    Ok(Ran::Rejected { at: now, why }) => {
                         at = now;
                         (why, None)
                     }
-                    Err(e) => (e.to_string(), Some(ran)),
+                    Err(e) => (e.to_string(), Some(attempt)),
                 }
             };
             return Err(Box::new(Halt {
@@ -213,31 +225,36 @@ impl Run<'_, '_, '_> {
         Ok(at)
     }
 
-    fn merge(&mut self, step: &Step, at: Oid) -> Result<Merge> {
+    /// Where `HEAD` is after git has run. `None` when it is not on the branch any more.
+    fn head_on_branch(&self) -> Result<Option<Oid>> {
+        if super::current_branch(self.repo)?.as_deref() != Some(self.branch) {
+            return Ok(None);
+        }
+        Ok(Some(self.repo.history().refname_to_id("HEAD")?))
+    }
+
+    fn merge(&mut self, step: &Step, at: Oid) -> Result<Ran> {
         let incoming = self.simulation.added(self.repo, at, step.tree)?;
         if let Some(why) = checks::first_in_the_way(self.repo, &incoming)? {
-            return Ok(Merge::Failed(why));
+            return Ok(Ran::Failed(why));
         }
         let command = self.merge_command(step)?;
         if !self.shown(command)? {
-            return Ok(Merge::Failed("git merge failed".to_string()));
+            return Ok(Ran::Failed("git merge failed".to_string()));
         }
-        if super::current_branch(self.repo)?.as_deref() != Some(self.branch) {
-            return Ok(Merge::Moved(
-                "a hook switched to another branch".to_string(),
-            ));
-        }
-        let now = self.repo.history().refname_to_id("HEAD")?;
+        let Some(now) = self.head_on_branch()? else {
+            return Ok(Ran::switched());
+        };
         if is_result(self.repo, now, at, step.commit)? {
-            Ok(Merge::Done(now))
+            Ok(Ran::Done(now))
         } else {
-            Ok(Merge::Moved("something else moved the branch".to_string()))
+            Ok(Ran::moved_by_others())
         }
     }
 
     /// What the commit that the plan knows is called now, and whether it is still there.
     fn now_called(&self, commit: Oid) -> Option<Oid> {
-        if self.dropped.contains(&commit) {
+        if self.emptied.contains(&commit) {
             return None;
         }
         Some(*self.copied.get(&commit).unwrap_or(&commit))
@@ -245,66 +262,77 @@ impl Run<'_, '_, '_> {
 
     /// `git rebase --onto`, and then the proof that the result has every commit that it was given,
     /// or that the new base has its change.
-    fn rebase(&mut self, step: &Step, replay: &Replay, at: Oid) -> Result<Merge> {
+    fn rebase(&mut self, step: &Step, replay: &Replay, at: Oid) -> Result<Ran> {
         // An update before has made copies of what the branch had.
         let commits: Vec<(Oid, Oid)> = replay
             .commits
             .iter()
             .filter_map(|&old| Some((old, self.now_called(old)?)))
             .collect();
-        let history = self.repo.history();
-        let mut incoming = self.simulation.added(self.repo, at, step.commit)?;
-        for &(_, commit) in &commits {
-            let parent = history.find_commit(commit)?.parent_id(0)?;
-            incoming.extend(self.simulation.added(self.repo, parent, commit)?);
-        }
+        let given: Vec<Oid> = commits.iter().map(|&(_, commit)| commit).collect();
+        let incoming = self
+            .simulation
+            .added_by_replay(self.repo, at, step.commit, &given)?;
         if let Some(why) = checks::first_in_the_way(self.repo, &incoming)? {
-            return Ok(Merge::Failed(why));
+            return Ok(Ran::Failed(why));
         }
         let fork = self.now_called(replay.fork).unwrap_or(replay.fork);
         let command = replay::command(self.git(), step.commit, fork);
         if !self.shown(command)? {
-            let conflicts = replay::conflicted(self.repo)?;
-            return Ok(Merge::Failed(if conflicts.is_empty() {
-                "git rebase failed".to_string()
-            } else {
-                let paths: Vec<_> = conflicts.iter().map(|p| p.to_string_lossy()).collect();
-                format!("git rebase has conflicts in {}", paths.join(", "))
-            }));
+            return self.rebase_failed();
         }
-        if super::current_branch(self.repo)?.as_deref() != Some(self.branch) {
-            return Ok(Merge::Moved(
-                "a hook switched to another branch".to_string(),
-            ));
-        }
-        let now = self.repo.history().refname_to_id("HEAD")?;
+        let Some(now) = self.head_on_branch()? else {
+            return Ok(Ran::switched());
+        };
         if !replay::produced(self.repo, self.branch, at, now, step.commit)? {
             return Ok(if now == at {
-                Merge::Failed("git rebase did nothing".to_string())
+                Ran::Failed("git rebase did nothing".to_string())
             } else {
-                Merge::Moved("something else moved the branch".to_string())
+                Ran::moved_by_others()
             });
         }
         let sandbox = Sandbox::new(&self.repo.history().commondir().join("objects"))?;
-        let given: Vec<Oid> = commits.iter().map(|&(_, commit)| commit).collect();
         let replayed = match replay::verify(self.repo, &sandbox, step.commit, now, &given) {
             Ok(Ok(replayed)) => replayed,
             Ok(Err(wrong)) => {
                 let why = self.wrong(&wrong)?;
-                return Ok(Merge::Rejected { at: now, why });
+                return Ok(Ran::Rejected { at: now, why });
             }
             Err(e) => {
                 let why = format!("the result cannot be checked: {e}");
-                return Ok(Merge::Rejected { at: now, why });
+                return Ok(Ran::Rejected { at: now, why });
             }
         };
-        let made = crate::catchup::own::walk(self.repo, now, &[step.commit])?;
+        let made = own::walk(self.repo, now, &[step.commit])?;
+        self.record(replay, commits, &replayed, made);
+        Ok(Ran::Done(now))
+    }
+
+    fn rebase_failed(&self) -> Result<Ran> {
+        let conflicts = replay::conflicted(self.repo)?;
+        Ok(Ran::Failed(if conflicts.is_empty() {
+            "git rebase failed".to_string()
+        } else {
+            let paths: Vec<_> = conflicts.iter().map(|p| p.to_string_lossy()).collect();
+            format!("git rebase has conflicts in {}", paths.join(", "))
+        }))
+    }
+
+    /// Note what a rebase made of `commits`, by what each was before this run and what it was
+    /// given as. `made` are the commits of the result, in the order of those that were copied.
+    fn record(
+        &mut self,
+        replay: &Replay,
+        commits: Vec<(Oid, Oid)>,
+        replayed: &Replayed,
+        made: Vec<Oid>,
+    ) {
         for (old, commit) in commits {
             if replayed.emptied.contains(&commit) {
-                self.dropped.push(old);
+                self.emptied.push(old);
             }
         }
-        for (commit, copy) in replayed.kept.iter().zip(made) {
+        for (commit, copy) in replayed.copied.iter().zip(made) {
             let old = replay
                 .commits
                 .iter()
@@ -313,15 +341,12 @@ impl Run<'_, '_, '_> {
                 self.copied.insert(old, copy);
             }
         }
-        Ok(Merge::Done(now))
     }
 
     fn wrong(&self, wrong: &Wrong) -> Result<String> {
         Ok(match wrong {
             Wrong::Commit(commit) => {
-                let found = self.repo.history().find_commit(*commit)?;
-                let subject =
-                    String::from_utf8_lossy(found.summary_bytes().unwrap_or_default()).into_owned();
+                let subject = subject(self.repo, *commit)?;
                 format!(
                     "the rebase did not keep {commit} ({subject}) as it was: a hook, a setting, a merge driver or an attribute changed it, or it cannot be checked"
                 )
@@ -334,8 +359,8 @@ impl Run<'_, '_, '_> {
     /// reason that is known.
     fn kept_everything<'s>(&self, plan: &Plan, at: Oid) -> std::result::Result<(), Box<Halt<'s>>> {
         let lost = || -> Result<Option<Oid>> {
-            for &commit in &plan.kept {
-                let explained = self.dropped.contains(&commit)
+            for &commit in &plan.must_keep {
+                let explained = self.emptied.contains(&commit)
                     || self.copied.contains_key(&commit)
                     || plan.left_out.iter().any(|out| out.commit == commit)
                     || self.repo.contains(at, commit)?;
@@ -359,12 +384,10 @@ impl Run<'_, '_, '_> {
     }
 
     fn note_emptied(&self, plan: &Plan) {
-        let emptied = self.dropped.iter().filter_map(|&commit| {
-            let found = self.repo.history().find_commit(commit).ok()?;
-            let subject = found.summary_bytes().unwrap_or_default();
+        let emptied = self.emptied.iter().filter_map(|&commit| {
             Some(LeftOut {
                 commit,
-                subject: String::from_utf8_lossy(subject).into_owned(),
+                subject: subject(self.repo, commit).ok()?,
                 why: Why::Empty,
             })
         });

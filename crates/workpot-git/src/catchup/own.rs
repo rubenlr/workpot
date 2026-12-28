@@ -19,14 +19,13 @@ pub(super) fn log(repo: &Repo, name: &str) -> Result<Vec<Entry>> {
 /// one of them is gone.
 pub(super) fn walk(repo: &Repo, from: Oid, hidden: &[Oid]) -> Result<Vec<Oid>> {
     let history = repo.history();
-    let exists = |commit: Oid| !commit.is_zero() && history.find_commit(commit).is_ok();
-    if !exists(from) {
+    if !repo.has_commit(from) {
         return Ok(Vec::new());
     }
     let mut walk = history.revwalk()?;
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)?;
     walk.push(from)?;
-    for commit in hidden.iter().filter(|commit| exists(**commit)) {
+    for commit in hidden.iter().filter(|commit| repo.has_commit(**commit)) {
         walk.hide(*commit)?;
     }
     Ok(walk.collect::<std::result::Result<_, _>>()?)
@@ -107,8 +106,7 @@ pub(super) fn commits(
 pub(super) fn rewritten_by_rebase(repo: &Repo, name: &str, commit: Oid) -> Result<bool> {
     // Newest first.
     for entry in log(repo, name)? {
-        let exists = |tip: Oid| !tip.is_zero() && repo.history().find_commit(tip).is_ok();
-        if !exists(entry.old) || !exists(entry.new) {
+        if !repo.has_commit(entry.old) || !repo.has_commit(entry.new) {
             return Ok(false);
         }
         if entry.rebase_moved() {

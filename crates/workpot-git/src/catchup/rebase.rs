@@ -6,13 +6,14 @@
 use super::Request;
 use super::checks;
 use super::own;
-use super::plan::{Candidate, Note, Planner, Push, Skip, Source, local};
+use super::plan::{Candidate, Note, Planner, Push, Skip, Source, local, own_upstream};
 use super::replay::Replay;
 use super::update::FromUpstream;
 use crate::base::Base;
 use crate::branches::{Branches, Upstream};
 use crate::landed::Checker;
 use crate::refs::{HEADS, written_name};
+use crate::repo::Repo;
 use crate::restore::word;
 use crate::{Oid, Result};
 use std::collections::HashSet;
@@ -43,16 +44,27 @@ pub struct LeftOut {
     pub why: Why,
 }
 
+/// The first line of the message of `commit`.
+pub(super) fn subject(repo: &Repo, commit: Oid) -> Result<String> {
+    let found = repo.history().find_commit(commit)?;
+    Ok(String::from_utf8_lossy(found.summary_bytes().unwrap_or_default()).into_owned())
+}
+
+/// The commits of the branch that a rebase would not replay.
+struct Sorted {
+    left_out: Vec<(Oid, Why)>,
+    /// Without a reason to leave them out.
+    lost: Vec<Oid>,
+}
+
 impl Planner<'_> {
     pub(super) fn listed(&self, commits: &[Oid]) -> Result<Vec<Listed>> {
         commits
             .iter()
             .map(|&commit| {
-                let found = self.repo.history().find_commit(commit)?;
-                let subject = found.summary_bytes().unwrap_or_default();
                 Ok(Listed {
                     commit,
-                    subject: String::from_utf8_lossy(subject).into_owned(),
+                    subject: subject(self.repo, commit)?,
                 })
             })
             .collect()
@@ -105,7 +117,7 @@ impl Planner<'_> {
             return Ok(Some(Skip::Merges(self.listed(&merges)?)));
         }
         // What has to be in the result, or be left out for a reason.
-        self.plan.kept = branches.unlanded(self.repo, self.plan.start)?;
+        self.plan.must_keep = branches.unlanded(self.repo, self.plan.start)?;
         Ok(None)
     }
 
@@ -169,79 +181,38 @@ impl Planner<'_> {
         name: &str,
         base: &Base,
     ) -> Result<Option<Skip>> {
-        for behind in &base.behind {
-            self.plan.notes.push(Note::Behind {
-                name: base.name.clone(),
-                lower: behind.name.clone(),
-                commits: behind.commits,
-            });
-        }
+        self.note_behind(base);
         let onto = base.tip;
-        let (tip, replayed) = self.line();
+        let (tip, by_update) = self.line();
         if self.repo.contains(tip, onto)? {
             self.plan.notes.push(Note::Contained {
                 name: base.name.clone(),
             });
             return Ok(None);
         }
-        // What the base does not have, oldest first: all of it is replayed or left out.
-        let mut line = own::walk(self.repo, tip, &[onto])?;
-        for commit in &replayed {
-            if !self.repo.contains(onto, *commit)? {
-                line.push(*commit);
-            }
-        }
+        let line = self.line_beyond(tip, &by_update, onto)?;
         let merges = self.merges_among(&line)?;
         if !merges.is_empty() {
             return Ok(Some(Skip::Merges(self.listed(&merges)?)));
         }
         let fork = self.fork(tip, &line, base)?;
-        let (mut fork, mut replay) = self.after(tip, fork, &replayed, onto)?;
-        let upstream = local(branches, name).and_then(|b| branches.own_upstream(b));
-        let mut own = own::commits(self.repo, branches, name, upstream, &self.before)?;
-        // What the update of this run brings from the own upstream is the branch's too.
-        if let Some(update) = self.plan.steps.last() {
-            own.extend(own::walk(self.repo, update.commit, &[self.plan.start])?);
-        }
+        let (mut fork, mut replay) = self.to_replay(tip, fork, &by_update, onto)?;
+        let own = self.own_commits(branches, name)?;
         let mut checker = Checker::new(self.repo, branches)?;
-        let mut left_out = Vec::new();
-        let mut lost = Vec::new();
-        for &commit in line.iter().filter(|commit| !replay.contains(commit)) {
-            let mut of_base = false;
-            // What a branch of now holds, and the base lacks, is not the base's to stand for.
-            for &parent in &base.parents {
-                of_base |= self.repo.contains(parent, commit)?;
-            }
-            // An own commit is left out only when the base has its work.
-            if of_base && (!own.contains(&commit) || self.landed(&mut checker, commit, onto)?) {
-                let why = if base.finished.is_empty() {
-                    Why::Rewritten
-                } else {
-                    Why::Finished
-                };
-                left_out.push((commit, why));
-            } else {
-                lost.push(commit);
-            }
-        }
+        let not_replayed: Vec<Oid> = line
+            .iter()
+            .filter(|commit| !replay.contains(commit))
+            .copied()
+            .collect();
+        let Sorted { mut left_out, lost } =
+            self.may_leave_out(&mut checker, &not_replayed, base, &own)?;
         if !lost.is_empty() {
             return Ok(Some(Skip::WouldLose {
                 commits: self.listed(&lost)?,
                 command: rebase_by_hand(self.repo, &base.refname, fork, name),
             }));
         }
-        // A parent that was deleted after it landed, as with an explicit base: the last commit
-        // that the branch did not make itself and that the base has is where the branch begins.
-        let mut landed = None;
-        for (position, &commit) in replay.iter().enumerate() {
-            if own.contains(&commit) {
-                break;
-            }
-            if !self.is_empty(commit)? && self.landed(&mut checker, commit, onto)? {
-                landed = Some(position);
-            }
-        }
-        if let Some(position) = landed {
+        if let Some(position) = self.landed_parent(&mut checker, &replay, &own, onto)? {
             fork = replay[position];
             left_out.extend(replay.drain(..=position).map(|c| (c, Why::Finished)));
         }
@@ -257,36 +228,118 @@ impl Planner<'_> {
             }));
         }
         for (commit, why) in left_out {
-            let subject = self.listed(&[commit])?.remove(0).subject;
             self.plan.left_out.push(LeftOut {
                 commit,
-                subject,
+                subject: subject(self.repo, commit)?,
                 why,
             });
         }
+        self.move_onto(
+            base,
+            tip,
+            Replay {
+                fork,
+                commits: replay,
+            },
+        )
+    }
+
+    /// What the base does not have, oldest first: all of it is replayed or left out.
+    fn line_beyond(&self, tip: Oid, by_update: &[Oid], onto: Oid) -> Result<Vec<Oid>> {
+        let mut line = own::walk(self.repo, tip, &[onto])?;
+        for &commit in by_update {
+            if !self.repo.contains(onto, commit)? {
+                line.push(commit);
+            }
+        }
+        Ok(line)
+    }
+
+    /// Make the move onto the base a step.
+    fn move_onto(&mut self, base: &Base, tip: Oid, replay: Replay) -> Result<Option<Skip>> {
         let next = Candidate {
             source: Source::Base,
             name: base.name.clone(),
             refname: base.refname.clone(),
-            commit: onto,
+            commit: base.tip,
             fast_forward: false,
             finished: base.finished.clone(),
         };
         // Nothing of the branch is replayed or left behind: that is a fast-forward.
-        if replay.is_empty() && self.plan.left_out.is_empty() && self.repo.contains(onto, tip)? {
-            self.add(Candidate {
+        let nothing = replay.commits.is_empty() && self.plan.left_out.is_empty();
+        if nothing && self.repo.contains(base.tip, tip)? {
+            self.add_merge(Candidate {
                 fast_forward: true,
                 ..next
             })
         } else {
-            self.add_rebase(
-                next,
-                Replay {
-                    fork,
-                    commits: replay,
-                },
-            )
+            self.add_rebase(next, replay)
         }
+    }
+
+    /// The commits that are the work of the branch, with what the update of this run takes.
+    fn own_commits(&self, branches: &Branches, name: &str) -> Result<HashSet<Oid>> {
+        let upstream = own_upstream(branches, name);
+        let mut own = own::commits(self.repo, branches, name, upstream, &self.before)?;
+        // What the update of this run brings from the own upstream is the branch's too.
+        if let Some(update) = self.plan.steps.last() {
+            own.extend(own::walk(self.repo, update.commit, &[self.plan.start])?);
+        }
+        Ok(own)
+    }
+
+    /// Sort the commits that would not be replayed: those that may be left out, with the reason,
+    /// and those that would be lost.
+    fn may_leave_out(
+        &self,
+        checker: &mut Checker<'_>,
+        not_replayed: &[Oid],
+        base: &Base,
+        own: &HashSet<Oid>,
+    ) -> Result<Sorted> {
+        let why = if base.finished.is_empty() {
+            Why::Rewritten
+        } else {
+            Why::Finished
+        };
+        let mut left_out = Vec::new();
+        let mut lost = Vec::new();
+        for &commit in not_replayed {
+            let mut of_base = false;
+            // What a branch of now holds, and the base lacks, is not the base's to stand for.
+            for &former in &base.former_tips {
+                of_base |= self.repo.contains(former, commit)?;
+            }
+            // An own commit is left out only when the base has its work.
+            if of_base && (!own.contains(&commit) || self.landed(checker, commit, base.tip)?) {
+                left_out.push((commit, why));
+            } else {
+                lost.push(commit);
+            }
+        }
+        Ok(Sorted { left_out, lost })
+    }
+
+    /// A parent that was deleted after it landed, as with an explicit base: the last commit that
+    /// the branch did not make itself and that the base has is where the branch begins. Its
+    /// position in `replay`.
+    fn landed_parent(
+        &self,
+        checker: &mut Checker<'_>,
+        replay: &[Oid],
+        own: &HashSet<Oid>,
+        onto: Oid,
+    ) -> Result<Option<usize>> {
+        let mut landed = None;
+        for (position, &commit) in replay.iter().enumerate() {
+            if own.contains(&commit) {
+                break;
+            }
+            if !self.is_empty(commit)? && self.landed(checker, commit, onto)? {
+                landed = Some(position);
+            }
+        }
+        Ok(landed)
     }
 
     /// The fork commit: the recorded one, or, when the update moved the branch to `tip`, the one
@@ -326,15 +379,15 @@ impl Planner<'_> {
 
     /// What git replays after `fork`: the commits of the line that follow it. The fork moves on
     /// past commits that the base has, which git would replay all the same.
-    fn after(
+    fn to_replay(
         &self,
         tip: Oid,
         mut fork: Oid,
-        replayed: &[Oid],
+        by_update: &[Oid],
         onto: Oid,
     ) -> Result<(Oid, Vec<Oid>)> {
         let mut commits = own::walk(self.repo, tip, &[fork])?;
-        commits.extend_from_slice(replayed);
+        commits.extend_from_slice(by_update);
         let mut had = 0;
         for &commit in &commits {
             if !self.repo.contains(onto, commit)? {
@@ -372,7 +425,7 @@ impl Planner<'_> {
         lease: bool,
     ) -> Result<std::result::Result<Push, Skip>> {
         let plain = self.push(branches, name, request)?;
-        let Some(upstream) = local(branches, name).and_then(|b| branches.own_upstream(b)) else {
+        let Some(upstream) = own_upstream(branches, name) else {
             return Ok(Ok(plain));
         };
         let Some(tip) = upstream.tip else {
@@ -397,38 +450,10 @@ impl Planner<'_> {
             upstream,
             before: &self.before,
         };
-        // A rebase makes copies, so what was taken off the upstream is looked for in every tip
-        // that the branch has had.
-        let taken_off = || -> Result<Option<Push>> {
-            let mut tips = vec![self.plan.start];
-            for entry in own::log(self.repo, name)? {
-                tips.extend([entry.old, entry.new]);
-            }
-            tips.sort_unstable();
-            tips.dedup();
-            for one in tips {
-                if one.is_zero() || self.repo.history().find_commit(one).is_err() {
-                    continue;
-                }
-                let had = FromUpstream { tip: one, ..from };
-                if had.was_taken_off(tip)? {
-                    return Ok(Some(Push::TakenOff {
-                        remote: remote.clone(),
-                    }));
-                }
-                if had.may_have_been_removed(tip)? {
-                    return Ok(Some(Push::Unknowable {
-                        remote: remote.clone(),
-                        branch: name.to_string(),
-                    }));
-                }
-            }
-            Ok(None)
-        };
         if self.has(tip)? {
             // Nothing of the upstream is replaced.
             let refused = if rebased_before && matches!(plain, Push::To { .. }) {
-                taken_off()?
+                self.copies_taken_off(from, tip)?
             } else {
                 None
             };
@@ -449,7 +474,36 @@ impl Planner<'_> {
                 upstream: upstream.short_name(),
             }));
         }
-        Ok(Ok(taken_off()?.unwrap_or(Push::Lease { remote })))
+        let refused = self.copies_taken_off(from, tip)?;
+        Ok(Ok(refused.unwrap_or(Push::Lease { remote })))
+    }
+
+    /// Why a push could bring back what was taken off the upstream. A rebase makes copies, so
+    /// that is looked for in every tip that the branch has had.
+    fn copies_taken_off(&self, from: FromUpstream<'_>, theirs: Oid) -> Result<Option<Push>> {
+        let remote = from.upstream.remote.clone();
+        let mut tips = vec![self.plan.start];
+        for entry in own::log(self.repo, from.branch)? {
+            tips.extend([entry.old, entry.new]);
+        }
+        tips.sort_unstable();
+        tips.dedup();
+        for tip in tips {
+            if !self.repo.has_commit(tip) {
+                continue;
+            }
+            let had = FromUpstream { tip, ..from };
+            if had.was_taken_off(theirs)? {
+                return Ok(Some(Push::TakenOff { remote }));
+            }
+            if had.may_have_been_removed(theirs)? {
+                return Ok(Some(Push::Unknowable {
+                    remote,
+                    branch: from.branch.to_string(),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn rebases_base(&self) -> bool {
@@ -472,7 +526,7 @@ impl Planner<'_> {
 
 /// The way out when the commits cannot be told apart: the command for the user to run once they
 /// have looked. The reflog then shows what the branch is made of.
-fn rebase_by_hand(repo: &crate::repo::Repo, base: &str, fork: Oid, name: &str) -> String {
+fn rebase_by_hand(repo: &Repo, base: &str, fork: Oid, name: &str) -> String {
     let base = written_name(repo.history(), base);
     let branch = written_name(repo.history(), &format!("{HEADS}{name}")).to_string();
     format!(

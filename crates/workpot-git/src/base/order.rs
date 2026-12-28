@@ -143,10 +143,10 @@ impl Finder<'_> {
     /// The base at `at`, with what is below it, whether it is a top base, and what it is behind.
     fn base(&mut self, layers: &Layers<'_>, at: usize) -> Result<Base> {
         let link = &layers.links[at];
-        let mut parents = link.parents.clone();
+        let mut former_tips = link.former_tips.clone();
         // A target is not rewritten.
         if !self.is_target(&link.branch) {
-            parents.extend(self.counted_tips(&link.branch)?.earlier);
+            former_tips.extend(self.counted_tips(&link.branch)?.earlier);
         }
         let mut behind = Vec::new();
         for other in layers.strictly_below(at) {
@@ -169,7 +169,7 @@ impl Finder<'_> {
             reason: link.reason.clone(),
             finished: link.finished.clone(),
             tips: link.tips.clone(),
-            parents,
+            former_tips,
             top: layers.is_top(at),
             below: layers
                 .strictly_below(at)

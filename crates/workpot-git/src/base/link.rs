@@ -24,7 +24,7 @@ pub(super) struct Link {
     /// The tips of the branch, and of the finished ones that it replaced.
     pub(super) tips: Vec<Oid>,
     /// The tips of finished branches that it replaced.
-    pub(super) parents: Vec<Oid>,
+    pub(super) former_tips: Vec<Oid>,
 }
 
 impl Resolved {
@@ -40,8 +40,15 @@ impl Resolved {
             position,
             finished: Vec::new(),
             tips: vec![self.tip],
-            parents: Vec::new(),
+            former_tips: Vec::new(),
         }
+    }
+}
+
+impl Link {
+    /// With every tip that counts for it, not only the one that is merged.
+    pub(super) fn with_tips(self, tips: Vec<Oid>) -> Self {
+        Self { tips, ..self }
     }
 }
 
@@ -67,9 +74,8 @@ impl Finder<'_> {
                 let tips = self.base_tips(subject, &found, &wanted.reason)?;
                 match self.fork(subject.tip, &tips)? {
                     Some(fork) => {
-                        let mut link = found.link(fork, wanted.reason.clone(), wanted.position);
-                        link.tips = tips;
-                        into.links.push(link);
+                        let link = found.link(fork, wanted.reason.clone(), wanted.position);
+                        into.links.push(link.with_tips(tips));
                     }
                     None => into.notes.push(Note::NoCommonHistory {
                         name: Some(name.to_string()),

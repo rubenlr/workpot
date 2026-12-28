@@ -7,7 +7,7 @@ use super::simulate::{Merged, Simulation};
 use super::update::{FromUpstream, Update};
 use super::{Request, Session};
 use crate::base::{Answer, Base, Choice, Finder, Found, Status};
-use crate::branches::{Branches, LocalBranch, RemoteBranch};
+use crate::branches::{Branches, LocalBranch, RemoteBranch, Upstream};
 use crate::refs::{HEADS, written_name};
 use crate::repo::Repo;
 use crate::{Error, Oid, Result};
@@ -36,7 +36,7 @@ pub struct Step {
     pub fast_forward: bool,
     /// What git is given: a name that it reads as this ref, for the message of the merge.
     pub(super) written: String,
-    /// The tree that the branch has after the step, as simulated.
+    /// The tree that the merge makes, as simulated. For a rebase, the tree of [`Self::commit`].
     pub(super) tree: Oid,
     /// What is replayed onto [`Self::commit`], for a rebase.
     pub rebase: Option<Replay>,
@@ -191,7 +191,7 @@ pub struct Plan {
     /// can be tried.
     pub suggest_rebase: bool,
     /// What a rebase has to keep, or leave out for a reason.
-    pub(super) kept: Vec<Oid>,
+    pub(super) must_keep: Vec<Oid>,
     /// What git dropped as empty when the plan was executed.
     pub(super) emptied: RefCell<Vec<LeftOut>>,
 }
@@ -213,7 +213,7 @@ struct Sofar {
     has: Vec<Oid>,
 }
 
-/// A commit that the plan can merge next, before it is simulated.
+/// A commit that the plan can merge, or rebase onto, next.
 pub(super) struct Candidate {
     pub(super) source: Source,
     pub(super) name: String,
@@ -230,8 +230,6 @@ pub(super) struct Planner<'r> {
     result: Sofar,
     /// The remote branches before the fetch.
     pub(super) before: Vec<RemoteBranch>,
-    /// With `--rebase`, whether `--force-with-lease` was given.
-    lease: Option<bool>,
 }
 
 pub(super) fn make(
@@ -244,7 +242,6 @@ pub(super) fn make(
     let mut planner = Planner {
         repo,
         before: session.before.clone(),
-        lease,
         result: Sofar {
             tip: session.head,
             has: vec![session.head],
@@ -263,7 +260,7 @@ pub(super) fn make(
             rebase: lease.is_some(),
             left_out: Vec::new(),
             suggest_rebase: false,
-            kept: Vec::new(),
+            must_keep: Vec::new(),
             emptied: RefCell::default(),
         },
     };
@@ -276,24 +273,9 @@ pub(super) fn make(
         && request.push
         && let Some(name) = &session.branch
     {
-        match lease {
-            None => planner.plan.push = planner.push(branches, name, request)?,
-            Some(lease) => match planner.push_rewritten(branches, name, request, lease)? {
-                Ok(push) => planner.plan.push = push,
-                Err(refused) => skip = Some(refused),
-            },
-        }
+        skip = planner.plan_push(branches, name, request, lease)?;
     }
-    if skip.is_some() {
-        planner.plan.steps.clear();
-        planner.plan.notes.clear();
-        planner.plan.left_out.clear();
-        if request.push {
-            planner.plan.push = Push::Skipped;
-        }
-    }
-    planner.plan.skip = skip;
-    Ok(planner.plan)
+    Ok(planner.finish(skip, request))
 }
 
 impl Planner<'_> {
@@ -315,7 +297,7 @@ impl Planner<'_> {
             Status::Ambiguous => return Ok(Some(Skip::Ambiguous)),
             Status::Found => {}
         }
-        if self.lease.is_some()
+        if self.plan.rebase
             && let Some(skip) = self.may_rebase(branches, name, &bases)?
         {
             return Ok(Some(skip));
@@ -323,13 +305,13 @@ impl Planner<'_> {
         if let Some(skip) = self.update(branches, session, name)? {
             return Ok(Some(skip));
         }
-        if self.lease.is_some() {
+        if self.plan.rebase {
             // What the update takes has to be in the result too.
             if let Some(step) = self.plan.steps.last() {
                 let taken = branches.unlanded(self.repo, step.commit)?;
                 for commit in taken {
                     if !self.repo.contains(self.plan.start, commit)? {
-                        self.plan.kept.push(commit);
+                        self.plan.must_keep.push(commit);
                     }
                 }
             }
@@ -345,6 +327,38 @@ impl Planner<'_> {
                 && self.unlanded_merges(branches, name)?.is_empty();
         }
         Ok(skip)
+    }
+
+    /// Decide about the push, which can still skip the branch.
+    fn plan_push(
+        &mut self,
+        branches: &Branches,
+        name: &str,
+        request: &Request<'_>,
+        lease: Option<bool>,
+    ) -> Result<Option<Skip>> {
+        match lease {
+            None => self.plan.push = self.push(branches, name, request)?,
+            Some(lease) => match self.push_rewritten(branches, name, request, lease)? {
+                Ok(push) => self.plan.push = push,
+                Err(refused) => return Ok(Some(refused)),
+            },
+        }
+        Ok(None)
+    }
+
+    /// The plan, without anything to do when the branch is skipped.
+    fn finish(mut self, skip: Option<Skip>, request: &Request<'_>) -> Plan {
+        if skip.is_some() {
+            self.plan.steps.clear();
+            self.plan.notes.clear();
+            self.plan.left_out.clear();
+            if request.push {
+                self.plan.push = Push::Skipped;
+            }
+        }
+        self.plan.skip = skip;
+        self.plan
     }
 
     /// Changes in the work tree that a merge must not meet.
@@ -383,7 +397,7 @@ impl Planner<'_> {
         session: &Session,
         name: &str,
     ) -> Result<Option<Skip>> {
-        let Some(upstream) = local(branches, name).and_then(|b| branches.own_upstream(b)) else {
+        let Some(upstream) = own_upstream(branches, name) else {
             return Ok(None);
         };
         let Some(tip) = upstream.tip else {
@@ -401,12 +415,12 @@ impl Planner<'_> {
             Update::Nothing => return Ok(None),
             Update::Skip(skip) => return Ok(Some(skip)),
             Update::FastForward => true,
-            Update::Merge if self.lease.is_some() => {
+            Update::Merge if self.plan.rebase => {
                 return self.rebase_on_upstream(branches, upstream, tip);
             }
             Update::Merge => false,
         };
-        self.add(Candidate {
+        self.add_merge(Candidate {
             source: Source::Upstream,
             name: upstream.short_name(),
             refname: upstream.tracking.clone(),
@@ -419,13 +433,7 @@ impl Planner<'_> {
     /// One merge for each top base that the branch does not get anyway, in their order.
     fn bases(&mut self, bases: &[Base]) -> Result<Option<Skip>> {
         for (position, base) in bases.iter().enumerate() {
-            for behind in &base.behind {
-                self.plan.notes.push(Note::Behind {
-                    name: base.name.clone(),
-                    lower: behind.name.clone(),
-                    commits: behind.commits,
-                });
-            }
+            self.note_behind(base);
             let name = base.name.clone();
             if self.has(base.tip)? {
                 self.plan.notes.push(Note::Contained { name });
@@ -445,7 +453,7 @@ impl Planner<'_> {
             // A simulated commit is in no repository: nothing fast-forwards from it.
             let fast_forward = self.result.has.last() == Some(&self.result.tip)
                 && self.repo.contains(base.tip, self.result.tip)?;
-            let skip = self.add(Candidate {
+            let skip = self.add_merge(Candidate {
                 source: Source::Base,
                 name,
                 refname: base.refname.clone(),
@@ -460,9 +468,19 @@ impl Planner<'_> {
         Ok(None)
     }
 
+    pub(super) fn note_behind(&mut self, base: &Base) {
+        for behind in &base.behind {
+            self.plan.notes.push(Note::Behind {
+                name: base.name.clone(),
+                lower: behind.name.clone(),
+                commits: behind.commits,
+            });
+        }
+    }
+
     /// Simulate the merge into the result so far, and make it a step. The branch is skipped for
     /// a conflict, and for a file that is in the way.
-    pub(super) fn add(&mut self, next: Candidate) -> Result<Option<Skip>> {
+    pub(super) fn add_merge(&mut self, next: Candidate) -> Result<Option<Skip>> {
         let before = self.result.tip;
         let tree = if next.fast_forward {
             let tree = self.repo.history().find_commit(next.commit)?.tree_id();
@@ -493,17 +511,7 @@ impl Planner<'_> {
             return Ok(Some(Skip::InTheWay(blocked)));
         }
         self.result.has.push(next.commit);
-        let written = written_name(self.repo.history(), &next.refname).to_string();
-        self.plan.steps.push(Step {
-            source: next.source,
-            name: next.name,
-            refname: next.refname,
-            commit: next.commit,
-            fast_forward: next.fast_forward,
-            written,
-            tree,
-            rebase: None,
-        });
+        self.push_step(next, tree, None);
         Ok(None)
     }
 
@@ -517,11 +525,10 @@ impl Planner<'_> {
             .steps
             .last()
             .map_or(self.plan.start, |step| step.commit);
-        let mut incoming = self.plan.simulation.added(self.repo, now, next.commit)?;
-        for &commit in &replay.commits {
-            let parent = history.find_commit(commit)?.parent_id(0)?;
-            incoming.extend(self.plan.simulation.added(self.repo, parent, commit)?);
-        }
+        let incoming =
+            self.plan
+                .simulation
+                .added_by_replay(self.repo, now, next.commit, &replay.commits)?;
         let blocked = checks::in_the_way(self.repo, &incoming)?;
         if !blocked.is_empty() {
             return Ok(Some(Skip::InTheWay(blocked)));
@@ -533,18 +540,26 @@ impl Planner<'_> {
         } else {
             Oid::ZERO_SHA1
         };
-        let written = written_name(history, &next.refname).to_string();
+        let next = Candidate {
+            fast_forward: false,
+            ..next
+        };
+        self.push_step(next, tree, Some(replay));
+        Ok(None)
+    }
+
+    fn push_step(&mut self, next: Candidate, tree: Oid, rebase: Option<Replay>) {
+        let written = written_name(self.repo.history(), &next.refname).to_string();
         self.plan.steps.push(Step {
             source: next.source,
             name: next.name,
             refname: next.refname,
             commit: next.commit,
-            fast_forward: false,
+            fast_forward: next.fast_forward,
             written,
             tree,
-            rebase: Some(replay),
+            rebase,
         });
-        Ok(None)
     }
 
     pub(super) fn push(
@@ -553,7 +568,7 @@ impl Planner<'_> {
         name: &str,
         request: &Request<'_>,
     ) -> Result<Push> {
-        let Some(upstream) = local(branches, name).and_then(|b| branches.own_upstream(b)) else {
+        let Some(upstream) = own_upstream(branches, name) else {
             return Ok(Push::NoUpstream);
         };
         let Some(tip) = upstream.tip else {
@@ -600,6 +615,10 @@ impl Planner<'_> {
         }
         Ok(false)
     }
+}
+
+pub(super) fn own_upstream<'b>(branches: &'b Branches, name: &str) -> Option<&'b Upstream> {
+    local(branches, name).and_then(|branch| branches.own_upstream(branch))
 }
 
 pub(super) fn local<'b>(branches: &'b Branches, name: &str) -> Option<&'b LocalBranch> {

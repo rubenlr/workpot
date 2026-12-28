@@ -11,6 +11,9 @@ use std::path::PathBuf;
 /// How many paths are named before the rest is only counted.
 const NAMED: usize = 3;
 
+/// How much of a commit id is shown.
+const SHORT_ID: usize = 10;
+
 fn listed<T: AsRef<str>>(all: &[T]) -> String {
     let named: Vec<String> = all
         .iter()
@@ -31,7 +34,7 @@ fn commits(all: &[Listed]) -> String {
         .map(|one| {
             format!(
                 "\n  {} {}",
-                &one.commit.to_string()[..10],
+                &one.commit.to_string()[..SHORT_ID],
                 printable_line(&one.subject)
             )
         })

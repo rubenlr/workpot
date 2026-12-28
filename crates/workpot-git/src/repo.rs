@@ -85,6 +85,11 @@ impl Repo {
         &self.history
     }
 
+    /// Whether the repository has `commit`: a reflog names zero, and commits that are pruned.
+    pub(crate) fn has_commit(&self, commit: Oid) -> bool {
+        !commit.is_zero() && self.history.find_commit(commit).is_ok()
+    }
+
     /// Whether `commit` is `tip`, or one of those before it.
     pub(crate) fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
         Ok(tip == commit || self.history.graph_descendant_of(tip, commit)?)

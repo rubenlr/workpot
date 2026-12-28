@@ -120,7 +120,7 @@ impl FromUpstream<'_> {
             .iter()
             .filter(|entry| entry.time <= first.time)
             .flat_map(|entry| [entry.old, entry.new])
-            .filter(|tip| self.exists(*tip))
+            .filter(|tip| self.repo.has_commit(*tip))
             .collect();
         let had: HashSet<Oid> = self.walk(&tips, &hidden)?.into_iter().collect();
         Ok(open.iter().any(|commit| had.contains(commit)))
@@ -158,22 +158,18 @@ impl FromUpstream<'_> {
         Ok(changes)
     }
 
-    fn exists(&self, commit: Oid) -> bool {
-        !commit.is_zero() && self.repo.history().find_commit(commit).is_ok()
-    }
-
     /// Whether a change that was no push from here took commits off the remote branch that the
     /// local one still has. Commits that a target has come with the bases anyway.
     fn taken_off(&self, changes: &[Change], theirs: Oid) -> Result<bool> {
         for &Change { old, new, pushed } in changes {
             // Without the old tip, nothing local can depend on what it had.
-            if pushed || !self.exists(old) {
+            if pushed || !self.repo.has_commit(old) {
                 continue;
             }
             let mut hidden = self.targets();
             hidden.push(theirs);
             // Gone when `gc` has pruned it: what it took off is judged by the tips of now.
-            if self.exists(new) {
+            if self.repo.has_commit(new) {
                 if self.repo.contains(new, old)? {
                     continue;
                 }
@@ -193,7 +189,7 @@ impl FromUpstream<'_> {
         let tips: Vec<Oid> = changes
             .iter()
             .flat_map(|c| [c.old, c.new])
-            .filter(|tip| self.exists(*tip))
+            .filter(|tip| self.repo.has_commit(*tip))
             .collect();
         let mut hidden = self.targets();
         hidden.extend(tips);
@@ -206,7 +202,7 @@ impl FromUpstream<'_> {
         let tips: Vec<Oid> = reflog::entries(self.repo, &format!("{HEADS}{}", self.branch))?
             .into_iter()
             .flat_map(|entry| [entry.old, entry.new])
-            .filter(|tip| self.exists(*tip))
+            .filter(|tip| self.repo.has_commit(*tip))
             .collect();
         Ok(self.walk(&tips, &[self.tip])?.into_iter().collect())
     }
