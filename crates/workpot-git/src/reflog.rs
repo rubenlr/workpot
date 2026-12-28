@@ -9,6 +9,8 @@ use git2::Oid;
 pub struct Entry {
     pub old: Oid,
     pub new: Oid,
+    /// When it happened, in seconds since 1970.
+    pub time: i64,
     pub message: String,
 }
 
@@ -42,6 +44,26 @@ impl Entry {
         self.message.starts_with("Branch: copied ")
     }
 
+    /// Whether `git commit --amend` replaced the old commit.
+    pub(crate) fn amended(&self) -> bool {
+        self.message.starts_with("commit (amend)")
+    }
+
+    /// Whether a rebase moved the branch here: its own one, or one with `--update-refs`.
+    pub(crate) fn rebase_moved(&self) -> bool {
+        self.rebased() || self.message == "rewritten during rebase"
+    }
+
+    /// What `git branch`, `git switch -c` and their like started the branch from, as they wrote it.
+    pub(crate) fn created_from(&self) -> Option<&str> {
+        self.message.strip_prefix("branch: Created from ")
+    }
+
+    /// Whether `git branch -f` or `git switch -C` pointed an existing branch somewhere else.
+    pub(crate) fn reset_to(&self) -> bool {
+        self.message.starts_with("branch: Reset to ")
+    }
+
     fn rebased(&self) -> bool {
         // `git pull --rebase` names its own arguments: `pull -q --rebase (finish): ...`.
         self.message.starts_with("rebase")
@@ -61,6 +83,7 @@ pub fn entries(repo: &Repo, refname: &str) -> Result<Vec<Entry>> {
         .map(|entry| Entry {
             old: entry.id_old(),
             new: entry.id_new(),
+            time: entry.committer().when().seconds(),
             message: String::from_utf8_lossy(entry.message_bytes().unwrap_or_default())
                 .into_owned(),
         })
@@ -76,6 +99,7 @@ mod tests {
         let entry = |message: &str| Entry {
             old: Oid::ZERO_SHA1,
             new: Oid::ZERO_SHA1,
+            time: 0,
             message: message.to_string(),
         };
         for message in [
@@ -110,6 +134,7 @@ mod tests {
         let moved = |message: &str| Entry {
             old: Oid::from_bytes(&[1; 20]).expect("oid"),
             new: Oid::from_bytes(&[2; 20]).expect("oid"),
+            time: 0,
             message: message.to_string(),
         };
         for message in [

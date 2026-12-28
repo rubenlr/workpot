@@ -24,6 +24,8 @@ pub enum Error {
         "no branch on a remote is known as the place where work lands; run `git remote set-head <remote> --auto`, or name one with `git config --add workpot-git.target <branch>`"
     )]
     NoTarget,
+    #[error("{0:?} names no commit of this repository")]
+    UnknownRevision(String),
     #[error("cannot use the pattern {pattern:?}: {reason}")]
     Pattern { pattern: String, reason: String },
 }
