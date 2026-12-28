@@ -1,11 +1,11 @@
 //! `--delete`: asks about each finished branch, deletes, and says what happened.
 
 use crate::Args;
-use crate::interrupt::Interrupts;
 use std::io::{self, BufRead, IsTerminal, Write};
 use workpot_git::delete::{Deleted, Deleter, Outcome};
 use workpot_git::leftovers::{Leftover, Listing};
 use workpot_git::unattended::{printable, printable_line, shown_name};
+use workpot_git_cli::interrupt::Interrupts;
 use workpot_git_cli::say;
 
 /// What `--delete` did.

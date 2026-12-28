@@ -71,23 +71,45 @@ impl Entry {
     }
 }
 
-/// The reflog of a ref, newest first. Empty when there is none.
+/// The message of the change with which `catchup` moves a branch back to where it started.
+pub(crate) const UNDONE: &str = "catchup: back to the start";
+
+/// The reflog of a ref, newest first. Empty when there is none. What `catchup` did and took back
+/// again is left out: it must not count as work of the branch, or as commits that it once had.
 ///
 /// # Errors
 ///
 /// When it cannot be read.
 pub fn entries(repo: &Repo, refname: &str) -> Result<Vec<Entry>> {
     let log = repo.history().reflog(refname)?;
-    Ok(log
-        .iter()
-        .map(|entry| Entry {
-            old: entry.id_old(),
-            new: entry.id_new(),
-            time: entry.committer().when().seconds(),
-            message: String::from_utf8_lossy(entry.message_bytes().unwrap_or_default())
-                .into_owned(),
+    let all = log.iter().map(|entry| Entry {
+        old: entry.id_old(),
+        new: entry.id_new(),
+        time: entry.committer().when().seconds(),
+        message: String::from_utf8_lossy(entry.message_bytes().unwrap_or_default()).into_owned(),
+    });
+    Ok(without_undone(all))
+}
+
+/// Newest first: after [`UNDONE`], which went back to a commit, everything down to the change
+/// that left that commit is what was taken back.
+fn without_undone(entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
+    let mut back_to = None;
+    entries
+        .filter(|entry| match back_to {
+            Some(start) => {
+                if entry.old == start {
+                    back_to = None;
+                }
+                false
+            }
+            None if entry.message == UNDONE => {
+                back_to = Some(entry.new);
+                false
+            }
+            None => true,
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

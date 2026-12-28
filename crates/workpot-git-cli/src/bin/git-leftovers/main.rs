@@ -1,7 +1,6 @@
 //! `git leftovers`: lists local branches, each with a label, and deletes the finished ones. It
 //! parses arguments, asks and prints; `workpot-git` decides.
 
-mod interrupt;
 mod remove;
 mod report;
 

@@ -104,7 +104,7 @@ fn holds_password(value: &OsStr) -> bool {
 
 /// One word of a shell command. Text that would not survive being shown, such as with characters
 /// that reverse the order, is written as the octal numbers of its bytes, for `printf`.
-fn word(text: &OsStr) -> String {
+pub(crate) fn word(text: &OsStr) -> String {
     // Two commands must not look alike when their words differ. A space is the one gap that
     // can be shown.
     let shown = text.to_str().filter(|text| {

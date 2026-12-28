@@ -187,7 +187,7 @@ fn ids_and_commits(printed: &[u8]) -> Result<Vec<(PatchId, Oid)>> {
 
 /// A path as an entry of `GIT_ALTERNATE_OBJECT_DIRECTORIES`. Git reads an entry that starts with a
 /// quote as a C string, so that it can hold a `:`.
-fn quoted(path: &Path) -> OsString {
+pub(crate) fn quoted(path: &Path) -> OsString {
     let mut entry = vec![b'"'];
     for byte in path.as_os_str().as_bytes() {
         match byte {

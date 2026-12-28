@@ -32,8 +32,9 @@ impl<'a> Finder<'a> {
         }
         // A remote branch without unlanded commits has no reflog that shows work of its own:
         // it can as well be new, so a base that was named stays.
+        // Unless the remote has deleted it: then it is done with.
         let Some(branch) = self.local_branch(name) else {
-            return Ok(false);
+            return Ok(self.pruned.contains(name));
         };
         let label = leftovers::judge(self.repo, self.branches, branch)?.label;
         Ok(label.is_finished())

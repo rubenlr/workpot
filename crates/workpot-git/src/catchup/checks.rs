@@ -1,0 +1,196 @@
+//! The state of the work tree, and the files that a merge or the way back would overwrite.
+
+use crate::repo::{Repo, failure, stdout_of};
+use crate::{Error, Result};
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// What the git directory of this work tree holds while an operation is not finished.
+const IN_PROGRESS: [(&str, &str); 7] = [
+    ("rebase-merge", "rebase"),
+    ("rebase-apply", "rebase or `git am`"),
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+    ("sequencer", "cherry-pick or revert"),
+    ("BISECT_LOG", "bisect"),
+];
+
+/// The operation that is not finished, if any.
+pub(super) fn in_progress(repo: &Repo) -> Option<&'static str> {
+    IN_PROGRESS
+        .iter()
+        .find(|(file, _)| repo.git_dir().join(file).exists())
+        .map(|(_, operation)| *operation)
+}
+
+/// Git must not make up a name or an address from the name of the computer.
+pub(super) fn identity(repo: &Repo) -> Result<()> {
+    for ident in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        let output = repo
+            .git()
+            .args(["-c", "user.useConfigOnly=true", "var", ident])
+            .output()?;
+        if !output.status.success() {
+            log::debug!("git var {ident}: {}", failure(&output));
+            return Err(Error::NoIdentity);
+        }
+    }
+    Ok(())
+}
+
+/// `git` at the top of the work tree, so that no path depends on the folder it was started from.
+pub(super) fn at_top(repo: &Repo, mut command: Command) -> Command {
+    if let Some(top) = repo.work_tree() {
+        command.arg("-C").arg(top);
+    }
+    command
+}
+
+/// The paths that `git ... -z` prints.
+pub(super) fn paths(printed: &[u8]) -> Vec<PathBuf> {
+    printed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsString::from_vec(path.to_vec())))
+        .collect()
+}
+
+/// The tracked files that are changed or staged. Changes inside a submodule do not count: a
+/// merge does not touch them.
+pub(super) fn changed(repo: &Repo) -> Result<Vec<PathBuf>> {
+    let mut command = at_top(repo, repo.git());
+    command.args([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=no",
+        "--ignore-submodules=dirty",
+    ]);
+    Ok(stdout_of(&mut command)?
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.get(3..))
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .collect())
+}
+
+/// The files whose changes git does not look at: `--assume-unchanged` and `--skip-worktree`. In a
+/// sparse checkout, a file that is not there is no change.
+pub(super) fn hidden(repo: &Repo) -> Result<Vec<PathBuf>> {
+    let sparse = config_flag(repo, "core.sparsecheckout")?;
+    let mut command = at_top(repo, repo.git());
+    command.args(["ls-files", "-v", "-z"]);
+    let printed = stdout_of(&mut command)?;
+    let top = repo.work_tree().unwrap_or(Path::new("."));
+    Ok(printed
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let (tag, path) = (entry.first()?, entry.get(2..)?);
+            let path = Path::new(OsStr::from_bytes(path));
+            // A small letter is "assume unchanged", `S` is "skip worktree".
+            let marked = tag.is_ascii_lowercase() || *tag == b'S';
+            let on_disk = || top.join(path).symlink_metadata().is_ok();
+            (marked && (!sparse || on_disk())).then(|| path.to_path_buf())
+        })
+        .collect())
+}
+
+fn config_flag(repo: &Repo, key: &str) -> Result<bool> {
+    match repo.history().config()?.get_bool(key) {
+        Ok(value) => Ok(value),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Which of `incoming`, files that git is about to create, would replace something that is not
+/// tracked. Git does that without a word to an ignored file.
+pub(super) fn in_the_way(repo: &Repo, incoming: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    if incoming.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut command = at_top(repo, repo.git());
+    command.args(["ls-files", "-z"]);
+    let ignore_case = config_flag(repo, "core.ignorecase")?;
+    let tracked = Tracked {
+        top: repo.work_tree().unwrap_or(Path::new(".")),
+        ignore_case,
+        paths: paths(&stdout_of(&mut command)?)
+            .iter()
+            .map(|path| folded(path, ignore_case))
+            .collect(),
+    };
+    let mut found = Vec::new();
+    for path in incoming {
+        if let Some(blocker) = tracked.blocker(path)?
+            && !found.contains(&blocker)
+        {
+            found.push(blocker);
+        }
+    }
+    Ok(found)
+}
+
+/// As the file system compares it.
+fn folded(path: &Path, ignore_case: bool) -> Vec<u8> {
+    let bytes = path.as_os_str().as_bytes();
+    if ignore_case {
+        String::from_utf8_lossy(bytes).to_lowercase().into_bytes()
+    } else {
+        bytes.to_vec()
+    }
+}
+
+struct Tracked<'r> {
+    top: &'r Path,
+    ignore_case: bool,
+    paths: HashSet<Vec<u8>>,
+}
+
+impl Tracked<'_> {
+    fn has(&self, path: &Path) -> bool {
+        self.paths.contains(&folded(path, self.ignore_case))
+    }
+
+    /// What keeps `path` from being created without loss: a file where a folder has to be, or
+    /// something at the path itself.
+    fn blocker(&self, path: &Path) -> Result<Option<PathBuf>> {
+        let mut folders: Vec<&Path> = path.ancestors().skip(1).collect();
+        folders.retain(|folder| !folder.as_os_str().is_empty());
+        for folder in folders.iter().rev() {
+            match self.top.join(folder).symlink_metadata() {
+                Ok(found) if found.is_dir() => {}
+                // A tracked file makes way for the folder; git sees to its changes.
+                Ok(_) => return Ok((!self.has(folder)).then(|| folder.to_path_buf())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        match self.top.join(path).symlink_metadata() {
+            Ok(found) if found.is_dir() => self.untracked_in(path),
+            Ok(_) => Ok((!self.has(path)).then(|| path.to_path_buf())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The first file in `folder` that is not tracked: the folder makes way for a file.
+    fn untracked_in(&self, folder: &Path) -> Result<Option<PathBuf>> {
+        for entry in std::fs::read_dir(self.top.join(folder))? {
+            let entry = entry?;
+            let path = folder.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                if let Some(found) = self.untracked_in(&path)? {
+                    return Ok(Some(found));
+                }
+            } else if !self.has(&path) {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+}

@@ -1,5 +1,5 @@
 class WorkpotGit < Formula
-  desc "Git commands that show bases and delete finished branches"
+  desc "Git commands that update branches and delete finished ones"
   homepage "https://github.com/rubenlr/workpot/blob/master/docs/git-commands.md"
   # The macOS tarball is the default, so that the formula has a URL on every machine. Where
   # there is no binary, `depends_on arch:` below stops the installation with the reason.

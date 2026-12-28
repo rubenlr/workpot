@@ -1,0 +1,161 @@
+//! The step from the own upstream. It does what `git pull` does, but never brings back commits
+//! that somebody has taken off the remote branch, or that the local branch has dropped.
+
+use super::plan::Skip;
+use crate::branches::{Branches, RemoteBranch, Upstream};
+use crate::reflog;
+use crate::refs::{HEADS, REMOTES};
+use crate::repo::Repo;
+use crate::{Oid, Result};
+use std::collections::HashSet;
+
+/// What `git push` writes into the reflog of the remote-tracking branch.
+const BY_PUSH: &str = "update by push";
+
+pub(super) enum Update {
+    Nothing,
+    /// The branch is only behind.
+    FastForward,
+    /// Both have moved on.
+    Merge,
+    Skip(Skip),
+}
+
+pub(super) struct Behind<'r> {
+    pub(super) repo: &'r Repo,
+    pub(super) branches: &'r Branches,
+    pub(super) branch: &'r str,
+    pub(super) tip: Oid,
+    pub(super) upstream: &'r Upstream,
+    /// The remote branches before the fetch.
+    pub(super) before: &'r [RemoteBranch],
+}
+
+impl Behind<'_> {
+    /// `theirs_tip` is the upstream as it is now.
+    pub(super) fn update(&self, theirs_tip: Oid) -> Result<Update> {
+        let earlier = self.earlier_tips()?;
+        if self.taken_off(&earlier, theirs_tip)? {
+            return Ok(Update::Skip(Skip::Removed {
+                upstream: self.upstream.short_name(),
+                reset: self.all_were_there(&earlier, theirs_tip)?,
+            }));
+        }
+        let theirs = self.walk(&[theirs_tip], &[self.tip])?;
+        if theirs.is_empty() {
+            return Ok(Update::Nothing);
+        }
+        let had = self.had()?;
+        if theirs.iter().all(|commit| had.contains(commit)) {
+            return Ok(Update::Nothing);
+        }
+        if self.contains(theirs_tip, self.tip)? {
+            return Ok(Update::FastForward);
+        }
+        let open = self.walk(&[theirs_tip], &self.targets())?;
+        let unlanded: HashSet<&Oid> = open.iter().collect();
+        if theirs
+            .iter()
+            .any(|commit| had.contains(commit) && unlanded.contains(commit))
+        {
+            return Ok(Update::Skip(Skip::Rewritten {
+                upstream: self.upstream.short_name(),
+            }));
+        }
+        match self.repo.history().merge_base(self.tip, theirs_tip) {
+            Ok(_) => Ok(Update::Merge),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(Update::Skip(Skip::Unrelated {
+                with: self.upstream.short_name(),
+            })),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Every change that the reflog of the remote-tracking branch knows, and the one of this
+    /// fetch, which there is no reflog for when it is turned off: old, new, and whether a push
+    /// from here made it.
+    fn earlier_tips(&self) -> Result<Vec<(Oid, Oid, bool)>> {
+        let tracking = &self.upstream.tracking;
+        let mut changes: Vec<(Oid, Oid, bool)> = reflog::entries(self.repo, tracking)?
+            .into_iter()
+            .map(|entry| (entry.old, entry.new, entry.message == BY_PUSH))
+            .collect();
+        let before = self
+            .before
+            .iter()
+            .find(|b| format!("{REMOTES}{}/{}", b.remote, b.name) == *tracking);
+        if let (Some(before), Some(now)) = (before, self.upstream.tip)
+            && before.tip != now
+            // A push from another run between the two would be in the reflog.
+            && !changes.iter().any(|(old, new, pushed)| *pushed && *old == before.tip && *new == now)
+        {
+            changes.push((before.tip, now, false));
+        }
+        changes.retain(|(_, new, _)| self.exists(*new));
+        Ok(changes)
+    }
+
+    fn exists(&self, commit: Oid) -> bool {
+        !commit.is_zero() && self.repo.history().find_commit(commit).is_ok()
+    }
+
+    /// Whether a change that was no push from here took commits off the remote branch that the
+    /// local one still has. Commits that a target has come with the bases anyway.
+    fn taken_off(&self, changes: &[(Oid, Oid, bool)], theirs: Oid) -> Result<bool> {
+        for (old, new, pushed) in changes {
+            if *pushed || !self.exists(*old) || self.contains(*new, *old)? {
+                continue;
+            }
+            let mut hidden = self.targets();
+            hidden.extend([*new, theirs]);
+            for commit in self.walk(&[*old], &hidden)? {
+                if self.contains(self.tip, commit)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether every local commit was on the remote once, as after a rebase on another computer.
+    fn all_were_there(&self, changes: &[(Oid, Oid, bool)], theirs: Oid) -> Result<bool> {
+        let tips: Vec<Oid> = changes
+            .iter()
+            .flat_map(|(old, new, _)| [*old, *new])
+            .filter(|tip| self.exists(*tip))
+            .collect();
+        let mut hidden = self.targets();
+        hidden.extend(tips);
+        hidden.push(theirs);
+        Ok(self.walk(&[self.tip], &hidden)?.is_empty())
+    }
+
+    /// The commits that the local branch has had and does not have now.
+    fn had(&self) -> Result<HashSet<Oid>> {
+        let tips: Vec<Oid> = reflog::entries(self.repo, &format!("{HEADS}{}", self.branch))?
+            .into_iter()
+            .flat_map(|entry| [entry.old, entry.new])
+            .filter(|tip| self.exists(*tip))
+            .collect();
+        Ok(self.walk(&tips, &[self.tip])?.into_iter().collect())
+    }
+
+    fn targets(&self) -> Vec<Oid> {
+        self.branches.targets.iter().map(|t| t.tip).collect()
+    }
+
+    fn walk(&self, from: &[Oid], hidden: &[Oid]) -> Result<Vec<Oid>> {
+        let mut walk = self.repo.history().revwalk()?;
+        for tip in from {
+            walk.push(*tip)?;
+        }
+        for tip in hidden {
+            walk.hide(*tip)?;
+        }
+        Ok(walk.collect::<std::result::Result<_, _>>()?)
+    }
+
+    fn contains(&self, tip: Oid, commit: Oid) -> Result<bool> {
+        Ok(tip == commit || self.repo.history().graph_descendant_of(tip, commit)?)
+    }
+}

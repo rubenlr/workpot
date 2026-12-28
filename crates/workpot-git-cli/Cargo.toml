@@ -14,6 +14,10 @@ name = "git-base"
 path = "src/bin/git-base/main.rs"
 
 [[bin]]
+name = "git-catchup"
+path = "src/bin/git-catchup/main.rs"
+
+[[bin]]
 name = "git-leftovers"
 path = "src/bin/git-leftovers/main.rs"
 

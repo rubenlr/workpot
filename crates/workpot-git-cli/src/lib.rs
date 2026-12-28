@@ -1,6 +1,9 @@
 //! What the git commands share. The binaries parse arguments, ask and print; `workpot-git`
 //! decides.
 
+pub mod doubts;
+pub mod interrupt;
+
 use serde::Serialize;
 use std::io::{self, Write};
 use std::path::PathBuf;

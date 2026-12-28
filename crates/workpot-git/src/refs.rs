@@ -18,6 +18,22 @@ pub(crate) fn remotes(repo: &Repo) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The name of the ref `refname` to give to git: the short one, unless git would read that as
+/// another ref, such as a tag of that name, or as an option.
+pub(crate) fn written_name<'n>(history: &git2::Repository, refname: &'n str) -> &'n str {
+    let short = refname
+        .strip_prefix(HEADS)
+        .or_else(|| refname.strip_prefix(REMOTES))
+        .unwrap_or(refname);
+    let read = history.resolve_reference_from_short_name(short);
+    let same = read.is_ok_and(|found| found.name().ok() == Some(refname));
+    if same && !short.starts_with('-') {
+        short
+    } else {
+        refname
+    }
+}
+
 /// The fields of every ref under `prefix`. `None` for a ref that is not valid UTF-8.
 fn refs(repo: &Repo, prefix: &str, fields: &str) -> Result<Vec<(String, Option<Vec<String>>)>> {
     let format = format!("--format=%(refname)%00{fields}");
@@ -137,6 +153,7 @@ fn upstream_of(
     Ok(Some(Upstream {
         remote: remote.to_string(),
         name: on_remote.to_string(),
+        tracking: tracking.to_string(),
         tip: known.map(|(_, tip)| Oid::from_str(tip)).transpose()?,
     }))
 }

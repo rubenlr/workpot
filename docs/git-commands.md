@@ -256,3 +256,104 @@ A note is `explicit-gone`, `explicit-itself`, `source-gone`, `merged-gone`, `no-
 | 2    | Wrong arguments                                                                |
 | 3    | A base is in doubt or missing, or two branches are each other's base           |
 | 4    | There is no base, as for a protected branch                                    |
+
+## `git catchup`
+
+Brings the current branch up to date: first with its own upstream, then with its [bases](#git-base). It acts at once, without a question. A merge that would conflict is not started, one that fails is undone, and nothing is pushed without `--push`.
+
+```bash
+git catchup              # fetch, update, merge the bases
+git catchup --push       # and push the branch
+git catchup --dry-run    # show what would happen
+git catchup --no-fetch   # use the remote branches as they were last fetched
+git catchup --json       # for scripts
+git catchup -C ~/code/api
+```
+
+```
+feature/search
+  updated from origin/feature/search (fast-forward)
+  merged origin/main
+  pushed
+```
+
+It [fetches](#fetch) first, as `git leftovers` does. `--dry-run` fetches too, and changes no branch, no file and no object of yours.
+
+### Steps
+
+1. **Update** from the own upstream, the one with the same name, if it still exists. A branch that is only behind is fast-forwarded; when both have moved on, the upstream is merged. Nothing happens when the upstream has nothing that the branch never had. The branch is skipped when:
+   - somebody has taken commits off the upstream that the branch still has, by a forced push for example. When all its commits were on the remote once, the message has the `git reset --hard` that takes what is there now.
+   - the branch was rewritten after it was pushed, and the upstream has new commits.
+2. **Merge** the top bases, one after the other, in the order of [`git base`](#bases). A base that the branch contains, or that a later one contains, needs no merge. A base that is behind a base below it is merged as it is, with a note. A parent branch that the fetch of this run has deleted still counts.
+3. **Push**, with `--push`.
+
+Every merge is simulated before anything changes, with your merge drivers, attributes and rename settings. Each merge is made with your `git merge`, so your hooks and your signature apply; `--ff`, `--no-squash`, `--commit` and `--strategy=ort` override settings such as `merge.ff` and `branch.<name>.mergeOptions`. Your `rerere` records nothing.
+
+### When a branch is skipped
+
+Nothing of it changes, and the message says why:
+
+| Situation | What helps |
+| --- | --- |
+| Changed or staged files | Commit or stash them |
+| Changes hidden with `--assume-unchanged` or `--skip-worktree`; in a sparse checkout, only for files on disk | `git update-index --no-assume-unchanged` or `--no-skip-worktree` |
+| An ignored or untracked file at a path that a merge brings in | Move it |
+| A merge, rebase, cherry-pick, revert or bisect in progress | Finish or abort it |
+| The branch is protected, or has no base | |
+| A base is ambiguous or missing | Set it, with the commands that are printed |
+| No common history with the base or the upstream | |
+| A merge would have conflicts | Merge yourself and resolve them |
+
+Untracked files that no merge touches are no hindrance.
+
+The command stops with a message on a detached `HEAD`, on a branch without commits, in a bare repository, without `user.name` or `user.email`, and where the repository cannot be judged (see [exit codes](#exit-codes)).
+
+### Back to the start
+
+When a step fails, for example because a hook does, and when you press Ctrl-C, the branch goes back to the commit it started at, with the update and the merges before. Nothing that is not committed is overwritten on the way. So the branch can stay where it is, and the message says so, when:
+
+- a file that is not tracked, an ignored one too, or a change of yours is in the way.
+- a hook or another program has moved the branch or switched to another one. Its commits stay.
+
+Some things are not taken back:
+
+- what a hook did outside the repository, and files that it changed: those are listed.
+- files that git had written when it was killed in the middle of a checkout.
+- an ignored file that appears while a merge runs, at a path that the merge brings in, is overwritten by `git merge`. A file that is there before is seen.
+- the rest of the way back, when you press Ctrl-C a second time: that ends the command at once.
+
+The commit at which the branch started is printed, and `git reflog` has every step.
+
+### Push
+
+The branch is pushed to its own upstream, and nowhere else, with a plain `git push <remote> refs/heads/<branch>:refs/heads/<branch> --no-follow-tags`; `push.default`, `remote.pushDefault` and `pushRemote` do not count. It is not pushed when it has no upstream of its own, when the upstream was deleted or has commits that the branch does not have, and when the remote could not be fetched. `--no-fetch --push` is refused. When a push fails, the local result stays.
+
+To see whether commits were taken off a remote branch, `git catchup` reads its reflog. With `core.logAllRefUpdates=false` only what the fetch of this run changed is known.
+
+### JSON
+
+Stdout holds one object. Every key is always there; a value that does not apply is `null`.
+
+| Key | Holds |
+| --- | --- |
+| `schema` | `1` |
+| `status` | `done`, `planned` (a dry run), `skipped` or `failed` |
+| `branch` | The current branch; `null` during a rebase |
+| `start`, `head` | The commit that the branch started at, and where it is. `head` is `null` when that is not known |
+| `steps` | Objects with `source` (`upstream` or `base`), `name`, `ref`, `commit`, `fast_forward` and `done` |
+| `notes` | Objects with `note` (`contained`, `through` or `behind`), `name`, `other` and `commits` |
+| `skipped` | `null`, or an object with `reason` and `message`. `reason` is `in-progress`, `changed`, `hidden-changes`, `protected`, `no-base`, `ambiguous`, `removed-upstream`, `rewritten`, `no-common-history`, `in-the-way` or `conflict` |
+| `failure` | `null`, or an object with `with` (what was merged), `message`, `restored`, `left` (why it could not be taken back) and `changed` (files that differ) |
+| `push` | An object with `status` (`not-asked`, `planned`, `pushed`, `up-to-date`, `not-pushed` or `failed`) and `reason` |
+| `settle` | The commands that settle ambiguous bases, as in [`git base`](#json-1) |
+| `unfetched` | Remotes that were not fetched, with `name` and `reason` |
+
+### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | The branch is up to date |
+| 1 | It was skipped, a step or the push failed or was not possible, a remote was not fetched, or the repository cannot be judged |
+| 2 | Wrong arguments |
+| 3 | A base is in doubt or missing |
+| 4 | There is no base, as for a protected branch |

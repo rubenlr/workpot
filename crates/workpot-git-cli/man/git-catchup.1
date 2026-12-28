@@ -1,0 +1,94 @@
+.TH GIT-CATCHUP 1 "" "workpot-git" "Git Manual"
+.SH NAME
+git\-catchup \- update the current branch and merge its bases into it
+.SH SYNOPSIS
+.B git catchup
+.RB [ \-C
+.IR path ]
+.RB [ \-\-push | \-\-no\-fetch ]
+.RB [ \-\-dry\-run ]
+.RB [ \-\-json ]
+.SH DESCRIPTION
+.B git catchup
+fetches every remote, updates the current branch from its own upstream, and then
+merges its top bases into it, as
+.BR git\-base (1)
+finds them.
+It asks nothing.
+A merge that would have conflicts is not started, and nothing is pushed without
+.BR \-\-push .
+.PP
+The own upstream is the one with the same name that is not protected.
+A branch that is only behind is fast\-forwarded.
+The branch is skipped when somebody has taken commits off its upstream that it
+still has, and when it was rewritten after it was pushed and the upstream has new
+commits.
+.PP
+A branch is skipped, and nothing of it changes, when it has changed, staged or
+hidden files, an ignored or untracked file where a merge would write, an
+operation in progress, ambiguous or missing bases, or no common history.
+.PP
+When a merge fails, for example because of a hook, and on Ctrl\-C, the branch
+goes back to the commit it started at.
+Nothing that is not committed is overwritten on the way: where that cannot be
+done, the branch is left as it is, and the start commit is printed.
+.SH OPTIONS
+.TP
+.BI \-C " path"
+Run as if git was started in
+.IR path .
+Each further
+.B \-C
+starts from the one before.
+.TP
+.B \-\-push
+Also push the branch to its own upstream, with a plain push and without tags.
+It is never pushed elsewhere, and no upstream is created.
+.TP
+.B \-\-dry\-run
+Fetch, show what would happen, and change no branch and no file.
+.TP
+.B \-\-no\-fetch
+Use the remote branches as they were last fetched.
+Cannot be used with
+.BR \-\-push .
+.TP
+.B \-\-json
+Print one JSON object on stdout.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH CONFIGURATION
+.TP
+.B branch.<name>.base
+The bases of the branch.
+It can be repeated, and the values are the whole list.
+.TP
+.BR workpot\-git.target ", " workpot\-git.protected
+Further targets and protected branches, as for
+.BR git\-leftovers (1).
+.SH EXIT STATUS
+.TP
+.B 0
+The branch is up to date.
+.TP
+.B 1
+It was skipped, a step or the push failed or was not possible, a remote was not
+fetched, or the repository cannot be judged.
+.TP
+.B 2
+Wrong arguments.
+.TP
+.B 3
+A base is in doubt or missing.
+.TP
+.B 4
+There is no base, as for a protected branch.
+.SH SEE ALSO
+.BR git\-base (1),
+.BR git\-leftovers (1),
+.BR git\-merge (1),
+.BR git\-push (1)

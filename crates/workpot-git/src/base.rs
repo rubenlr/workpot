@@ -106,6 +106,8 @@ pub struct Finder<'a> {
     defaults: Vec<(String, String)>,
     /// Every branch by name, the protected ones too.
     groups: BTreeMap<String, Group>,
+    /// The branches that only [`Finder::remember`] knows of.
+    pruned: HashSet<String>,
     checker: Option<Checker<'a>>,
     unlanded: HashMap<Oid, Rc<HashSet<Oid>>>,
     chains: HashMap<Oid, Rc<HashSet<Oid>>>,
@@ -132,6 +134,7 @@ impl<'a> Finder<'a> {
             remote_branches,
             defaults,
             groups,
+            pruned: HashSet::new(),
             checker: None,
             unlanded: HashMap::new(),
             chains: HashMap::new(),
@@ -142,6 +145,26 @@ impl<'a> Finder<'a> {
             direct: HashMap::new(),
             unjudged: Vec::new(),
         })
+    }
+
+    /// Also look at these remote branches, as they were before a fetch: one that the fetch has
+    /// pruned can still be a parent. Call it before anything is asked.
+    pub fn remember(&mut self, earlier: &[RemoteBranch]) {
+        for branch in earlier {
+            let known = self
+                .remote_branches
+                .iter()
+                .any(|b| b.remote == branch.remote && b.name == branch.name);
+            if known {
+                continue;
+            }
+            if !self.groups.contains_key(&branch.name) {
+                self.pruned.insert(branch.name.clone());
+            }
+            let group = self.groups.entry(branch.name.clone()).or_default();
+            group.remotes.push(branch.clone());
+            self.remote_branches.push(branch.clone());
+        }
     }
 
     /// The bases of `revision`: a branch, a remote branch or any commit, as git reads it. `HEAD`
@@ -182,14 +205,7 @@ impl<'a> Finder<'a> {
     /// git would read that as another ref, such as a tag of that name, or as an option.
     #[must_use]
     pub fn written_name<'name>(&self, refname: &'name str) -> &'name str {
-        let short = short_name(refname);
-        let read = self.repo.history().resolve_reference_from_short_name(short);
-        let same = read.is_ok_and(|found| found.name().ok() == Some(refname));
-        if same && !short.starts_with('-') {
-            short
-        } else {
-            refname
-        }
+        crate::refs::written_name(self.repo.history(), refname)
     }
 
     fn local_branch(&self, name: &str) -> Option<&'a LocalBranch> {
