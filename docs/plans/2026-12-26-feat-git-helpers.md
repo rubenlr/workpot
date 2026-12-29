@@ -650,7 +650,7 @@ The output always lists the commits that were left out.
 
 ### S10: Catch up all open branches with git catchup --all
 
-status: active
+status: done
 risk: high
 
 #### Deliverable

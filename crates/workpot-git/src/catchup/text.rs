@@ -1,4 +1,4 @@
-//! What is said of a branch that is left alone, and of a push that does not happen.
+//! What is said of a branch that is skipped, and of a push that does not happen.
 
 use super::plan::{Note, Push, Skip};
 use super::rebase::{Listed, Why};
@@ -6,7 +6,7 @@ use crate::restore::word;
 use crate::unattended::{printable_line, shown_name};
 use std::ffi::OsStr;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How many paths are named before the rest is only counted.
 const NAMED: usize = 3;
@@ -56,6 +56,38 @@ fn files(paths: &[PathBuf]) -> String {
     listed(&paths)
 }
 
+impl Skip {
+    /// The message for a branch that is not the current one, which has its worktree in
+    /// `folder`, or none: a command that it prints must not act on the current branch.
+    #[must_use]
+    pub fn message_elsewhere(&self, branch: &str, folder: Option<&Path>) -> String {
+        let Self::Removed { upstream, reset } = self else {
+            return self.to_string();
+        };
+        let git = match folder {
+            Some(folder) => format!("git -C {}", word(folder.as_os_str())),
+            None => format!("git switch {} && git", word(OsStr::new(branch))),
+        };
+        std::fmt::from_fn(|f| removed(f, upstream, *reset, &git)).to_string()
+    }
+}
+
+fn removed(f: &mut fmt::Formatter<'_>, upstream: &str, reset: bool, git: &str) -> fmt::Result {
+    write!(
+        f,
+        "commits that it still has were removed from {}",
+        shown_name(upstream)
+    )?;
+    if reset {
+        let upstream = word(OsStr::new(upstream));
+        write!(
+            f,
+            "; all its commits were there before, so `{git} reset --hard {upstream}` takes what is there now"
+        )?;
+    }
+    Ok(())
+}
+
 impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -73,21 +105,7 @@ impl fmt::Display for Skip {
             Self::Protected => f.write_str("it is protected"),
             Self::NoBase => f.write_str("it has no base"),
             Self::Ambiguous => f.write_str("its bases are not clear"),
-            Self::Removed { upstream, reset } => {
-                write!(
-                    f,
-                    "commits that it still has were removed from {}",
-                    shown_name(upstream)
-                )?;
-                if *reset {
-                    let upstream = word(OsStr::new(upstream));
-                    write!(
-                        f,
-                        "; all its commits were there before, so `git reset --hard {upstream}` takes what is there now"
-                    )?;
-                }
-                Ok(())
-            }
+            Self::Removed { upstream, reset } => removed(f, upstream, *reset, "git"),
             Self::Rewritten { upstream } => write!(
                 f,
                 "it was rewritten after it was pushed, and {} has new commits; bring the two together yourself",
@@ -167,8 +185,57 @@ impl fmt::Display for Skip {
                 "the rebase rewrites commits that {} has; add --force-with-lease to push them, or leave out --push",
                 shown_name(upstream)
             ),
+            Self::BuiltOn(below) => {
+                let were = if below.len() == 1 { "which was" } else { "which were" };
+                write!(f, "it is built on {}, {were} not caught up", branches(below))
+            }
+            Self::EachOthersBase(names) => write!(
+                f,
+                "{} are each other's base; set branch.<name>.base of one of them, without the other",
+                branches(names)
+            ),
+            Self::AtWork(folder) => write!(
+                f,
+                "git that a killed run had started is still at work on it, in {}; run again when that has ended",
+                printable_line(&folder.to_string_lossy())
+            ),
+            Self::Locked(folder) => write!(
+                f,
+                "its worktree is locked: {}",
+                printable_line(&folder.to_string_lossy())
+            ),
+            Self::Missing(folder) => write!(
+                f,
+                "its worktree is missing: {}; `git worktree prune` forgets it",
+                printable_line(&folder.to_string_lossy())
+            ),
+            Self::Submodules => f.write_str(
+                "it needs a temporary worktree, which would not have the submodules; switch to it and run `git catchup`",
+            ),
+            Self::Hooks(folder) => write!(
+                f,
+                "it needs a temporary worktree, which would not have the hooks in {}; switch to it and run `git catchup`",
+                printable_line(&folder.to_string_lossy())
+            ),
+            Self::NoWorktree(why) => write!(
+                f,
+                "no temporary worktree could be made for it: {}",
+                printable_line(why)
+            ),
+            Self::Moved(name) => write!(
+                f,
+                "something else moved {} during the run",
+                shown_name(name)
+            ),
+            Self::Unjudged(why) => write!(f, "it cannot be judged: {}", printable_line(why)),
+            Self::Stopped => f.write_str("the run was stopped"),
         }
     }
+}
+
+fn branches(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|name| shown_name(name)).collect();
+    names.join(", ")
 }
 
 impl fmt::Display for Note {
@@ -243,6 +310,19 @@ impl fmt::Display for Push {
                 f,
                 "not pushed: commits that the branch had were removed from {}, and a push could bring them back; look, then push by hand",
                 printable_line(remote)
+            ),
+            Self::TakenOffBelow {
+                base, upstream, ..
+            } => write!(
+                f,
+                "not pushed: commits that were removed from {}, the upstream of {}, would be published with this branch; look, take them out of both, or push by hand",
+                printable_line(upstream),
+                shown_name(base)
+            ),
+            Self::Held { below } => write!(
+                f,
+                "not pushed: {}, which it is built on, was not pushed",
+                shown_name(below)
             ),
         }
     }

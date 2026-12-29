@@ -636,6 +636,36 @@ fn docs_and_code_name_the_same_json_keys_and_values() {
         written("source: match", "},")
     );
 
+    // Why a branch of `--all` is left alone, and the keys around the branches.
+    let all = include_str!("../src/bin/git-catchup/all.rs");
+    let why = quoted(part(all, "fn why", "\n}\n"), '"');
+    // The words for text have spaces, or are the value itself.
+    let left: BTreeSet<&str> = why.into_iter().filter(|word| !word.contains(' ')).collect();
+    assert_eq!(
+        quoted(part(row("`left_alone`"), "`reason` (", ")"), '`'),
+        left
+    );
+    for field in part(all, "struct All", "fn left(")
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter_map(|line| line.split_once(':'))
+    {
+        let documented = docs.contains(&format!("`{}`", field.0));
+        assert!(documented, "{} is not in the docs", field.0);
+    }
+
+    // And the docs name no key that the code does not write.
+    let keys = docs
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .filter_map(|line| line.split('|').nth(1))
+        .flat_map(|cell| quoted(cell, '`'));
+    for key in keys {
+        let field = format!("\n    {key}: ");
+        let written = code.contains(&field) || all.contains(&field);
+        assert!(written, "{key} is not written");
+    }
+
     // Every key of every object.
     let named: BTreeSet<&str> = docs
         .lines()
@@ -1051,4 +1081,361 @@ fn json_names_why_a_rebase_skips_the_branch() {
         assert_eq!(report["push"]["status"], "not-pushed", "{reason}");
         assert_eq!(report["left_out"], json!([]), "{reason}");
     }
+}
+
+/// `one` and `two` on it, pushed; `main` is checked out and has moved on.
+fn stacked() -> Fixture {
+    let repo = Fixture::new();
+    for (name, from) in [("one", "main"), ("two", "one")] {
+        repo.git(&["switch", "-q", "-c", name, from]);
+        repo.commit(name);
+        repo.git(&["push", "-q", "-u", "origin", name]);
+    }
+    repo.git(&["switch", "-q", "main"]);
+    main_moves(&repo, "base", "b");
+    repo
+}
+
+#[test]
+fn all_says_what_it_did_of_each_branch_and_what_it_left_out() {
+    let repo = stacked();
+    repo.git(&["branch", "empty", "main"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "one\n  merged origin/main\ntwo\n  merged one\nleft out: empty (nothing that has not landed), main (protected)\n"
+    );
+    assert!(stderr.contains("one:"), "{stderr}");
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.starts_with("up to date: one, two\n"), "{stdout}");
+}
+
+#[test]
+fn all_exits_with_1_when_a_branch_is_skipped_and_has_json() {
+    let repo = stacked();
+    repo.git(&["switch", "-q", "-c", "clash", "main"]);
+    fs::write(repo.work.join("base"), "mine").expect("write");
+    repo.git(&["add", "base"]);
+    repo.git(&["commit", "-q", "-m", "clash"]);
+    repo.git(&["switch", "-q", "main"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--dry-run", "--json"]));
+
+    assert_eq!(code, 1, "{stderr}");
+    let report = report(&stdout);
+    assert_eq!(report["schema"], 1);
+    assert_eq!(report["unfetched"], json!([]));
+    assert_eq!(
+        report["left_alone"],
+        json!([{"name": "main", "reason": "protected"}])
+    );
+    let branches = report["branches"].as_array().expect("branches");
+    let names: Vec<&str> = branches
+        .iter()
+        .filter_map(|b| b["branch"].as_str())
+        .collect();
+    assert_eq!(names, ["clash", "one", "two"]);
+    assert_eq!(branches[0]["status"], "skipped");
+    assert_eq!(branches[0]["skipped"]["reason"], "conflict");
+    assert_eq!(branches[1]["status"], "planned");
+    assert_eq!(branches[1]["worktree"], "temporary");
+    assert!(branches[1].get("schema").is_none() && branches[1].get("unfetched").is_none());
+}
+
+#[test]
+fn all_goes_on_with_a_detached_head_and_exits_with_1_where_one_branch_gives_4() {
+    let repo = stacked();
+    repo.git(&["switch", "-q", "--detach"]);
+    repo.git(&["config", "branch.one.base", "gone"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.contains("skipped one: it has no base"), "{stdout}");
+    assert!(
+        stdout.contains("skipped two: it is built on one"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_signal_takes_back_the_branch_in_a_temporary_worktree_and_removes_it() {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        let repo = stacked();
+        let tips = repo.git(&["for-each-ref", "refs/heads"]);
+        let name = match signal {
+            libc::SIGINT => "INT",
+            libc::SIGTERM => "TERM",
+            _ => "HUP",
+        };
+        hook(
+            &repo,
+            "pre-merge-commit",
+            &format!("kill -{name} $(ps -o ppid= -p $PPID); sleep 0.3"),
+        );
+        let (_master, terminal) = pseudo_terminal();
+        let mut command = in_a_group(&repo);
+        command.arg("--all");
+        with_signals(&mut command, libc::SIG_DFL);
+
+        let output = command.stdin(terminal).output().expect("run");
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.signal(), Some(signal), "{stdout}");
+        assert!(
+            stdout.contains("skipped two: the run was stopped"),
+            "{stdout}"
+        );
+        // No hook is to blame for what the user stopped.
+        assert!(!stdout.contains("temporary worktree"), "{stdout}");
+        assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
+        let listed = repo.git(&["worktree", "list"]);
+        assert!(!listed.contains("workpot-git-catchup"), "{listed}");
+    }
+}
+
+/// Git that a killed run had started goes on: its worktree is left to it. Once it has ended,
+/// the next run removes the worktree.
+#[test]
+fn the_next_run_leaves_the_git_of_a_killed_run_to_end_and_then_removes_its_worktree() {
+    let repo = stacked();
+    let release = repo.dir.path().join("release");
+    hook(
+        &repo,
+        "pre-merge-commit",
+        &format!(
+            "kill -KILL $(ps -o ppid= -p $PPID); i=0; \
+             while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+            release.display()
+        ),
+    );
+    let tips = repo.git(&["for-each-ref", "refs/heads"]);
+    let killed = in_a_group(&repo)
+        .arg("--all")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+    assert_eq!(killed.status.signal(), Some(libc::SIGKILL));
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let said = report(&stdout);
+    assert_eq!(
+        said["branches"][0]["skipped"]["reason"], "still-at-work",
+        "{stdout}"
+    );
+    assert_eq!(said["branches"][1]["skipped"]["reason"], "built-on-skipped");
+    assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
+    let listed = repo.git(&["worktree", "list"]);
+    assert!(listed.contains("workpot-git-catchup"), "{listed}");
+
+    fs::write(&release, "").expect("release");
+    wait_until_git_has_ended(&repo);
+    fs::remove_file(repo.work.join(".git/hooks/pre-merge-commit")).expect("hook");
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let listed = repo.git(&["worktree", "list"]);
+    assert!(!listed.contains("workpot-git-catchup"), "{listed}");
+}
+
+/// Until nothing holds a busy file of a temporary worktree.
+fn wait_until_git_has_ended(repo: &Fixture) {
+    let root = repo.work.join(".git/workpot-git-catchup-worktrees");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let held = || {
+        let runs = fs::read_dir(&root).expect("runs").filter_map(Result::ok);
+        runs.filter_map(|run| fs::read_dir(run.path()).ok())
+            .flat_map(|files| files.filter_map(Result::ok))
+            .filter(|file| file.path().extension().is_some_and(|end| end == "busy"))
+            .any(|file| fs::File::open(file.path()).is_ok_and(|file| file.try_lock().is_err()))
+    };
+    while held() {
+        assert!(Instant::now() < deadline, "git did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn all_says_in_json_which_temporary_worktree_it_kept() {
+    let repo = stacked();
+    hook(&repo, "post-merge", "git checkout -q --detach");
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let said = report(&stdout);
+    let kept = said["branches"][0]["kept"].as_str().expect("kept");
+    assert!(kept.contains("workpot-git-catchup-worktrees"), "{kept}");
+    assert!(stderr.contains("is kept"), "{stderr}");
+    assert_eq!(said["branches"][1]["kept"], json!(null));
+}
+
+#[test]
+fn all_without_a_fetch_uses_what_was_fetched_before() {
+    let repo = stacked();
+    let tips = repo.git(&["for-each-ref", "refs/heads", "refs/remotes"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--no-fetch"]));
+
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.starts_with("up to date: one, two\n"), "{stdout}");
+    assert_eq!(
+        repo.git(&["for-each-ref", "refs/heads", "refs/remotes"]),
+        tips
+    );
+}
+
+#[test]
+fn a_signal_while_git_makes_the_temporary_worktree_removes_it() {
+    let repo = stacked();
+    let tips = repo.git(&["for-each-ref", "refs/heads"]);
+    hook(
+        &repo,
+        "post-checkout",
+        // The hook outlives the signal, so that macOS goes on to deliver it to the others.
+        "trap : INT; kill -INT -$(ps -o pgid= -p $PPID | tr -d ' '); sleep 1",
+    );
+
+    let (_master, terminal) = pseudo_terminal();
+
+    let output = in_a_group(&repo)
+        .arg("--all")
+        .stdin(terminal)
+        .output()
+        .expect("run");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.signal(), Some(libc::SIGINT), "{stdout}");
+    assert!(
+        stdout.contains("skipped one: the run was stopped"),
+        "{stdout}"
+    );
+    assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), tips);
+    let listed = repo.git(&["worktree", "list"]);
+    assert!(!listed.contains("workpot-git-catchup"), "{listed}");
+}
+
+/// `git reset --hard` in the current worktree would reset another branch.
+#[test]
+fn all_prints_a_reset_that_acts_on_the_branch_it_is_said_of() {
+    let repo = stacked();
+    repo.git(&["switch", "-q", "one"]);
+    repo.commit("removed");
+    repo.git(&["push", "-q"]);
+    repo.git(&["switch", "-q", "main"]);
+    let other = repo.dir.path().join("other");
+    repo.git_in(&other, &["fetch", "-q"]);
+    repo.git_in(&other, &["switch", "-q", "one"]);
+    repo.git_in(&other, &["reset", "-q", "--hard", "HEAD^"]);
+    repo.git_in(&other, &["push", "-q", "--force", "origin", "one"]);
+
+    let (_, stdout, stderr) = run(catchup(&repo).args(["--all", "--dry-run"]));
+    assert!(
+        stdout.contains("`git switch 'one' && git reset --hard 'origin/one'`"),
+        "{stdout}{stderr}"
+    );
+
+    let folder = repo.dir.path().join("wt");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        folder.to_str().expect("UTF-8"),
+        "one",
+    ]);
+    let folder = fs::canonicalize(&folder).expect("path");
+    let (_, stdout, stderr) = run(catchup(&repo).arg("--all"));
+    let command = format!("`git -C '{}' reset --hard 'origin/one'`", folder.display());
+    assert!(stdout.contains(&command), "{stdout}{stderr}");
+}
+
+/// `parent` had a commit removed from its upstream, which `child` would publish.
+#[test]
+fn a_push_that_would_publish_what_a_base_had_removed_is_said_and_exits_with_1() {
+    let repo = Fixture::new();
+    for (name, from) in [("parent", "main"), ("child", "parent")] {
+        repo.git(&["switch", "-q", "-c", name, from]);
+        repo.commit(name);
+        repo.git(&["push", "-q", "-u", "origin", name]);
+    }
+    repo.git(&["switch", "-q", "parent"]);
+    repo.commit("removed");
+    repo.git(&["push", "-q", "origin", "parent"]);
+    let root = repo.dir.path();
+    let other = root.join("other");
+    repo.git_in(root, &["clone", "-q", "remote.git", "other"]);
+    repo.git_in(&other, &["switch", "-q", "parent"]);
+    repo.git_in(&other, &["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git_in(&other, &["push", "-q", "--force", "origin", "parent"]);
+    repo.git(&["switch", "-q", "child"]);
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--push"));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let why = "not pushed: commits that were removed from origin/parent, the upstream of parent, would be published with this branch; look, take them out of both, or push by hand";
+    assert_eq!(stdout, format!("child\n  merged parent\n  {why}\n"));
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--push", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let said = report(&stdout);
+    assert_eq!(said["push"]["status"], "not-pushed");
+    assert_eq!(said["push"]["reason"], why);
+    assert_eq!(said["push"]["base"], "parent");
+
+    let (code, stdout, stderr) = run(catchup(&repo).args(["--all", "--push", "--json"]));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let log = repo.git_in(&repo.remote, &["log", "--format=%s", "child"]);
+    assert!(!log.contains("removed"), "{log}");
+}
+
+/// A merge that was killed with its run leaves a change. The user adds one, and the next run keeps
+/// all of it, with the command that removes it.
+#[test]
+fn a_killed_worktree_with_changes_is_kept_and_the_command_that_is_printed_removes_it() {
+    let repo = stacked();
+    hook(
+        &repo,
+        "pre-merge-commit",
+        "git_pid=$(ps -o ppid= -p $PPID); kill -KILL $git_pid $PPID; kill -KILL $$",
+    );
+    let killed = in_a_group(&repo)
+        .arg("--all")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+    assert_eq!(killed.status.signal(), Some(libc::SIGKILL));
+    wait_until_git_has_ended(&repo);
+    fs::remove_file(repo.work.join(".git/hooks/pre-merge-commit")).expect("hook");
+    let listed = repo.git(&["worktree", "list", "--porcelain"]);
+    let left = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .find(|folder| folder.contains("workpot-git-catchup"))
+        .expect("left");
+    fs::write(Path::new(left).join("mine"), "of the user").expect("write");
+
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("skipped one: another worktree"), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(Path::new(left).join("mine")).expect("kept"),
+        "of the user"
+    );
+    let command = format!("git worktree remove --force --force '{left}'");
+    assert!(
+        stderr.contains(&format!("remove it with `{command}`")),
+        "{stderr}"
+    );
+    repo.git(&["worktree", "remove", "--force", "--force", left]);
+    let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
+    assert_eq!(code, 0, "{stdout}{stderr}");
 }

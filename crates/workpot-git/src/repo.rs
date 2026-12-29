@@ -1,6 +1,6 @@
 //! The repository that a command works on.
 
-use crate::unattended::{forbid_questions, git, prepare_git_command, printable};
+use crate::unattended::{forbid_questions, git, git_in, prepare_git_command, printable};
 use crate::{Error, Oid, Result};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -40,6 +40,26 @@ impl Repo {
             start,
             git_dir,
             work_tree,
+            history,
+        })
+    }
+
+    /// The repository of the worktree in `folder`, which is named: `GIT_DIR` and
+    /// `GIT_WORK_TREE` of this process do not count.
+    pub(crate) fn open_at(folder: &Path) -> Result<Self> {
+        let found =
+            text_of(git_in(folder).args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]))?;
+        let (top, git_dir) = found.split_once('\n').unwrap_or_default();
+        // A folder that has lost its `.git` file is taken for what is around it.
+        if std::fs::canonicalize(top)? != std::fs::canonicalize(folder)? {
+            return Err(Error::Git("it is not a worktree any more".to_string()));
+        }
+        let git_dir = PathBuf::from(git_dir.strip_suffix('\n').unwrap_or(git_dir));
+        let history = git2::Repository::open(&git_dir)?;
+        Ok(Self {
+            start: folder.to_path_buf(),
+            git_dir,
+            work_tree: Some(PathBuf::from(top)),
             history,
         })
     }

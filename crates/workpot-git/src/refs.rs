@@ -88,7 +88,10 @@ pub(crate) fn remote_branches(
 }
 
 /// The remote and the branch of a remote-tracking ref. A remote can have a `/` in its name.
-fn split_remote<'a>(refname: &'a str, remotes: &'a [String]) -> Option<(&'a str, &'a str)> {
+pub(crate) fn split_remote<'a>(
+    refname: &'a str,
+    remotes: &'a [String],
+) -> Option<(&'a str, &'a str)> {
     let short = refname.strip_prefix(REMOTES)?;
     remotes
         .iter()

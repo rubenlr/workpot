@@ -13,6 +13,7 @@ use crate::repo::Repo;
 use crate::{Error, Oid, Result};
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Where a step comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +115,29 @@ pub enum Skip {
     NeedsLease {
         upstream: String,
     },
+    /// With `--all`: this branch, or one of them, is built on branches that were not caught up.
+    BuiltOn(Vec<String>),
+    /// These branches are each other's base.
+    EachOthersBase(Vec<String>),
+    /// Git that a run which was killed had started still works on it, in this temporary
+    /// worktree.
+    AtWork(PathBuf),
+    /// Its worktree, in this folder, is locked.
+    Locked(PathBuf),
+    /// Its worktree is not there any more.
+    Missing(PathBuf),
+    /// It needs a temporary worktree, which would not have the submodules.
+    Submodules,
+    /// It needs a temporary worktree, which would not have the hooks in this folder.
+    Hooks(PathBuf),
+    /// No temporary worktree could be made, for this reason.
+    NoWorktree(String),
+    /// Something else moved it, or one of its bases, during the run.
+    Moved(String),
+    /// It could not be judged, for this reason.
+    Unjudged(String),
+    /// The run was stopped before it got here.
+    Stopped,
 }
 
 /// What happens with the push.
@@ -160,9 +184,26 @@ pub enum Push {
     TakenOff {
         remote: String,
     },
+    /// Commits that were removed from the upstream of `base`, which the branch is built on: the
+    /// push would publish them, or copies, on the upstream of the branch.
+    TakenOffBelow {
+        remote: String,
+        base: String,
+        /// Such as `origin/parent`.
+        upstream: String,
+    },
+    /// With `--all`: the push of this branch, which it is built on, did not happen.
+    Held {
+        below: String,
+    },
 }
 
 impl Push {
+    /// Whether the plan has something to send.
+    pub(super) fn pushes(&self) -> bool {
+        matches!(self, Self::To { .. } | Self::Lease { .. })
+    }
+
     /// Whether a push was asked for and does not happen.
     #[must_use]
     pub fn refused(&self) -> bool {
@@ -178,7 +219,7 @@ pub struct Plan {
     /// `None` while a rebase or a bisect has `HEAD` detached.
     pub branch: Option<String>,
     pub start: Oid,
-    /// The branch is left alone, and `steps` is empty.
+    /// The branch is skipped, and `steps` is empty.
     pub skip: Option<Skip>,
     pub steps: Vec<Step>,
     pub notes: Vec<Note>,
@@ -188,7 +229,7 @@ pub struct Plan {
     /// The bases, when they were looked for, and the commands that settle their doubts.
     pub found: Option<Found>,
     pub choices: Vec<Vec<Choice>>,
-    pub(super) simulation: Simulation,
+    pub(super) simulation: Rc<Simulation>,
     /// Whether the run rebases.
     pub rebase: bool,
     /// The commits of the branch that a rebase leaves out, as far as that is known before.
@@ -198,6 +239,9 @@ pub struct Plan {
     pub suggest_rebase: bool,
     /// What a rebase has to keep, or leave out for a reason.
     pub(super) must_keep: Vec<Oid>,
+    /// The commit that the plan expects the branch to end at, which can be a simulated one.
+    /// `None` when a rebase has yet to make it.
+    pub(super) result: Option<Oid>,
     /// What git dropped as empty when the plan was executed.
     pub(super) emptied: RefCell<Vec<LeftOut>>,
 }
@@ -208,6 +252,69 @@ impl Plan {
     #[must_use]
     pub fn emptied(&self) -> Vec<LeftOut> {
         self.emptied.borrow().clone()
+    }
+
+    /// Skip the branch for `skip`: nothing is left to do, and a push that was asked for does
+    /// not happen.
+    pub(super) fn skip_for(&mut self, skip: Skip, push_asked: bool) {
+        self.steps.clear();
+        self.notes.clear();
+        self.left_out.clear();
+        if push_asked {
+            self.push = Push::Skipped;
+        }
+        self.skip = Some(skip);
+    }
+
+    /// The plan of a branch that is skipped before anything of it is looked at.
+    pub(super) fn skipped(given: &Given, branch: &str, start: Oid, skip: Skip, push: bool) -> Self {
+        let mut plan = Self::new(given, Some(branch.to_string()), start);
+        plan.skip_for(skip, push);
+        plan
+    }
+
+    fn new(given: &Given, branch: Option<String>, start: Oid) -> Self {
+        Self {
+            branch,
+            start,
+            skip: None,
+            steps: Vec::new(),
+            notes: Vec::new(),
+            push: Push::NotAsked,
+            upstream_tip: None,
+            found: None,
+            choices: Vec::new(),
+            simulation: Rc::clone(&given.simulation),
+            rebase: given.lease.is_some(),
+            left_out: Vec::new(),
+            suggest_rebase: false,
+            must_keep: Vec::new(),
+            result: None,
+            emptied: RefCell::default(),
+        }
+    }
+}
+
+/// What a plan is made with, besides the session.
+pub(super) struct Given {
+    pub(super) simulation: Rc<Simulation>,
+    /// `Some` for a rebase, with whether the push may force.
+    pub(super) lease: Option<bool>,
+    /// The bases, when they were looked for before, with the commands that settle their doubts.
+    pub(super) bases: Option<(Found, Vec<Vec<Choice>>)>,
+    /// Whether there is a work tree to look at: a branch that has none yet gets a fresh one.
+    pub(super) work_tree: bool,
+}
+
+impl Given {
+    /// For the branch that is checked out, with nothing known before.
+    pub(super) fn here(lease: Option<bool>) -> Result<Self> {
+        Ok(Self {
+            simulation: Rc::new(Simulation::new()?),
+            lease,
+            bases: None,
+            work_tree: true,
+        })
     }
 }
 
@@ -236,6 +343,7 @@ pub(super) struct Planner<'r> {
     result: Sofar,
     /// The remote branches before the fetch.
     pub(super) before: Vec<RemoteBranch>,
+    work_tree: bool,
 }
 
 pub(super) fn make(
@@ -243,8 +351,14 @@ pub(super) fn make(
     branches: &Branches,
     session: Session,
     request: &Request<'_>,
-    lease: Option<bool>,
+    mut given: Given,
 ) -> Result<Plan> {
+    let lease = given.lease;
+    let mut plan = Plan::new(&given, session.branch.clone(), session.head);
+    if let Some((found, choices)) = given.bases.take() {
+        plan.found = Some(found);
+        plan.choices = choices;
+    }
     let mut planner = Planner {
         repo,
         before: session.before.clone(),
@@ -252,23 +366,8 @@ pub(super) fn make(
             tip: session.head,
             has: vec![session.head],
         },
-        plan: Plan {
-            branch: session.branch.clone(),
-            start: session.head,
-            skip: None,
-            steps: Vec::new(),
-            notes: Vec::new(),
-            push: Push::NotAsked,
-            upstream_tip: None,
-            found: None,
-            choices: Vec::new(),
-            simulation: Simulation::new()?,
-            rebase: lease.is_some(),
-            left_out: Vec::new(),
-            suggest_rebase: false,
-            must_keep: Vec::new(),
-            emptied: RefCell::default(),
-        },
+        plan,
+        work_tree: given.work_tree,
     };
     let mut skip = match (session.in_progress, &session.branch) {
         (Some(operation), _) => Some(Skip::InProgress(operation)),
@@ -292,7 +391,9 @@ impl Planner<'_> {
         session: &Session,
         name: &str,
     ) -> Result<Option<Skip>> {
-        if let Some(skip) = self.unclean()? {
+        if self.work_tree
+            && let Some(skip) = self.unclean()?
+        {
             return Ok(Some(skip));
         }
         // The bases are those of the start: the update must not change what is looked for.
@@ -303,7 +404,9 @@ impl Planner<'_> {
             Status::Ambiguous => return Ok(Some(Skip::Ambiguous)),
             Status::Found => {}
         }
-        if let Some(folder) = checks::elsewhere(self.repo, name)? {
+        if self.work_tree
+            && let Some(folder) = checks::elsewhere(self.repo, name)?
+        {
             return Ok(Some(Skip::Elsewhere(folder)));
         }
         if self.plan.rebase
@@ -353,21 +456,31 @@ impl Planner<'_> {
                 Err(refused) => return Ok(Some(refused)),
             },
         }
+        if self.plan.push.pushes()
+            && let Some(refused) = self.taken_off_below(branches, name)?
+        {
+            self.plan.push = refused;
+        }
         Ok(None)
     }
 
     /// The plan, without anything to do when the branch is skipped.
     fn finish(mut self, skip: Option<Skip>, request: &Request<'_>) -> Plan {
-        if skip.is_some() {
-            self.plan.steps.clear();
-            self.plan.notes.clear();
-            self.plan.left_out.clear();
-            if request.push {
-                self.plan.push = Push::Skipped;
-            }
+        if let Some(skip) = skip {
+            self.plan.skip_for(skip, request.push);
         }
-        self.plan.skip = skip;
+        // A rebase that replays commits has no result before it runs.
+        self.plan.result = Some(self.result.tip).filter(|tip| !tip.is_zero());
         self.plan
+    }
+
+    /// What of `incoming` would replace a file that is not tracked.
+    fn blocked(&self, incoming: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        if self.work_tree {
+            checks::in_the_way(self.repo, incoming)
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Changes in the work tree that a merge must not meet.
@@ -380,24 +493,29 @@ impl Planner<'_> {
         Ok((!hidden.is_empty()).then_some(Skip::Hidden(hidden)))
     }
 
-    /// Keep what was found of the bases in the plan, and give the top ones.
+    /// Keep what was found of the bases in the plan, and give the top ones. What was found
+    /// before stands.
     fn look_for_bases(
         &mut self,
         branches: &Branches,
         session: &Session,
         name: &str,
     ) -> Result<(Status, Vec<Base>)> {
-        let mut finder = Finder::new(self.repo, branches)?;
-        finder.remember(&session.before);
-        let found = finder.find(&format!("{HEADS}{name}"), &[])?;
-        let status = found.answer.status();
+        if self.plan.found.is_none() {
+            let mut finder = Finder::new(self.repo, branches)?;
+            finder.remember(&session.before);
+            let found = finder.find(&format!("{HEADS}{name}"), &[])?;
+            self.plan.choices = finder.settle(&found)?;
+            self.plan.found = Some(found);
+        }
+        let Some(found) = &self.plan.found else {
+            return Ok((Status::NoBase, Vec::new()));
+        };
         let bases = match &found.answer {
             Answer::Bases(graph) => graph.top().cloned().collect(),
             _ => Vec::new(),
         };
-        self.plan.choices = finder.settle(&found)?;
-        self.plan.found = Some(found);
-        Ok((status, bases))
+        Ok((found.answer.status(), bases))
     }
 
     fn update(
@@ -506,7 +624,7 @@ impl Planner<'_> {
                 }
                 Merged::Tree(tree) => {
                     let parents = [before, next.commit];
-                    self.result.tip = self.plan.simulation.commit(self.repo, tree, parents)?;
+                    self.result.tip = self.plan.simulation.commit(self.repo, tree, &parents)?;
                     tree
                 }
             }
@@ -515,7 +633,7 @@ impl Planner<'_> {
             .plan
             .simulation
             .added(self.repo, before, self.result.tip)?;
-        let blocked = checks::in_the_way(self.repo, &incoming)?;
+        let blocked = self.blocked(&incoming)?;
         if !blocked.is_empty() {
             return Ok(Some(Skip::InTheWay(blocked)));
         }
@@ -538,7 +656,7 @@ impl Planner<'_> {
             self.plan
                 .simulation
                 .added_by_replay(self.repo, now, next.commit, &replay.commits)?;
-        let blocked = checks::in_the_way(self.repo, &incoming)?;
+        let blocked = self.blocked(&incoming)?;
         if !blocked.is_empty() {
             return Ok(Some(Skip::InTheWay(blocked)));
         }
@@ -615,6 +733,22 @@ impl Planner<'_> {
         } else {
             Push::Diverged { remote }
         })
+    }
+
+    /// The commits that a push would add to an upstream at `theirs`, by what they are before the
+    /// run: those of the start and of what is merged or rebased onto, but not those that a
+    /// rebase leaves out.
+    pub(super) fn to_be_added(&self, theirs: Oid, targets: &[Oid]) -> Result<Vec<Oid>> {
+        let mut walk = self.repo.history().revwalk()?;
+        for &part in self.result.has.iter().chain([&self.plan.start]) {
+            walk.push(part)?;
+        }
+        for &there in targets.iter().chain([&theirs]) {
+            walk.hide(there)?;
+        }
+        let mut added = walk.collect::<std::result::Result<Vec<_>, _>>()?;
+        added.retain(|commit| !self.plan.left_out.iter().any(|out| out.commit == *commit));
+        Ok(added)
     }
 
     /// Whether the branch has `commit`, as far as the plan has brought it.

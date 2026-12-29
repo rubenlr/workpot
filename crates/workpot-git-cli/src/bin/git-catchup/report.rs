@@ -2,24 +2,27 @@
 
 use serde::Serialize;
 use std::io::{self, Write};
+use std::path::Path;
 use workpot_git::Oid;
 use workpot_git::base::{Answer, Choice};
 use workpot_git::catchup::{
-    Failure, LeftOut, Note, Outcome, Plan, Push, Pushed, Restored, Skip, Source, Step, Why,
+    Failure, LeftOut, Note, Outcome, Place, Plan, Push, Pushed, Restored, Skip, Source, Step, Why,
 };
 use workpot_git::fetch::Unfetched;
 use workpot_git::unattended::{printable, printable_line, shown_name};
-use workpot_git_cli::doubts::say_rest;
+use workpot_git_cli::doubts::{has_rest, say_rest};
 use workpot_git_cli::{Problem, print_json, say, short_hash};
 
 /// Of the JSON output.
-const SCHEMA: u32 = 1;
+pub(crate) const SCHEMA: u32 = 1;
 
 pub(crate) struct Report<'a> {
     plan: &'a Plan,
     unfetched: &'a [Unfetched],
     /// `None` for a dry run.
     outcome: Option<&'a Outcome>,
+    /// Of a branch that is not the current one: its worktree, when it has one.
+    elsewhere: Option<Option<&'a Path>>,
 }
 
 impl<'a> Report<'a> {
@@ -32,10 +35,20 @@ impl<'a> Report<'a> {
             plan,
             unfetched,
             outcome,
+            elsewhere: None,
         }
     }
 
-    /// A reader that has enough, such as `head -1`, is no error: the branch is changed by now.
+    /// Of a branch that is worked on in `place`, so that a command in a message acts on it.
+    pub(crate) fn worked_on(mut self, place: Option<&'a Place>) -> Self {
+        self.elsewhere = match place {
+            Some(Place::Worktree(folder)) => Some(Some(folder)),
+            Some(Place::Temporary) => Some(None),
+            Some(Place::Current) | None => None,
+        };
+        self
+    }
+
     pub(crate) fn print(&self, json: bool) -> io::Result<()> {
         self.say_bases();
         let written = if json {
@@ -43,14 +56,11 @@ impl<'a> Report<'a> {
         } else {
             self.write_text()
         };
-        written.or_else(|e| match e.kind() {
-            io::ErrorKind::BrokenPipe => Ok(()),
-            _ => Err(e),
-        })
+        reader_may_leave(written)
     }
 
     /// The doubts and what else there is to say of the bases, on stderr.
-    fn say_bases(&self) {
+    pub(crate) fn say_bases(&self) {
         let Some(found) = &self.plan.found else {
             return;
         };
@@ -72,7 +82,7 @@ impl<'a> Report<'a> {
             .map_or_else(|| "the branch".to_string(), shown_name)
     }
 
-    fn write_text(&self) -> io::Result<()> {
+    pub(crate) fn write_text(&self) -> io::Result<()> {
         let out = &mut io::stdout().lock();
         let branch = self.branch();
         if let Some(skip) = &self.plan.skip {
@@ -168,7 +178,10 @@ impl<'a> Report<'a> {
         if self.plan.suggest_rebase {
             format!("{skip}, or try `git catchup --rebase`")
         } else {
-            skip.to_string()
+            match (self.elsewhere, &self.plan.branch) {
+                (Some(folder), Some(branch)) => skip.message_elsewhere(branch, folder),
+                _ => skip.to_string(),
+            }
         }
     }
 
@@ -178,6 +191,27 @@ impl<'a> Report<'a> {
         let mut all = self.plan.left_out.clone();
         all.extend(self.plan.emptied());
         all
+    }
+
+    /// Whether [`Self::say_bases`] has something to say.
+    pub(crate) fn says_of_bases(&self) -> bool {
+        let noted = |note: &Note| !matches!(note, Note::Contained { .. });
+        let doubted = self.plan.found.as_ref().is_some_and(|found| {
+            !found.unjudged.is_empty()
+                || matches!(&found.answer, Answer::Bases(graph) if has_rest(found, graph))
+        });
+        doubted || self.plan.notes.iter().any(noted)
+    }
+
+    /// The document of one branch of `--all`, which was worked on in `worktree`.
+    pub(crate) fn entry(&self, worktree: Option<String>, kept: Option<String>) -> Document<'_> {
+        Document {
+            schema: None,
+            unfetched: None,
+            worktree: Some(worktree),
+            kept: Some(kept),
+            ..self.document()
+        }
     }
 
     fn document(&self) -> Document<'_> {
@@ -196,7 +230,7 @@ impl<'a> Report<'a> {
         };
         let (push, push_reason) = self.push_status();
         Document {
-            schema: SCHEMA,
+            schema: Some(SCHEMA),
             status,
             branch: plan.branch.as_deref(),
             start: plan.start.to_string(),
@@ -216,6 +250,10 @@ impl<'a> Report<'a> {
             push: Pushing {
                 status: push,
                 reason: push_reason,
+                base: match &plan.push {
+                    Push::TakenOffBelow { base, .. } => Some(base.clone()),
+                    _ => None,
+                },
             },
             left_out: plan.rebase.then(|| {
                 // What did not happen has left nothing out.
@@ -227,14 +265,9 @@ impl<'a> Report<'a> {
                 all.into_iter().map(left_out_entry).collect()
             }),
             settle: plan.choices.iter().flatten().map(settling).collect(),
-            unfetched: self
-                .unfetched
-                .iter()
-                .map(|failed| Problem {
-                    name: &failed.remote,
-                    reason: printable(&failed.reason),
-                })
-                .collect(),
+            unfetched: Some(problems(self.unfetched)),
+            worktree: None,
+            kept: None,
         }
     }
 
@@ -260,6 +293,24 @@ impl<'a> Report<'a> {
             _ => ("not-pushed", why_not()),
         }
     }
+}
+
+/// A reader that has enough, such as `head -1`, is no error: the branches are changed by now.
+pub(crate) fn reader_may_leave(written: io::Result<()>) -> io::Result<()> {
+    written.or_else(|e| match e.kind() {
+        io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    })
+}
+
+pub(crate) fn problems(unfetched: &[Unfetched]) -> Vec<Problem<'_>> {
+    unfetched
+        .iter()
+        .map(|failed| Problem {
+            name: &failed.remote,
+            reason: printable(&failed.reason),
+        })
+        .collect()
 }
 
 fn planned(step: &Step) -> String {
@@ -351,8 +402,10 @@ fn absent<T>(value: &Option<T>) -> bool {
 }
 
 #[derive(Serialize)]
-struct Document<'a> {
-    schema: u32,
+pub(crate) struct Document<'a> {
+    /// Left out, with `unfetched`, of a branch of `--all`, as the document around it has both.
+    #[serde(skip_serializing_if = "absent")]
+    schema: Option<u32>,
     status: &'static str,
     branch: Option<&'a str>,
     start: String,
@@ -366,7 +419,14 @@ struct Document<'a> {
     /// The commits of the branch that are not in the result, only with `--rebase`.
     #[serde(skip_serializing_if = "absent")]
     left_out: Option<Vec<LeftOutEntry>>,
-    unfetched: Vec<Problem<'a>>,
+    #[serde(skip_serializing_if = "absent")]
+    unfetched: Option<Vec<Problem<'a>>>,
+    /// Where the branch was worked on, only of a branch of `--all`.
+    #[serde(skip_serializing_if = "absent")]
+    worktree: Option<Option<String>>,
+    /// A temporary worktree that was not removed, only of a branch of `--all`.
+    #[serde(skip_serializing_if = "absent")]
+    kept: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -419,6 +479,9 @@ struct Failed<'a> {
 struct Pushing {
     status: &'static str,
     reason: Option<String>,
+    /// The branch below, when commits removed from its upstream hold the push back.
+    #[serde(skip_serializing_if = "absent")]
+    base: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -528,5 +591,16 @@ fn reason(skip: &Skip) -> &'static str {
         Skip::Uncertain { .. } => "uncertain-commits",
         Skip::WouldLose { .. } => "would-lose",
         Skip::NeedsLease { .. } => "needs-lease",
+        Skip::BuiltOn(_) => "built-on-skipped",
+        Skip::EachOthersBase(_) => "each-others-base",
+        Skip::AtWork(_) => "still-at-work",
+        Skip::Locked(_) => "locked-worktree",
+        Skip::Missing(_) => "missing-worktree",
+        Skip::Submodules => "submodules",
+        Skip::Hooks(_) => "hooks-not-in-worktree",
+        Skip::NoWorktree(_) => "no-worktree",
+        Skip::Moved(_) => "moved",
+        Skip::Unjudged(_) => "unjudged",
+        Skip::Stopped => "stopped",
     }
 }

@@ -178,7 +178,23 @@ impl FromUpstream<'_> {
         self.commits_taken_off(&self.changes()?, theirs)
     }
 
+    /// Every commit that was taken off the upstream and is neither there now nor on a target,
+    /// whether [`Self::tip`] has it or not.
+    pub(super) fn all_taken_off(&self, theirs: Oid) -> Result<Vec<Oid>> {
+        self.removed_by(&self.changes()?, theirs)
+    }
+
     fn commits_taken_off(&self, changes: &[Change], theirs: Oid) -> Result<Vec<Oid>> {
+        let mut taken = Vec::new();
+        for commit in self.removed_by(changes, theirs)? {
+            if self.repo.contains(self.tip, commit)? {
+                taken.push(commit);
+            }
+        }
+        Ok(taken)
+    }
+
+    fn removed_by(&self, changes: &[Change], theirs: Oid) -> Result<Vec<Oid>> {
         let mut taken = Vec::new();
         for &Change { old, new, pushed } in changes {
             // Without the old tip, nothing local can depend on what it had.
@@ -194,11 +210,7 @@ impl FromUpstream<'_> {
                 }
                 hidden.push(new);
             }
-            for commit in self.walk(&[old], &hidden)? {
-                if self.repo.contains(self.tip, commit)? {
-                    taken.push(commit);
-                }
-            }
+            taken.extend(self.walk(&[old], &hidden)?);
         }
         Ok(taken)
     }

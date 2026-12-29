@@ -1,10 +1,11 @@
 .TH GIT-CATCHUP 1 "" "workpot-git" "Git Manual"
 .SH NAME
-git\-catchup \- update the current branch and merge or rebase it onto its bases
+git\-catchup \- update branches and merge or rebase them onto their bases
 .SH SYNOPSIS
 .B git catchup
 .RB [ \-C
 .IR path ]
+.RB [ \-\-all ]
 .RB [ \-\-push | \-\-no\-fetch ]
 .RB [ \-\-rebase " [" \-\-force\-with\-lease ]]
 .RB [ \-\-dry\-run ]
@@ -34,6 +35,11 @@ SIGHUP, the branch goes back to the commit it started at.
 Nothing that is not committed is overwritten on the way: where that cannot be
 done, the branch is left as it is, and the start commit is printed.
 One run at a time changes a work tree.
+.PP
+With
+.B \-\-all
+it does so for every open branch; see
+.BR "ALL BRANCHES" .
 .SH REBASE
 With
 .B \-\-rebase
@@ -57,7 +63,64 @@ have and the upstream has new commits.
 On a conflict, and when the result is not what replaying the commits gives, for
 example because a hook changed a message, the branch goes back to the commit it
 started at.
+.SH ALL BRANCHES
+.B git catchup \-\-all
+catches up every open local branch, each after all its bases.
+The start, the bases and the fork commits of all of them are recorded before the
+first change.
+When a parent is moved, its child is merged with, or rebased onto, the new tip,
+with the recorded fork commit.
+.PP
+Left out are protected and finished branches, those without commits that have not
+landed, and those whose unlanded commits are all by other authors, compared with
+.BR user.email .
+The commits of its bases do not count: a branch that somebody else started on one
+of yours is left out.
+A commit of theirs that you cherry\-picked or rebased yourself counts as yours.
+.PP
+A branch is skipped, with all that is built on it, when its bases are ambiguous,
+when branches are each other's base, when it conflicts, fails or is skipped for
+any reason above, or when its worktree has changes, is locked or is missing.
+.PP
+A branch that is checked out in a clean worktree is worked on there.
+One without a worktree gets a temporary one in
+.I .git/workpot\-git\-catchup\-worktrees,
+only when there is something to do, and it is removed again.
+It has the tracked files only.
+Hooks run in it,
+.B post\-checkout
+too; a hook that fails there, for example because dependencies are missing, leads
+to the branch being taken back.
+Such a branch is skipped when the repository has submodules, and when a relative
+.B core.hooksPath
+has hooks that a fresh checkout does not have.
+It is skipped as well when git has other settings in the temporary worktree, as with
+.B includeIf
+"gitdir:" or
+.B git config \-\-worktree;
+a dry run cannot see that.
+A temporary worktree is kept, and named, when its branch cannot be taken back.
+When a run is killed while the git that it started goes on, the next run skips that
+branch and says so, until git has ended.
+The next run removes what a crash has left when it is clean and on a branch.
+One with changes or untracked files, or on no branch, is kept and named, with the
+command that removes it, also when git was stopped while it worked there.
+Files that git ignores do not count, and are removed with the worktree.
+When the folder of the temporary worktrees is a link, none is made or removed.
+.PP
+With
+.B \-\-push
+each branch is pushed right after it is caught up, its bases first.
+When a branch is not pushed, what is built on it is not pushed either.
+A branch without an upstream of its own holds nothing back: what is built on it
+is pushed, with the commits that it has of that branch.
+One run with
+.B \-\-all
+at a time works in a repository.
 .SH OPTIONS
+.TP
+.B \-\-all
+Every open local branch, each after its bases.
 .TP
 .BI \-C " path"
 Run as if git was started in
@@ -90,6 +153,11 @@ file that a removed commit added or changed, its deletion or change of mode, a
 line of 12 characters or more that it added to the same text file, or its
 author, author date and message, and neither the upstream nor a target has that.
 Removed work that is written again in another way is not recognised.
+Nor is a branch pushed when the push would publish commits, or copies of them,
+that were removed from the upstream of a local base, or of a base of that one,
+and whose change is neither back there nor on a target.
+The message names the base.
+Only what the reflog of that upstream shows counts.
 .TP
 .B \-\-rebase
 Rebase instead of merging.
@@ -136,7 +204,10 @@ Further targets and protected branches, as for
 The branch is up to date.
 .TP
 .B 1
-It was skipped, a step or the push failed or was not possible, the repository
+With
+.BR \-\-all ,
+a branch was skipped or something failed; 3 and 4 are not used then.
+Otherwise: it was skipped, a step or the push failed or was not possible, the repository
 changed during the run or cannot be judged, or a remote was not fetched.
 .TP
 .B 2

@@ -204,6 +204,43 @@ impl Removed {
     }
 }
 
+/// Whether `tree` has all that `commit` changed: the same entry, the file gone, or every line
+/// that it added.
+fn has_changes(repo: &Repo, tree: &Tree<'_>, changes: &[Change]) -> bool {
+    changes.iter().all(|change| {
+        let now = entry(Some(tree), &change.path);
+        let Some(new) = change.new else {
+            return now.is_none();
+        };
+        if now == Some(new) {
+            return true;
+        }
+        let added = added(repo, change);
+        !added.is_empty()
+            && now.is_some_and(|now| now.mode == new.mode)
+            && added.is_subset(&lines(repo, now))
+    })
+}
+
+/// Those of `removed` whose changes none of the tips `published` has in full: one that was made
+/// again there, as by a rebase or a cherry-pick, is not gone.
+pub(super) fn still_gone(repo: &Repo, removed: &[Oid], published: &[Oid]) -> Result<Vec<Oid>> {
+    let history = repo.history();
+    let trees = published
+        .iter()
+        .map(|&tip| history.find_commit(tip)?.tree())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut gone = Vec::new();
+    for &commit in removed {
+        let changes = changes(repo, &history.find_commit(commit)?)?;
+        let back = !changes.is_empty() && trees.iter().any(|t| has_changes(repo, t, &changes));
+        if !back {
+            gone.push(commit);
+        }
+    }
+    Ok(gone)
+}
+
 /// Whether one of the commits `pushed` carries what one of `removed` added, changed or deleted,
 /// and neither `upstream` nor a target has that now.
 pub(super) fn brought_back(

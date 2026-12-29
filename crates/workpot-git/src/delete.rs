@@ -8,7 +8,6 @@
 
 mod built_on;
 mod kept;
-mod worktrees;
 
 pub use kept::{Builder, Kept};
 
@@ -18,6 +17,7 @@ use crate::refs::HEADS;
 use crate::repo::{Repo, failure, stdout_of};
 use crate::restore::{self, Lost, Setting};
 use crate::unattended::{printable, printable_line};
+use crate::worktree::{self, Worktree};
 use crate::{Error, Oid, Result};
 use std::collections::HashSet;
 use std::process::Output;
@@ -79,7 +79,7 @@ impl<'a> Deleter<'a> {
         if now != Some(branch.tip) {
             return Ok(Some(Kept::Moved { now }));
         }
-        let worktrees = worktrees::list(self.repo)?;
+        let worktrees = worktree::list(self.repo)?;
         if let Some(kept) = self.in_use(&worktrees, &branch.name)? {
             return Ok(Some(kept));
         }
@@ -193,7 +193,7 @@ impl<'a> Deleter<'a> {
     }
 
     /// Whether a worktree has the branch checked out.
-    fn in_use(&self, worktrees: &[worktrees::Worktree], name: &str) -> Result<Option<Kept>> {
+    fn in_use(&self, worktrees: &[Worktree], name: &str) -> Result<Option<Kept>> {
         let refname = format!("{HEADS}{name}");
         // Where the file system ignores case, `git switch FEAT` puts `refs/heads/FEAT` in `HEAD`
         // for the branch `feat`, and git deletes `feat` then.
