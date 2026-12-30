@@ -68,6 +68,7 @@ fn merge_request_to_review_has_all_facts() {
             changes_requested: Some(false),
             own_review: Some(ReviewState::Unreviewed),
             pipeline: Some(PipelineState::Success),
+            pipeline_url: Some("https://git.example.com/acme/platform/-/pipelines/7".into()),
             merge_status: Some(MergeStatus::NotApproved),
             conflicts: Some(false),
             open_discussions: None,
@@ -181,6 +182,26 @@ fn no_pipeline_is_not_an_unknown_one() {
         status("BRAND_NEW"),
         Some(PipelineState::Other("BRAND_NEW".into()))
     );
+}
+
+#[test]
+fn page_of_the_pipeline_is_on_the_host_of_the_merge_request() {
+    let page = |web_url: &str, pipeline: Value| {
+        let node = node_with(json!({ "webUrl": web_url, "headPipeline": pipeline }));
+        read_one(node).pipeline_page()
+    };
+    let web_url = "http://git.example.com:8080/git/acme/platform/-/merge_requests/42";
+    let path = "/git/acme/platform/-/pipelines/7";
+    assert_eq!(
+        page(web_url, json!({ "status": "FAILED", "path": path })),
+        format!("http://git.example.com:8080{path}")
+    );
+    for unusable in [json!(null), json!(""), json!(".evil.example.com/x")] {
+        assert_eq!(
+            page(web_url, json!({ "status": "FAILED", "path": unusable })),
+            format!("{web_url}/pipelines")
+        );
+    }
 }
 
 #[test]

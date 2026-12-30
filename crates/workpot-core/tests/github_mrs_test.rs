@@ -72,6 +72,7 @@ fn pull_request_to_review_has_all_facts() {
             changes_requested: Some(false),
             own_review: Some(ReviewState::Unreviewed),
             pipeline: Some(PipelineState::Success),
+            pipeline_url: None,
             merge_status: Some(MergeStatus::NotApproved),
             conflicts: Some(false),
             open_discussions: Some(false),

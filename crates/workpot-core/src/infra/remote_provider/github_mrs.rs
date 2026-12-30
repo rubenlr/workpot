@@ -60,6 +60,7 @@ impl Dialect for GitHub {
             changes_requested: changes_requested(node, context.is_partial),
             own_review: own_review(node, context),
             pipeline: pipeline(node, context.is_partial),
+            pipeline_url: None,
             merge_status: merge_status(node),
             conflicts: conflicts(node),
             open_discussions: open_discussions(node),

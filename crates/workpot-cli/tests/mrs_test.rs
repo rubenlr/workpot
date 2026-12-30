@@ -313,6 +313,7 @@ fn review_request_reaches_the_notifier_and_one_that_is_missing_is_no_problem() {
     assert!(!status.contains("problems:"), "{status}");
 
     let shown = scene.home.path().join("shown");
+    let shown_path = shown.display().to_string();
     let script = format!(
         "#!/bin/sh\nfor text; do :; done\nprintf '%s' \"$text\" > '{}'\n",
         shown.display()
@@ -333,4 +334,16 @@ fn review_request_reaches_the_notifier_and_one_that_is_missing_is_no_problem() {
         1,
         "{log}"
     );
+
+    if cfg!(target_os = "macos") {
+        let clicked = scene.home.path().join("clicked");
+        let script = script.replace(&*shown_path, &clicked.display().to_string());
+        write_script(&scene.home.path().join("cli/terminal-notifier"), &script);
+        to_review(&[1, 3, 2, 4]);
+        wait_for("the one with a link", || clicked.exists());
+        wait_for("its text", || {
+            fs::read_to_string(&clicked).expect("clicked")
+                == format!("\\https://{HOST}/acme/platform/-/merge_requests/4")
+        });
+    }
 }

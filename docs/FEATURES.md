@@ -140,16 +140,25 @@ The service sends a notification to your desktop when
 - the pipeline of such an MR fails, or
 - somebody asks you for a review.
 
-It says what happened, with the reference, title and project of the MR. MRs from Renovate and Dependabot never cause one.
+It says what happened, with the reference, title and project of the MR. On macOS with `terminal-notifier`, a click on it opens the MR in your browser. For a failed pipeline it opens the pipeline on GitLab and the checks of the pull request on GitHub, and for a summary your list of open MRs on that host. MRs from Renovate and Dependabot never cause one.
 
 - Each change is told once, also when the service restarts. The first answer of a host tells nothing, because nothing in it is news.
 - More than three changes in one answer of a host become one summary. So after some days without the VPN, you get one notification and not twenty.
 - To turn them off, set `enabled = false` under `[notifications]` in `config.toml`. What happens until you turn them on again is not told later.
 - A notification that cannot be shown is not tried again, and neither is one from the moment when the service is killed. `workpot mrs` always has the current state.
 
-**macOS** gets them through `osascript`, so they come from "Script Editor" and not from Workpot. If you see none, look for Script Editor in System Settings > Notifications and allow its notifications there. macOS may not ask you for that, and Workpot cannot notice that they are blocked.
+**macOS** gets them through [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) if it is installed. Workpot does not install it:
 
-**Linux** gets them through `notify-send`, which is in the package `libnotify-bin` on Debian and Ubuntu, and in `libnotify` on most others. On a server without a desktop, `workpot status` says after the first attempt that the notification was not shown. Nothing else is affected, and `enabled = false` stops the attempts.
+```bash
+brew install terminal-notifier
+open -n "$(brew --prefix terminal-notifier)/terminal-notifier.app" --args -message test
+```
+
+macOS asks once whether to allow its notifications. It may refuse without asking until the app was opened, which the second command does. `terminal-notifier -diagnose` shows whether they are allowed. The service needs no restart. If you do not allow them, `workpot status` says after the next attempt that the notification was not shown.
+
+Without `terminal-notifier`, they go through `osascript`. They then come from "Script Editor", and a click opens that app and not the MR. If you see none, look for Script Editor in System Settings > Notifications and allow its notifications there. macOS may not ask you for that, and Workpot cannot notice that they are blocked.
+
+**Linux** gets them without a link, through `notify-send`, which is in the package `libnotify-bin` on Debian and Ubuntu, and in `libnotify` on most others. On a server without a desktop, `workpot status` says after the first attempt that the notification was not shown. Nothing else is affected, and `enabled = false` stops the attempts.
 
 ## Launching
 

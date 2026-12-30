@@ -13,6 +13,7 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use workpot_core::domain::config::RemoteProvider;
 use workpot_core::domain::merge_request::{
     Author, MergeRequestInfo, PipelineState, ReviewState, Roles,
 };
@@ -141,6 +142,13 @@ impl Scene {
         self.desktop.take()
     }
 
+    /// The links of all that was shown since the last call.
+    fn links(&mut self) -> Vec<Option<String>> {
+        self.restart();
+        let asked = std::mem::take(&mut *self.desktop.asked.lock().expect("asked"));
+        asked.into_iter().map(|n| n.url).collect()
+    }
+
     fn state(&self) -> (String, Option<String>) {
         let status = self.service().client().status(HANG).expect("status");
         let told = status.notifications.expect("told");
@@ -220,6 +228,46 @@ fn approval_failed_pipeline_and_review_request_are_told_once() {
     // The service is another one by now.
     scene.poll([approved(1), failed(2), to_review(3)]);
     assert_eq!(scene.shown(), []);
+}
+
+#[test]
+fn click_opens_what_has_happened() {
+    let on = |provider, mut info: MergeRequestInfo| {
+        info.host.provider = provider;
+        info
+    };
+    let page = |rest: &str| Some(format!("https://{HOST}/{rest}"));
+    let tab =
+        |number: u64, tab: &str| page(&format!("acme/platform/-/merge_requests/{number}{tab}"));
+    let pipeline = page("acme/platform/-/pipelines/7");
+    let mut with_page = failed(2);
+    with_page.pipeline_url.clone_from(&pipeline);
+    for (provider, runs, list) in [
+        (
+            RemoteProvider::Gitlab,
+            "/pipelines",
+            "dashboard/merge_requests",
+        ),
+        (RemoteProvider::Github, "/checks", "pulls"),
+    ] {
+        let poll = |scene: &Scene, infos: Vec<MergeRequestInfo>| {
+            scene.poll(infos.into_iter().map(|info| on(provider, info)));
+        };
+        let mut scene = Scene::start();
+        poll(&scene, vec![own(1), own(2), own(3)]);
+
+        let mut infos = vec![approved(1), with_page.clone(), own(3), to_review(4)];
+        poll(&scene, infos.clone());
+        assert_eq!(scene.links(), [tab(1, ""), pipeline.clone(), tab(4, "")]);
+
+        infos[2] = failed(3);
+        poll(&scene, infos.clone());
+        assert_eq!(scene.links(), [tab(3, runs)]);
+
+        infos.extend((5..=8).map(to_review));
+        poll(&scene, infos);
+        assert_eq!(scene.links(), [page(list)]);
+    }
 }
 
 #[test]

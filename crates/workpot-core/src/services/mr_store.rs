@@ -211,6 +211,7 @@ fn merge_request(row: &Row<'_>) -> rusqlite::Result<Option<StoredMergeRequest>> 
         changes_requested: row.get("changes_requested")?,
         own_review: read(row, "own_review")?,
         pipeline: read(row, "pipeline")?,
+        pipeline_url: None,
         merge_status: read(row, "merge_status")?,
         conflicts: row.get("conflicts")?,
         open_discussions: row.get("open_discussions")?,
