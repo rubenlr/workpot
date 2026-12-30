@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use workpot_service::protocol::error_code;
@@ -258,16 +259,20 @@ fn spawn_stop_that_waits(home: &Home) -> Service {
     stop
 }
 
+/// Without the variables that a git hook sets: with them, git would set up the repo that is
+/// committed to once more, and not this one.
+fn init_repo(path: &Path) {
+    let mut git = Command::new("git");
+    workpot_core::infra::git::scrub_git_env(&mut git);
+    let status = git.args(["init", "-q"]).arg(path).status();
+    assert!(status.expect("git").success());
+}
+
 #[test]
 fn names_in_requests_do_not_depend_on_where_the_service_was_started() {
     let home = Home::new();
     let repo = home.path().join("sample");
-    let init = Command::new("git")
-        .arg("init")
-        .arg("-q")
-        .arg(&repo)
-        .status();
-    assert!(init.expect("git").success());
+    init_repo(&repo);
     let child = home
         .command(&["serve"])
         .current_dir(home.path())
@@ -346,8 +351,7 @@ fn low_limit_of_open_files_does_not_limit_what_is_watched() {
     let mut client = Client::connect(&home.socket()).expect("connect");
     for number in 0..REPOS {
         let repo = home.path().join(format!("repo{number}"));
-        let init = Command::new("git").args(["init", "-q"]).arg(&repo).status();
-        assert!(init.expect("git").success());
+        init_repo(&repo);
         let path = client.add_repo(&repo).expect("add").path;
         client
             .set_pinned(path.to_str().expect("utf8"), true)
