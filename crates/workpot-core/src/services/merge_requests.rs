@@ -691,14 +691,16 @@ fn change(
     })
 }
 
-/// A comment changes the times, but nothing else that is known here.
+/// A comment changes the times, but nothing else that is known here. The page of the pipeline is not
+/// stored, so it always differs.
 fn has_same_facts(before: &MergeRequestInfo, after: &MergeRequestInfo) -> bool {
-    let without_times = MergeRequestInfo {
+    let comparable = MergeRequestInfo {
         updated_at: before.updated_at,
         merged_at: before.merged_at,
+        pipeline_url: before.pipeline_url.clone(),
         ..after.clone()
     };
-    *before == without_times
+    *before == comparable
 }
 
 fn news(before: Option<&StoredMergeRequest>, after: &StoredMergeRequest) -> News {

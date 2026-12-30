@@ -24,7 +24,7 @@ The second command keeps the service running and starts it again at login. You c
 
 If such a service is already running, the one from Homebrew waits for it to end. Hand over with `workpot serve --stop`. `workpot status` shows what is running.
 
-For merge requests and remote sources, log in to your hosts with `glab auth login --hostname <host>` or `gh auth login`. The service then asks these hosts for your open merge requests every 90 seconds, and shows [notifications](docs/FEATURES.md#notifications) about them. On macOS you may have to allow these first. Both can be [turned off](SETTINGS.md#merge-request-settings).
+For merge requests and remote sources, log in to your hosts with `glab auth login --hostname <host>` or `gh auth login`. The service then asks these hosts for your open merge requests every 90 seconds, and shows [notifications](docs/FEATURES.md#notifications) about them. On macOS you may have to allow these first, and a click on one opens the merge request only with [`terminal-notifier`](docs/FEATURES.md#notifications). Both can be [turned off](SETTINGS.md#merge-request-settings).
 
 The service writes to `$(brew --prefix)/var/log/workpot.log`. Its `PATH` holds the Homebrew and system directories only, not the ones from your shell profile; see [docs/FEATURES.md](docs/FEATURES.md#service) for what that means for git hooks.
 

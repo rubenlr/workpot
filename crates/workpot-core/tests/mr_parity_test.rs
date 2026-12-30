@@ -291,6 +291,7 @@ fn same_situation_gives_the_same_facts_and_status_on_both_hosts() {
         }
         gitlab.host = github.host.clone();
         gitlab.web_url = github.web_url.clone();
+        gitlab.pipeline_url = github.pipeline_url.clone();
         gitlab.target_project = github.target_project.clone();
         gitlab.source_project = github.source_project.clone();
         assert_eq!(gitlab, github, "{name}");

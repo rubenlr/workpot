@@ -6,7 +6,7 @@ use crate::domain::merge_request::Roles;
 /// The list of GitHub that tells that the user was asked, also when it was a team of theirs.
 pub(super) const REVIEW_REQUESTED: &str = "review";
 
-/// GitLab limits the complexity of a query. This one costs about 240 of the 250 that a normal user
+/// GitLab limits the complexity of a query. This one costs 242 of the 250 that a normal user
 /// has by default, with the page size of `mr_lists`.
 pub(super) static GITLAB: ListQuery = ListQuery {
     text: include_str!("gitlab_open.graphql"),

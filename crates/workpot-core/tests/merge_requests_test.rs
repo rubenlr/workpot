@@ -179,7 +179,10 @@ fn same_answer_again_is_no_change_but_a_new_time() {
     scene.sql("UPDATE merge_requests SET fetched_at = 1");
 
     let commented = changed(1, |mr| mr.updated_at = Some(9_999));
-    for again in [merge_request(1), commented] {
+    let other_pipeline = changed(1, |mr| {
+        mr.pipeline_url = Some(format!("https://{HOST}/acme/platform/-/pipelines/8"));
+    });
+    for again in [merge_request(1), other_pipeline, commented] {
         let refresh = scene.poll(open([again]));
         assert_eq!(refresh.changes, []);
         assert!(!refresh.is_baseline);

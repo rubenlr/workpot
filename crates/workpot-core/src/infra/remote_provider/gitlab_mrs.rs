@@ -47,7 +47,6 @@ impl Dialect for GitLab<'_> {
             },
             number: number(&node["iid"])?,
             title: text(node, "title")?,
-            web_url,
             state: merge_request_state(&text(node, "state")?),
             draft: node["draft"].as_bool(),
             source_branch: text(node, "sourceBranch")?,
@@ -63,6 +62,8 @@ impl Dialect for GitLab<'_> {
             changes_requested: changes_requested(node, merge_status.as_ref()),
             own_review: own_review(node, context.user),
             pipeline: pipeline(node, context.is_partial),
+            pipeline_url: pipeline_url(node, &web_url),
+            web_url,
             conflicts: conflicts(node, merge_status.as_ref()),
             open_discussions: (merge_status == Some(MergeStatus::OpenDiscussions)).then_some(true),
             merge_status,
@@ -146,6 +147,17 @@ fn pipeline(node: &Value, is_partial: bool) -> Option<PipelineState> {
         Value::Null => Some(PipelineState::Absent),
         pipeline => text(pipeline, "status").map(|raw| pipeline_state(&raw)),
     }
+}
+
+/// GitLab gives the path on the host only.
+fn pipeline_url(node: &Value, merge_request: &str) -> Option<String> {
+    let path = text(&node["headPipeline"], "path")?;
+    if !path.starts_with('/') {
+        return None;
+    }
+    let (scheme, rest) = merge_request.split_once("://")?;
+    let (host, _) = rest.split_once('/')?;
+    Some(format!("{scheme}://{host}{path}"))
 }
 
 fn approval(node: &Value) -> Approval {
@@ -277,7 +289,7 @@ mod tests {
         mr_lists::tests::check_optional_fields(
             &mr_queries::GITLAB,
             &[
-                ("headPipeline", 2),
+                ("headPipeline", 3),
                 ("mergeRequestInteraction", 2),
                 ("reviewState", 2),
             ],

@@ -20,7 +20,7 @@ fragment mr on MergeRequest {
   approvedBy(first: $people) { nodes { username } }
   detailedMergeStatus
   conflicts
-  headPipeline { status }
+  headPipeline { status path }
   sourceProject { fullPath webUrl }
   targetProject { fullPath }
   author {

@@ -33,7 +33,7 @@ pub fn node(number: u64) -> Value {
         "approvedBy": { "nodes": [{ "username": "joe" }] },
         "detailedMergeStatus": "NOT_APPROVED",
         "conflicts": false,
-        "headPipeline": { "status": "SUCCESS" },
+        "headPipeline": { "status": "SUCCESS", "path": "/acme/platform/-/pipelines/7" },
         "sourceProject": {
             "fullPath": "acme/platform",
             "webUrl": "https://git.example.com/acme/platform",

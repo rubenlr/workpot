@@ -57,6 +57,7 @@ pub fn merge_request(number: u64) -> MergeRequestInfo {
         changes_requested: Some(false),
         own_review: None,
         pipeline: Some(PipelineState::Success),
+        pipeline_url: None,
         merge_status: Some(MergeStatus::Mergeable),
         conflicts: Some(false),
         open_discussions: None,

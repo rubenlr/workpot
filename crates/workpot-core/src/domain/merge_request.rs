@@ -37,6 +37,9 @@ pub struct MergeRequestInfo {
     /// `None` when the user is no reviewer, or when the host did not say.
     pub own_review: Option<ReviewState>,
     pub pipeline: Option<PipelineState>,
+    /// Page of that pipeline, when the host says. Not stored: only who has just asked the host
+    /// knows it. See [`MergeRequestInfo::pipeline_page`].
+    pub pipeline_url: Option<String>,
     pub merge_status: Option<MergeStatus>,
     /// `None` also while the host has not checked the branch yet.
     pub conflicts: Option<bool>,
@@ -66,6 +69,17 @@ impl MergeRequestInfo {
             RemoteProvider::Github => '#',
         };
         format!("{sign}{}", self.number)
+    }
+
+    /// Where the user sees why the pipeline failed: its own page, or else the list in the MR.
+    pub fn pipeline_page(&self) -> String {
+        let tab = match self.host.provider {
+            RemoteProvider::Gitlab => "pipelines",
+            RemoteProvider::Github => "checks",
+        };
+        self.pipeline_url
+            .clone()
+            .unwrap_or_else(|| format!("{}/{tab}", self.web_url))
     }
 
     pub fn key(&self) -> MergeRequestKey {

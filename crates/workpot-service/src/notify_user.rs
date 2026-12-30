@@ -12,6 +12,7 @@ use crate::server::Shared;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
+use workpot_core::domain::config::{RemoteHost, RemoteProvider};
 use workpot_core::domain::merge_request::MergeRequestInfo;
 use workpot_core::infra::desktop::{Notification, Notifier, NotifierError};
 use workpot_core::printable_line;
@@ -189,6 +190,14 @@ impl News {
                 }
         })
     }
+
+    /// Where the user sees what has happened.
+    fn page(self, info: &MergeRequestInfo) -> String {
+        match self {
+            Self::Approved | Self::ReviewRequested => info.web_url.clone(),
+            Self::PipelineFailed => info.pipeline_page(),
+        }
+    }
 }
 
 impl fmt::Display for News {
@@ -221,6 +230,7 @@ fn notifications(host: &str, refresh: &HostRefresh) -> Vec<Notification> {
                 shorten(&info.title, MAX_TITLE_CHARS),
                 shorten(&info.target_project.path, MAX_NAME_CHARS)
             ),
+            url: Some(kind.page(info)),
         })
         .collect()
 }
@@ -240,7 +250,17 @@ fn summary(host: &str, news: &[(News, &MergeRequestInfo)]) -> Notification {
             shorten(host, MAX_NAME_CHARS)
         ),
         body: format!("{}. See workpot mrs", counts.join(", ")),
+        url: news.first().map(|(_, info)| list_page(&info.host)),
     }
+}
+
+/// Where the host lists the open MRs of the user.
+fn list_page(host: &RemoteHost) -> String {
+    let path = match host.provider {
+        RemoteProvider::Gitlab => "dashboard/merge_requests",
+        RemoteProvider::Github => "pulls",
+    };
+    format!("https://{}/{path}", host.host)
 }
 
 /// Text from a host, on one line and safe to show.
