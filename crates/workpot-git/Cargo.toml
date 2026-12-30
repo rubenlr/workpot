@@ -10,7 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-git2 = { version = "0.21", features = ["vendored-libgit2"] }
+git2 = { version = "0.22", features = ["vendored-libgit2"] }
 globset = "0.4.18"
 log = "0.4"
 rustix = { version = "1.1", features = ["process"] }
