@@ -47,6 +47,8 @@ just precommit   # release build, format with fixes, then format check and clipp
 just test        # all tests of all crates (alias: just try)
 ```
 
+Tests run with [cargo-nextest](https://nexte.st), which `mise install` provides; its settings are in `.config/nextest.toml`. It runs the tests of all binaries at the same time, each test in a process of its own. Run one test with `cargo nextest run -p workpot-core <part of its name>`.
+
 Or one by one:
 
 ```bash
@@ -61,7 +63,7 @@ CI enforces the jobs in `.github/workflows/ci.yml`:
 | Job             | What it does                                                                                                          |
 | --------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `code-quality`  | `cargo fmt --check`, clippy with warnings as errors, and the results of clippy and Scorecard for code scanning        |
-| `test`          | `cargo test --workspace --all-targets` on Ubuntu                                                                      |
+| `test`          | `cargo nextest run --workspace --all-targets` on Ubuntu                                                               |
 | `coverage`      | Test coverage of all crates                                                                                           |
 | `sonarcloud`    | SonarCloud scan with that coverage. Fails when the quality gate fails                                                 |
 

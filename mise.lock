@@ -2,6 +2,22 @@
 
 lockfile_version = 5
 
+[[tools."aqua:nextest-rs/nextest/cargo-nextest"]]
+version = "0.9.155"
+backend = "aqua:nextest-rs/nextest/cargo-nextest"
+specifiers = ["0.9"]
+
+[tools."aqua:nextest-rs/nextest/cargo-nextest"."platforms.linux-x64"]
+checksum = "sha256:57a03a92e0777006803c182d1008645f63970ee1a6ccba205f06ae9971d3ded3"
+checksum_source = "mise-versions"
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.155/cargo-nextest-0.9.155-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/968468511"
+
+[tools."aqua:nextest-rs/nextest/cargo-nextest"."platforms.macos-arm64"]
+checksum = "sha256:af610191a52cf5a939385b49f5bdb2eea2800235a19ec71ea2a0e4e34fe0fec2"
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.155/cargo-nextest-0.9.155-universal-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/968485188"
+
 [[tools."aqua:psastras/sarif-rs/clippy-sarif"]]
 version = "0.8.0"
 backend = "aqua:psastras/sarif-rs/clippy-sarif"

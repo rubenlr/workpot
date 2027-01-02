@@ -1,0 +1,35 @@
+# Settings of `cargo nextest run`, the test runner of this project. https://nexte.st/docs/configuration/
+# Nextest runs each test in a process of its own, and the tests of all binaries at the same time.
+
+# Setup scripts are still experimental in nextest. mise.lock pins the version that reads this.
+experimental = ["setup-scripts"]
+
+# On macOS, `git` is usually `/usr/bin/git`, which looks up the real git at every call. That is about
+# 25 ms for each of the many calls of the tests, so the tests get the real one on their PATH. A git
+# of your own, such as one from Homebrew, stays.
+[scripts.setup.direct-git]
+command = ["sh", "-c", 'if [ "$(command -v git)" = /usr/bin/git ]; then git=$(xcrun -f git) && echo "PATH=${git%/*}:$PATH" >> "$NEXTEST_ENV"; fi']
+
+[profile.default]
+# List only what needs attention: failures, slow tests and the summary.
+status-level = "slow"
+final-status-level = "slow"
+# A test that hangs is stopped after ten minutes. A busy machine makes the long tests take several.
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.default.scripts]]
+platform = { host = 'cfg(target_os = "macos")' }
+filter = "all()"
+setup = "direct-git"
+
+# The random history tests are the longest ones and run several threads of `git` each. They start
+# first, so that none of them is left to run alone at the end, and they count as more than one test.
+[[profile.default.overrides]]
+filter = "binary(/_random_test$/)"
+priority = 50
+threads-required = 4
+
+# Used by CI: run every test, so that one run shows every failure.
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"

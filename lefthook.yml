@@ -18,7 +18,7 @@ pre-commit:
       run: cargo clippy --workspace --all-targets --quiet -- -D warnings
     - name: cargo-test
       glob: "*.rs"
-      run: cargo test --workspace --all-targets --quiet
+      run: cargo nextest run --workspace --all-targets --cargo-quiet
 
 pre-push:
   jobs:
@@ -39,4 +39,4 @@ pre-push:
           - name: clippy
             run: cargo clippy --workspace --all-targets --quiet -- -D warnings
           - name: cargo-test
-            run: cargo test --workspace --all-targets --quiet
+            run: cargo nextest run --workspace --all-targets --cargo-quiet

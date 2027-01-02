@@ -81,7 +81,7 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 
 - **Language:** Rust 1.100 (edition 2024)
 - **Crates:** `workpot-git`, `workpot-core`, `workpot-service`, `workpot-cli`
-- **Test runner:** `cargo test`; coverage with `cargo-llvm-cov`
+- **Test runner:** `cargo nextest` (`.config/nextest.toml`); coverage with `cargo-llvm-cov`
 - **Build tools:** Cargo workspace, `just` recipes, `lefthook` git hooks (`lefthook.yml`), tools pinned by `mise` (`mise.toml`; Rust in `rust-toolchain.toml`)
 
 ### Test layout
@@ -95,8 +95,8 @@ Do not add: cloud sync, periodic scans of the whole disk, an async runtime in th
 
 | Scope                      | Command                                                                                 |
 | -------------------------- | --------------------------------------------------------------------------------------- |
-| Everything                 | `just test` (`cargo test --workspace --all-targets`)                                    |
-| One crate                  | `cargo test -p workpot-core --all-targets`                                              |
+| Everything                 | `just test` (`cargo nextest run --workspace --all-targets`)                             |
+| One crate                  | `cargo nextest run -p workpot-core --all-targets`                                       |
 | Format and lint            | `just fmt-check`                                                                        |
 | Coverage (local)           | `just coverage`, writes `lcov-rust.info`                                                |
 | Pre-commit (changed files) | `lefthook run pre-commit`: format and re-stage, then clippy and all tests               |
