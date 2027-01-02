@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// How git is run.
 pub struct Runner<'a> {
@@ -149,7 +149,7 @@ pub(super) fn shown(
     mut command: Command,
     show: &mut dyn FnMut(&str),
     held: Option<&Path>,
-) -> Result<bool> {
+) -> Result<ExitStatus> {
     let mut output = match held {
         Some(path) => {
             let file = File::options().read(true).append(true).open(path)?;
@@ -173,7 +173,7 @@ pub(super) fn shown(
     if !printed.is_empty() {
         show(&printed);
     }
-    Ok(status.success())
+    Ok(status)
 }
 
 /// One run at a time changes a work tree. The system drops the lock with the process.
@@ -544,7 +544,7 @@ impl Run<'_, '_, '_> {
     }
 
     fn shown(&mut self, command: Command) -> Result<bool> {
-        shown(command, &mut *self.runner.show, self.held)
+        Ok(shown(command, &mut *self.runner.show, self.held)?.success())
     }
 
     /// Git that fails in the middle of a checkout, such as for a filter that does, leaves files

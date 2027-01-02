@@ -8,6 +8,9 @@ use super::select::Candidate;
 use super::{All, Branch, Place};
 use crate::repo::Repo;
 use crate::{Error, Result};
+use rustix::process::Signal;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 
 impl All<'_, '_> {
     pub(super) fn execute(
@@ -69,11 +72,13 @@ impl All<'_, '_> {
             said = printed.to_string();
             (runner.show)(printed);
         };
-        let made = shown(command, &mut show, Some(&busy));
-        // Ctrl-C ends `git worktree add` too: that is no fault of the branch.
-        let stopped = (runner.stop)();
-        let opened = made.and_then(|made| {
-            if !made {
+        let ended = shown(command, &mut show, Some(&busy));
+        // Ctrl-C ends `git worktree add` too: that is no fault of the branch. At a terminal git
+        // can be gone before the signal has reached this process, so how git ended counts too.
+        let stopped =
+            (runner.stop)() || (runner.at_terminal && ended.as_ref().is_ok_and(interrupted));
+        let opened = ended.and_then(|ended| {
+            if !ended.success() {
                 let why = said.lines().last().unwrap_or("git worktree add failed");
                 return Err(Error::Git(why.to_string()));
             }
@@ -123,6 +128,15 @@ impl All<'_, '_> {
         }
         Ok(None)
     }
+}
+
+/// Whether a signal that asks a run to stop ended git.
+fn interrupted(ended: &ExitStatus) -> bool {
+    ended.signal().is_some_and(|signal| {
+        [Signal::INT, Signal::TERM, Signal::HUP]
+            .iter()
+            .any(|stop| stop.as_raw() == signal)
+    })
 }
 
 /// Every setting in force, but those that say where a worktree is.

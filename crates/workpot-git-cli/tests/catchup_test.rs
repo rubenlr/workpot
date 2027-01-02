@@ -1321,6 +1321,29 @@ fn a_signal_while_git_makes_the_temporary_worktree_removes_it() {
     assert!(!listed.contains("workpot-git-catchup"), "{listed}");
 }
 
+/// Under load Ctrl-C can end git before it reaches the command. Here it reaches git alone.
+#[test]
+fn a_temporary_worktree_that_ctrl_c_ended_counts_as_stopped_before_the_signal_arrives() {
+    let repo = stacked();
+    hook(&repo, "post-checkout", "kill -INT $PPID");
+
+    let (_master, terminal) = pseudo_terminal();
+
+    let output = in_a_group(&repo)
+        .arg("--all")
+        .stdin(terminal)
+        .output()
+        .expect("run");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("skipped one: the run was stopped"),
+        "{stdout}"
+    );
+    let listed = repo.git(&["worktree", "list"]);
+    assert!(!listed.contains("workpot-git-catchup"), "{listed}");
+}
+
 /// `git reset --hard` in the current worktree would reset another branch.
 #[test]
 fn all_prints_a_reset_that_acts_on_the_branch_it_is_said_of() {
