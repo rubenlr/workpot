@@ -33,7 +33,7 @@ fmt-check:
 # All tests of all crates. CI runs the same on Linux only, so run it on a Mac before a push.
 test:
     {{cargo}} fetch
-    {{cargo}} test --workspace --all-targets -q
+    {{cargo}} nextest run --workspace --all-targets
 
 alias try := test
 
@@ -42,7 +42,7 @@ fix: fmt-fix
 alias fmt := fmt-fix
 
 coverage:
-    {{cargo}} llvm-cov test -q --workspace --all-targets --lcov --output-path lcov-rust.info
+    {{cargo}} llvm-cov nextest --workspace --all-targets --lcov --output-path lcov-rust.info
 
 # Before a push: release build + fmt/clippy (CI `code-quality` on Ubuntu). Tests: `just test`.
 pre: build fix fmt-check

@@ -84,14 +84,14 @@ jobs:
       - name: Install tools
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          install_args: rust
+          install_args: rust aqua:nextest-rs/nextest/cargo-nextest
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
           shared-key: ci
           key: ubuntu-latest
       - name: Test
-        run: cargo test --workspace --all-targets
+        run: cargo nextest run --workspace --all-targets --profile ci
 
   coverage:
     name: coverage
@@ -101,7 +101,7 @@ jobs:
       - name: Install tools
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          install_args: rust aqua:taiki-e/cargo-llvm-cov
+          install_args: rust aqua:taiki-e/cargo-llvm-cov aqua:nextest-rs/nextest/cargo-nextest
       - name: Restore Rust cache
         uses: ./.github/actions/rust-cache
         with:
@@ -110,7 +110,7 @@ jobs:
       - name: Fetch dependencies
         run: cargo fetch
       - name: Rust test coverage
-        run: cargo llvm-cov test --workspace --lcov --output-path lcov-rust.info
+        run: cargo llvm-cov nextest --workspace --profile ci --lcov --output-path lcov-rust.info
       - name: Upload Rust coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -12,6 +12,8 @@ just = "1.60"
 lefthook = "2.3"
 gh = "2"
 "aqua:taiki-e/cargo-llvm-cov" = "0.9"
+# Test runner (.config/nextest.toml)
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9"
 # Clippy results for GitHub code scanning (CI)
 "aqua:psastras/sarif-rs/clippy-sarif" = "0.8"
 "aqua:psastras/sarif-rs/sarif-fmt" = "0.8"
