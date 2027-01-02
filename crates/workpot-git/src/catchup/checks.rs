@@ -1,5 +1,6 @@
 //! The state of the work tree, and the files that a merge or the way back would overwrite.
 
+use super::file_list::{DiffTotals, NAMED};
 use crate::refs::HEADS;
 use crate::repo::{Repo, failure, stdout_of};
 use crate::unattended::printable_line;
@@ -147,6 +148,62 @@ pub(super) fn changed(repo: &Repo) -> Result<Vec<PathBuf>> {
         .filter_map(|entry| entry.get(3..))
         .map(|path| PathBuf::from(OsStr::from_bytes(path)))
         .collect())
+}
+
+/// What `git diff` counts of the changes, when there are more files than a message names. A
+/// count that git cannot give is no reason to fail: the files are still counted.
+pub(super) fn totals_of_many(repo: &Repo, changed: &[PathBuf]) -> Option<DiffTotals> {
+    if changed.len() <= NAMED {
+        return None;
+    }
+    let mut command = git_at_top(repo);
+    command.args([
+        "diff",
+        "HEAD",
+        "--raw",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=dirty",
+    ]);
+    match stdout_of(&mut command) {
+        Ok(printed) => Some(totals(&printed)),
+        Err(e) => {
+            log::warn!("cannot count the changes: {e}");
+            None
+        }
+    }
+}
+
+/// Of `git diff --raw --numstat -z`: `:<modes> <objects> <status>` and then the path, for each
+/// file, and after them `<added>\t<removed>\t<path>`, with `-` for a binary file.
+fn totals(printed: &[u8]) -> DiffTotals {
+    let mut totals = DiffTotals::default();
+    let mut fields = printed.split(|byte| *byte == 0);
+    while let Some(field) = fields.next() {
+        if field.first() == Some(&b':') {
+            totals.files += 1;
+            match field.last() {
+                Some(b'A') => totals.added_files += 1,
+                Some(b'D') => totals.removed_files += 1,
+                _ => {}
+            }
+            // The path, which may look like anything.
+            fields.next();
+            continue;
+        }
+        let mut counts = field.split(|byte| *byte == b'\t').map(|count| {
+            std::str::from_utf8(count)
+                .ok()
+                .and_then(|count| count.parse::<u64>().ok())
+                .unwrap_or(0)
+        });
+        totals.added_lines += counts.next().unwrap_or(0);
+        totals.removed_lines += counts.next().unwrap_or(0);
+    }
+    totals
 }
 
 /// The files whose changes git does not look at: `--assume-unchanged` and `--skip-worktree`. In a

@@ -347,6 +347,13 @@ Untracked files that no merge touches are no hindrance.
 
 The command stops with a message in a bare repository (run it in one of its worktrees), without `user.name` or `user.email`, and where the repository cannot be judged (see [exit codes](#exit-codes)). Without `--all` it also stops on a detached `HEAD` and on a branch without commits.
 
+A message that names files lists up to 10 of them under their folders. A folder of more than three parts is shortened in the middle, such as `app/src/…/logging/`. More files than that are only counted. For changes that are not committed, the counts and lines are those of `git diff HEAD`, with added green and removed red when `color.ui` allows colours and `NO_COLOR` is not set:
+
+```text
+skipped feat: there are changes that are not committed; commit or stash them first:
+  23 files: 4 added, 2 removed, 17 changed; +310 -95 lines
+```
+
 ### Back to the start
 
 When the repository changes between the look and the run, for example by a commit from another terminal, nothing is done, and the output says so.
@@ -395,7 +402,9 @@ What the reflogs do not tell stays unseen:
 
 ```text
 $ git catchup --all
-skipped search: merging origin/main has conflicts in src/query.rs; merge it yourself to resolve them
+skipped search: merging origin/main has conflicts; merge it yourself to resolve them:
+  src/
+    query.rs
 skipped search-ui: it is built on search, which was not caught up
 parser
   merged origin/main

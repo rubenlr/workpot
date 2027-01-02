@@ -78,14 +78,37 @@ fn run(args: &Args) -> anyhow::Result<ExitCode> {
         session.plan(&repo, branches, &request)?
     };
     if args.dry_run {
-        Report::new(&plan, unfetched, None).print(args.json)?;
+        Report::new(&plan, unfetched, None)
+            .coloured(coloured(&repo))
+            .print(args.json)?;
         return Ok(exit_code(&plan, None, unfetched));
     }
     uninterrupted(fetched.at_terminal, |runner| {
         let outcome = execute(&repo, &plan, runner);
-        Report::new(&plan, unfetched, Some(&outcome)).print(args.json)?;
+        Report::new(&plan, unfetched, Some(&outcome))
+            .coloured(coloured(&repo))
+            .print(args.json)?;
         Ok(exit_code(&plan, Some(&outcome), unfetched))
     })?
+}
+
+/// Whether to colour what goes to stdout: as the settings of git say, and not with `NO_COLOR`.
+fn coloured(repo: &Repo) -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    let terminal = io::stdout().is_terminal().to_string();
+    let asked = repo
+        .git()
+        .args(["config", "--get-colorbool", "color.ui", &terminal])
+        .output();
+    match asked {
+        Ok(output) => output.stdout.trim_ascii() == b"true",
+        Err(e) => {
+            log::warn!("cannot ask git about colours: {e}");
+            false
+        }
+    }
 }
 
 /// What both runs know before they plan.

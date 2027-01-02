@@ -424,7 +424,7 @@ impl History {
                         Skip::Removed { .. } => "removed",
                         Skip::Conflict { .. } => "conflict",
                         Skip::InTheWay(_) => "in the way",
-                        Skip::Changed(_) => "changed",
+                        Skip::Changed { .. } => "changed",
                         Skip::Rewritten { .. } => "rewritten",
                         Skip::Ambiguous => "ambiguous",
                         _ => "skipped",

@@ -342,7 +342,13 @@ fn changed_and_staged_files_skip_the_branch() {
             fixture.git(&["add", "mine"]);
         }
 
-        assert_eq!(skipped(&fixture), Skip::Changed(vec!["mine".into()]));
+        assert_eq!(
+            skipped(&fixture),
+            Skip::Changed {
+                paths: vec!["mine".into()],
+                totals: None
+            }
+        );
         assert_eq!(read(&fixture, "mine"), "changed");
     }
 }

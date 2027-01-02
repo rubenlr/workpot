@@ -23,6 +23,8 @@ pub(crate) struct Report<'a> {
     outcome: Option<&'a Outcome>,
     /// Of a branch that is not the current one: its worktree, when it has one.
     elsewhere: Option<Option<&'a Path>>,
+    /// Whether the text for a terminal is coloured.
+    color: bool,
 }
 
 impl<'a> Report<'a> {
@@ -36,7 +38,14 @@ impl<'a> Report<'a> {
             unfetched,
             outcome,
             elsewhere: None,
+            color: false,
         }
+    }
+
+    /// With colours in the text, not in the JSON.
+    pub(crate) fn coloured(mut self, color: bool) -> Self {
+        self.color = color;
+        self
     }
 
     /// Of a branch that is worked on in `place`, so that a command in a message acts on it.
@@ -86,7 +95,8 @@ impl<'a> Report<'a> {
         let out = &mut io::stdout().lock();
         let branch = self.branch();
         if let Some(skip) = &self.plan.skip {
-            return writeln!(out, "skipped {branch}: {}", self.skip_message(skip));
+            let message = self.skip_message(skip, self.color);
+            return writeln!(out, "skipped {branch}: {message}");
         }
         match self.outcome {
             None => self.write_planned(out, &branch),
@@ -114,7 +124,8 @@ impl<'a> Report<'a> {
                 writeln!(
                     out,
                     "failed {branch}{with}: {}",
-                    printable_line(&failure.why)
+                    // It names files on lines of their own.
+                    printable(&failure.why)
                 )?;
                 write_restored(out, &failure.restored, self.plan)
             }
@@ -174,14 +185,12 @@ impl<'a> Report<'a> {
         }
     }
 
-    fn skip_message(&self, skip: &Skip) -> String {
-        if self.plan.suggest_rebase {
-            format!("{skip}, or try `git catchup --rebase`")
-        } else {
-            match (self.elsewhere, &self.plan.branch) {
-                (Some(folder), Some(branch)) => skip.message_elsewhere(branch, folder),
-                _ => skip.to_string(),
+    fn skip_message(&self, skip: &Skip, color: bool) -> String {
+        match (skip, self.elsewhere, &self.plan.branch) {
+            (Skip::Removed { .. }, Some(folder), Some(branch)) => {
+                skip.message_elsewhere(branch, folder)
             }
+            _ => skip.message_with(self.plan.suggest_rebase, color),
         }
     }
 
@@ -244,7 +253,7 @@ impl<'a> Report<'a> {
             notes: plan.notes.iter().map(noted).collect(),
             skipped: plan.skip.as_ref().map(|skip| Skipped {
                 reason: reason(skip),
-                message: self.skip_message(skip),
+                message: self.skip_message(skip, false),
             }),
             failure: failure.map(failed),
             push: Pushing {
@@ -573,7 +582,7 @@ fn settling(choice: &Choice) -> Settling<'_> {
 fn reason(skip: &Skip) -> &'static str {
     match skip {
         Skip::InProgress(_) => "in-progress",
-        Skip::Changed(_) => "changed",
+        Skip::Changed { .. } => "changed",
         Skip::Hidden(_) => "hidden-changes",
         Skip::Protected => "protected",
         Skip::NoBase => "no-base",

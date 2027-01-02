@@ -723,7 +723,7 @@ impl History {
             let end = match (&branch.skip, &branch.outcome) {
                 (Some(Skip::BuiltOn(_)), _) => "built on skipped",
                 (Some(Skip::Conflict { .. }), _) => "conflict",
-                (Some(Skip::Changed(_)), _) => "changed",
+                (Some(Skip::Changed { .. }), _) => "changed",
                 (Some(Skip::Locked(_)), _) => "locked",
                 (Some(Skip::Missing(_)), _) => "missing",
                 (Some(Skip::Removed { .. }), _) => "removed",

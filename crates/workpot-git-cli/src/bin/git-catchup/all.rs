@@ -20,7 +20,7 @@ pub(crate) fn run(args: &Args, repo: &Repo) -> anyhow::Result<ExitCode> {
     let branches = &fetched.branches;
     let request = fetched.request(args);
     let lease = args.rebase.then_some(args.force_with_lease);
-    let mut said = Said::new(args.json, &fetched.unfetched);
+    let mut said = Said::new(args.json, &fetched.unfetched, super::coloured(repo));
     if args.dry_run {
         if args.rebase {
             say(
@@ -58,12 +58,14 @@ struct Said<'a> {
     failed: bool,
     /// Why writing to stdout failed, the first time.
     broken: Option<io::Error>,
+    color: bool,
 }
 
 impl<'a> Said<'a> {
-    fn new(json: bool, unfetched: &'a [Unfetched]) -> Self {
+    fn new(json: bool, unfetched: &'a [Unfetched], color: bool) -> Self {
         Self {
             json,
+            color,
             unfetched,
             up_to_date: Vec::new(),
             documents: Vec::new(),
@@ -75,6 +77,7 @@ impl<'a> Said<'a> {
     /// The run goes on whatever can be written of it.
     fn branch(&mut self, branch: &Branch) {
         let report = Report::new(&branch.plan, self.unfetched, branch.outcome.as_ref())
+            .coloured(self.color)
             .worked_on(branch.place.as_ref());
         self.failed |= failed(branch);
         if report.says_of_bases() {

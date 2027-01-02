@@ -1,6 +1,7 @@
 //! Does what a plan says.
 
 use super::checks::{self, KEEP_SUBMODULES, at_top};
+use super::file_list::file_list;
 use super::own;
 use super::plan::{Plan, Push, Source, Step};
 use super::rebase::{LeftOut, Why, subject};
@@ -292,7 +293,7 @@ impl Run<'_, '_, '_> {
                         at = now;
                         (why, None)
                     }
-                    Err(e) => (e.to_string(), Some(attempt)),
+                    Err(e) => (printable_line(&e.to_string()), Some(attempt)),
                 }
             };
             return Err(Box::new(Halt {
@@ -387,7 +388,7 @@ impl Run<'_, '_, '_> {
                 return Ok(Ran::Rejected { at: now, why });
             }
             Err(e) => {
-                let why = format!("the result cannot be checked: {e}");
+                let why = printable_line(&format!("the result cannot be checked: {e}"));
                 return Ok(Ran::Rejected { at: now, why });
             }
         };
@@ -402,7 +403,11 @@ impl Run<'_, '_, '_> {
             "git rebase failed".to_string()
         } else {
             let paths: Vec<_> = conflicts.iter().map(|p| p.to_string_lossy()).collect();
-            format!("git rebase has conflicts in {}", paths.join(", "))
+            // Further in than the lines of how it was put back, which follow.
+            format!(
+                "git rebase has conflicts:{}",
+                file_list(&paths, None, 4, false)
+            )
         }))
     }
 
@@ -434,7 +439,7 @@ impl Run<'_, '_, '_> {
     fn wrong(&self, wrong: &Wrong) -> Result<String> {
         Ok(match wrong {
             Wrong::Commit(commit) => {
-                let subject = subject(self.repo, *commit)?;
+                let subject = printable_line(&subject(self.repo, *commit)?);
                 format!(
                     "the rebase did not keep {commit} ({subject}) as it was: a hook, a setting, a merge driver or an attribute changed it, or it cannot be checked"
                 )
@@ -461,7 +466,7 @@ impl Run<'_, '_, '_> {
         let why = match lost() {
             Ok(None) => return Ok(()),
             Ok(Some(commit)) => format!("{commit} would not be in the result"),
-            Err(e) => format!("the result cannot be checked: {e}"),
+            Err(e) => printable_line(&format!("the result cannot be checked: {e}")),
         };
         Err(Box::new(Halt {
             with: None,
