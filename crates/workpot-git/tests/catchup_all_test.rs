@@ -539,7 +539,7 @@ fn the_current_branch_is_worked_on_in_place_and_skipped_with_changes() {
 
     let ran = run(&fixture, MERGE);
 
-    assert!(matches!(ran.skip("one"), Skip::Changed(_)));
+    assert!(matches!(ran.skip("one"), Skip::Changed { .. }));
     assert!(matches!(ran.skip("two"), Skip::BuiltOn(_)));
     assert!(matches!(ran.skip("three"), Skip::BuiltOn(_)));
     assert_eq!(state(&fixture), before);
@@ -602,7 +602,7 @@ fn a_worktree_with_changes_or_an_operation_locked_or_missing_is_left() {
 
     let ran = run(&fixture, MERGE);
 
-    assert!(matches!(ran.skip("changed"), Skip::Changed(_)));
+    assert!(matches!(ran.skip("changed"), Skip::Changed { .. }));
     assert_eq!(ran.skip("locked"), &Skip::Locked(locked));
     assert_eq!(ran.skip("missing"), &Skip::Missing(missing));
     assert_eq!(ran.skip("rebasing"), &Skip::Elsewhere(rebasing));

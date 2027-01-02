@@ -1,32 +1,20 @@
 //! What is said of a branch that is skipped, and of a push that does not happen.
 
+use super::file_list::file_list;
 use super::plan::{Note, Push, Skip};
 use super::rebase::{Listed, Why};
 use crate::restore::word;
 use crate::unattended::{printable_line, shown_name};
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// How many paths are named before the rest is only counted.
-const NAMED: usize = 3;
+/// How far the files of a message are set in.
+const INDENT: usize = 2;
 
 /// How much of a commit id is shown.
 const SHORT_ID: usize = 10;
-
-fn listed<T: AsRef<str>>(all: &[T]) -> String {
-    let named: Vec<String> = all
-        .iter()
-        .take(NAMED)
-        .map(|one| printable_line(one.as_ref()))
-        .collect();
-    let more = all.len() - named.len();
-    if more == 0 {
-        named.join(", ")
-    } else {
-        format!("{} and {more} more", named.join(", "))
-    }
-}
 
 /// Each commit on a line of its own: all of them are named.
 fn commits(all: &[Listed]) -> String {
@@ -51,12 +39,25 @@ impl fmt::Display for Why {
     }
 }
 
-fn files(paths: &[PathBuf]) -> String {
-    let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
-    listed(&paths)
+fn lossy(paths: &[PathBuf]) -> Vec<Cow<'_, str>> {
+    paths.iter().map(|path| path.to_string_lossy()).collect()
 }
 
+fn files(paths: &[PathBuf]) -> String {
+    file_list(&lossy(paths), None, INDENT, false)
+}
+
+/// What follows the advice of a conflict that a rebase may not have.
+const OR_REBASE: &str = ", or try `git catchup --rebase`";
+
 impl Skip {
+    /// The message with what only the caller knows: whether to suggest a rebase, which a
+    /// conflict can do, and whether to colour the totals of changed files.
+    #[must_use]
+    pub fn message_with(&self, suggest_rebase: bool, color: bool) -> String {
+        std::fmt::from_fn(|f| self.write(f, suggest_rebase, color)).to_string()
+    }
+
     /// The message for a branch that is not the current one, which has its worktree in
     /// `folder`, or none: a command that it prints must not act on the current branch.
     #[must_use]
@@ -90,16 +91,22 @@ fn removed(f: &mut fmt::Formatter<'_>, upstream: &str, reset: bool, git: &str) -
 
 impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, false, false)
+    }
+}
+
+impl Skip {
+    fn write(&self, f: &mut fmt::Formatter<'_>, suggest_rebase: bool, color: bool) -> fmt::Result {
         match self {
             Self::InProgress(what) => write!(f, "a {what} is in progress"),
-            Self::Changed(paths) => write!(
+            Self::Changed { paths, totals } => write!(
                 f,
-                "there are changes that are not committed: {}; commit or stash them first",
-                files(paths)
+                "there are changes that are not committed; commit or stash them first:{}",
+                file_list(&lossy(paths), totals.as_ref(), INDENT, color)
             ),
             Self::Hidden(paths) => write!(
                 f,
-                "git does not look at changes of {}; undo `git update-index --assume-unchanged` or `--skip-worktree` first",
+                "git does not look at changes of some files; undo `git update-index --assume-unchanged` or `--skip-worktree` first:{}",
                 files(paths)
             ),
             Self::Protected => f.write_str("it is protected"),
@@ -116,7 +123,7 @@ impl fmt::Display for Skip {
             }
             Self::InTheWay(paths) => write!(
                 f,
-                "git would overwrite files that are not tracked: {}; move them first",
+                "git would overwrite files that are not tracked; move them first:{}",
                 files(paths)
             ),
             Self::Conflict {
@@ -124,24 +131,15 @@ impl fmt::Display for Skip {
                 paths,
                 finished,
             } => {
-                write!(
-                    f,
-                    "merging {} has conflicts in {}",
-                    shown_name(with),
-                    listed(paths)
-                )?;
+                let with = shown_name(with);
+                write!(f, "merging {with} has conflicts")?;
                 if finished.is_empty() {
-                    f.write_str("; merge it yourself to resolve them")
+                    f.write_str("; merge it yourself to resolve them")?;
                 } else {
-                    let finished: Vec<String> =
-                        finished.iter().map(|name| shown_name(name)).collect();
-                    write!(
-                        f,
-                        "; {} has landed, so merge {} by hand",
-                        finished.join(", "),
-                        shown_name(with)
-                    )
+                    write!(f, "; {} has landed, so merge {with} by hand", branches(finished))?;
                 }
+                let or_rebase = if suggest_rebase { OR_REBASE } else { "" };
+                write!(f, "{or_rebase}:{}", file_list(paths, None, INDENT, false))
             }
             Self::TargetCommits { upstream } => write!(
                 f,

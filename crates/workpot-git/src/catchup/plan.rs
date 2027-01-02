@@ -1,6 +1,7 @@
 //! What a run would do with the branch.
 
 use super::checks;
+use super::file_list::DiffTotals;
 use super::rebase::{LeftOut, Listed};
 use super::replay::Replay;
 use super::simulate::{Merged, Simulation};
@@ -62,7 +63,11 @@ pub enum Note {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Skip {
     InProgress(&'static str),
-    Changed(Vec<PathBuf>),
+    Changed {
+        paths: Vec<PathBuf>,
+        /// When there are too many to name, and git can count them.
+        totals: Option<DiffTotals>,
+    },
     Hidden(Vec<PathBuf>),
     Protected,
     NoBase,
@@ -487,7 +492,11 @@ impl Planner<'_> {
     fn unclean(&self) -> Result<Option<Skip>> {
         let changed = checks::changed(self.repo)?;
         if !changed.is_empty() {
-            return Ok(Some(Skip::Changed(changed)));
+            let totals = checks::totals_of_many(self.repo, &changed);
+            return Ok(Some(Skip::Changed {
+                paths: changed,
+                totals,
+            }));
         }
         let hidden = checks::hidden(self.repo)?;
         Ok((!hidden.is_empty()).then_some(Skip::Hidden(hidden)))

@@ -522,7 +522,7 @@ fn a_commit_that_differs_only_in_indentation_is_a_conflict_and_is_not_dropped() 
     let (_, outcome) = catchup(&fixture, How::default());
 
     let why = assert_failed_and_back(&fixture, &outcome, &start);
-    assert!(why.contains("conflicts in code"), "{why}");
+    assert!(why.contains("conflicts:\n    code"), "{why}");
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn a_conflict_takes_the_branch_back_also_after_the_update() {
     let (_, outcome) = catchup(&fixture, LEASE);
 
     let why = assert_failed_and_back(&fixture, &outcome, &start);
-    assert!(why.contains("conflicts in mine"), "{why}");
+    assert!(why.contains("conflicts:\n    mine"), "{why}");
     assert_eq!(subjects(&fixture, "origin/main..HEAD")[0], "local");
 }
 

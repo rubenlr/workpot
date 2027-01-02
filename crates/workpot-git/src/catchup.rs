@@ -13,6 +13,7 @@
 mod all; // Every open branch, each after its bases.
 mod below; // What a push would publish of commits that were taken off a base's upstream.
 mod checks; // The state of the work tree, and what is in the way of a merge.
+mod file_list; // The files that a message names.
 mod own; // Which commits are the branch's own, as the reflogs say.
 mod plan; // What would happen.
 mod rebase; // The plan of a rebase: what is replayed and what is left out.
@@ -28,6 +29,7 @@ pub use all::{
     AllSession, Branch, Excluded, LeftAlone, Place, Recorded, removal_of_left_worktree,
     remove_left_worktrees,
 };
+pub use file_list::DiffTotals;
 pub use plan::{Note, Plan, Push, Skip, Source, Step};
 pub use rebase::{LeftOut, Listed, Why};
 pub use replay::Replay;

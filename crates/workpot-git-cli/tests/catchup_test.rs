@@ -111,7 +111,7 @@ fn a_skipped_branch_says_why_and_exits_with_1() {
     assert_eq!(code, 1);
     assert_eq!(
         stdout,
-        "skipped feat: there are changes that are not committed: mine; commit or stash them first\n"
+        "skipped feat: there are changes that are not committed; commit or stash them first:\n  mine\n"
     );
 
     let (code, stdout, _) = run(catchup(&repo).args(["--json", "--dry-run"]));
@@ -848,9 +848,9 @@ fn a_conflict_after_a_parent_landed_suggests_a_rebase() {
     let (code, stdout, stderr) = run(catchup(&repo).arg("--dry-run"));
 
     assert_eq!(code, 1, "{stderr}");
-    assert!(
-        stdout.ends_with(", or try `git catchup --rebase`\n"),
-        "{stdout}"
+    assert_eq!(
+        stdout,
+        "skipped feat: merging origin/main has conflicts; parent has landed, so merge origin/main by hand, or try `git catchup --rebase`:\n  shared\n"
     );
 
     let (code, stdout, stderr) = run(catchup(&repo).arg("--rebase"));
@@ -999,7 +999,7 @@ fn an_update_by_rebase_is_said_and_so_is_one_that_fails() {
         ("other", "  updated from origin/feat by rebasing 1 commit\n"),
         (
             "local",
-            "failed feat while updating from origin/feat: git rebase has conflicts in local\n",
+            "failed feat while updating from origin/feat: git rebase has conflicts:\n    local\n",
         ),
     ] {
         let repo = behind();
@@ -1022,7 +1022,7 @@ fn a_rebase_that_fails_is_said_with_what_it_rebased_onto() {
     assert_eq!(code, 1);
     assert!(
         stdout.starts_with(
-            "failed feat while rebasing onto origin/main: git rebase has conflicts in mine\n"
+            "failed feat while rebasing onto origin/main: git rebase has conflicts:\n    mine\n"
         ),
         "{stdout}"
     );
@@ -1438,4 +1438,81 @@ fn a_killed_worktree_with_changes_is_kept_and_the_command_that_is_printed_remove
     repo.git(&["worktree", "remove", "--force", "--force", left]);
     let (code, stdout, stderr) = run(catchup(&repo).arg("--all"));
     assert_eq!(code, 0, "{stdout}{stderr}");
+}
+
+const ADVICE: &str =
+    "skipped feat: there are changes that are not committed; commit or stash them first:\n";
+
+#[test]
+fn changed_files_are_named_under_their_folders() {
+    let repo = behind();
+    let deep = "acme/src/main/java/com/acme/logging";
+    fs::create_dir_all(repo.work.join(deep)).expect("folders");
+    for file in ["acme/pom.xml", &format!("{deep}/Filter.java")] {
+        repo.commit(file);
+        fs::write(repo.work.join(file), "changed").expect("write");
+    }
+
+    let (_, stdout, stderr) = run(catchup(&repo).arg("--dry-run"));
+
+    let listed = "  acme/\n    pom.xml\n  acme/src/…/logging/\n    Filter.java\n";
+    assert_eq!(stdout, format!("{ADVICE}{listed}"), "{stderr}");
+}
+
+/// `feat` with eleven changed files: two added, one removed, seven of one line changed and one
+/// binary file.
+fn many_changes() -> Fixture {
+    let repo = behind();
+    let changed: Vec<String> = (0..7).map(|n| format!("changed{n}")).collect();
+    for file in changed.iter().map(String::as_str).chain(["gone", "image"]) {
+        repo.commit(file);
+    }
+    for file in &changed {
+        fs::write(repo.work.join(file), "one\ntwo\n").expect("write");
+    }
+    fs::write(repo.work.join("image"), [0, 1, 2]).expect("write");
+    for file in [":new", "newer"] {
+        fs::write(repo.work.join(file), "a\nb\nc\n").expect("write");
+        repo.git(&["--literal-pathspecs", "add", "--", file]);
+    }
+    repo.git(&["rm", "-q", "gone"]);
+    repo
+}
+
+const PLAIN_TOTALS: &str = "  11 files: 2 added, 1 removed, 8 changed; +20 -8 lines\n";
+
+#[test]
+fn many_changed_files_are_counted_as_git_counts_them() {
+    let repo = many_changes();
+
+    let (_, stdout, stderr) = run(catchup(&repo).arg("--dry-run").env_remove("NO_COLOR"));
+
+    assert_eq!(stdout, format!("{ADVICE}{PLAIN_TOTALS}"), "{stderr}");
+}
+
+#[test]
+fn the_totals_are_coloured_only_when_git_would_and_never_in_json() {
+    let repo = many_changes();
+    repo.git(&["config", "color.ui", "always"]);
+    let dry_run = || {
+        let mut command = catchup(&repo);
+        command.arg("--dry-run").env_remove("NO_COLOR");
+        command
+    };
+
+    let (_, coloured, _) = run(&mut dry_run());
+    assert!(coloured.contains("\x1b[32m2 added\x1b[m"), "{coloured:?}");
+    assert!(coloured.contains("\x1b[31m-8\x1b[m"), "{coloured:?}");
+
+    let (_, plain, _) = run(dry_run().env("NO_COLOR", "1"));
+    assert_eq!(plain, format!("{ADVICE}{PLAIN_TOTALS}"));
+
+    let (_, json, _) = run(dry_run().arg("--json"));
+    let message = report(&json)["skipped"]["message"].clone();
+    assert!(
+        message
+            .as_str()
+            .is_some_and(|m| m.ends_with(PLAIN_TOTALS.trim_end())),
+        "{message}"
+    );
 }
