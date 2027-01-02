@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.16](https://github.com/rubenlr/workpot/compare/v0.2.15...v0.2.16) - 2027-01-02
+
+- chore(deps): bump jdx/mise-action from 5.7.0 to 5.8.0 in the actions group across 1 directory by @dependabot[bot] in https://github.com/rubenlr/workpot/pull/205
+
 ## [v0.2.15](https://github.com/rubenlr/workpot/compare/v0.2.14...v0.2.15) - 2026-12-30
 
 - feat: open the merge request or pipeline from a macOS notification by @rubenlr in https://github.com/rubenlr/workpot/pull/203
